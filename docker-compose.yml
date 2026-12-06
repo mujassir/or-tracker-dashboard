@@ -1,0 +1,64 @@
+# OR Tracker with a dev copy of HIS (made-up data), all in Docker:
+#   python3 dev/his-db/build.py /path/to/HISGENX_script.sql     # once: builds the dev HIS scripts from the real schema
+#   docker compose up -d --build
+#   open http://localhost:5250  (admin / 123)
+#
+# The dev HIS SQL Server is on localhost,14333 (sa / the password below) for looking at the data.
+# To point the app at another HIS instead, set HIS_CONNECTION, HIS_SETUP_ID and HIS_PROJECT_ID in a .env file (not in git).
+services:
+  his-db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    container_name: or-tracker-his-db
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${HIS_DEV_SA_PASSWORD:-DevOnly!Passw0rd}
+    ports:
+      - "14333:1433"
+    volumes:
+      - his-db-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  his-db-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    container_name: or-tracker-his-db-init
+    depends_on:
+      his-db:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: ${HIS_DEV_SA_PASSWORD:-DevOnly!Passw0rd}
+      RO_PASSWORD: ${HIS_DEV_RO_PASSWORD:-ReadOnly!Passw0rd}
+    volumes:
+      - ./dev/his-db:/scripts:ro
+    entrypoint: ["/bin/bash", "/scripts/init.sh"]
+    restart: "no"
+
+  or-tracker:
+    build: .
+    image: or-tracker:local
+    container_name: or-tracker
+    depends_on:
+      his-db-init:
+        condition: service_completed_successfully
+    ports:
+      - "5250:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__His: ${HIS_CONNECTION:-Server=his-db,1433;Database=HISGENX;User Id=or_tracker_ro;Password=ReadOnly!Passw0rd;TrustServerCertificate=True;ApplicationIntent=ReadOnly}
+      His__SetupId: ${HIS_SETUP_ID:-DEV001}
+      His__ProjectId: ${HIS_PROJECT_ID:-15}
+      # Labels of INP_OTReservation.AnesthesiaType in the dev data (made up). Against a real HIS, set the labels the HIS team confirms.
+      Dashboard__AnesthesiaTypes__1: General
+      Dashboard__AnesthesiaTypes__2: Spinal
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+
+volumes:
+  his-db-data:
