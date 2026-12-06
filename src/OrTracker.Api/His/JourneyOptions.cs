@@ -1,0 +1,42 @@
+namespace OrTracker.Api.His;
+
+/// <summary>
+/// Settings of the detailed journey screen (issue #4). They live in the app's settings because HIS does not hold them.
+/// </summary>
+public sealed class JourneyOptions
+{
+    /// <summary>
+    /// Lab test codes (LAB_TestMain.TestCode) shown in the pre-op vs post-op comparison panel, in display order.
+    /// </summary>
+    public string[] ComparisonLabCodes { get; set; } = ["HB", "WBC", "PLT", "CREAT", "UREA", "NA", "K", "GLU"];
+
+    /// <summary>
+    /// Absolute change that marks a lab comparison as noteworthy (keyed by TestCode, same units as the result).
+    /// A code missing here still shows its change, but is not highlighted for magnitude alone.
+    /// </summary>
+    public Dictionary<string, double> LabChangeThresholds { get; set; } = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["HB"] = 2.0,
+        ["WBC"] = 3.0,
+        ["PLT"] = 50,
+        ["CREAT"] = 20,
+        ["UREA"] = 3,
+        ["NA"] = 5,
+        ["K"] = 0.5,
+        ["GLU"] = 2.0,
+    };
+
+    /// <summary>Absolute change that marks a vitals comparison as noteworthy.</summary>
+    public Dictionary<string, double> VitalChangeThresholds { get; set; } = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["systolic"] = 20,
+        ["diastolic"] = 15,
+        ["pulse"] = 20,
+        ["temperature"] = 1.0,
+        ["spo2"] = 3,
+        ["hews"] = 2,
+    };
+
+    /// <summary>Labels of INP_OTReservation.AnesthesiaType (shared with the dashboard when configured there).</summary>
+    public Dictionary<int, string> AnesthesiaTypes { get; set; } = [];
+}

@@ -56,6 +56,8 @@ services:
       # Labels of INP_OTReservation.AnesthesiaType in the dev data (made up). Against a real HIS, set the labels the HIS team confirms.
       Dashboard__AnesthesiaTypes__1: General
       Dashboard__AnesthesiaTypes__2: Spinal
+      Journey__AnesthesiaTypes__1: General
+      Journey__AnesthesiaTypes__2: Spinal
     volumes:
       - ./data:/data
     restart: unless-stopped
