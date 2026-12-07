@@ -178,7 +178,8 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
 })
 export class JourneyPage {
   /** Steps 1–15 are the OR flow; from here on, what happens after surgery. */
-  readonly afterSurgeryFrom = 16;
+  /** The number of the first step after the OR flow (the 14 OrFlow steps, then recovery). */
+  readonly afterSurgeryFrom = 15;
   private api = inject(Api);
   private route = inject(ActivatedRoute);
   viewing = inject(Viewing);

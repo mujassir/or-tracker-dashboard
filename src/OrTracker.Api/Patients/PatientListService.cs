@@ -115,7 +115,6 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         // The OR flow, in OrFlow.Steps order.
         var stages = new List<StageMarker>
         {
-            M("request-doctor", Has(Tidy(r.RequestingDoctor) is not null), r.RequestDate, r.RequestingDoctor, Tidy(r.RequestingDoctor) ?? "Not recorded"),
             M("admission-request", Has(r.RequestDate is not null), r.RequestDate, r.RequestingDoctor, r.RequestDate is null ? "Not recorded" : "Requested"),
             M("procedure", Has(Lines(r.Procedures) is not null), r.BookingRequestDate ?? r.BookedOn, null, Lines(r.Procedures) ?? "No procedure"),
             M("booking-request", Has(r.BookingNo is > 0 || r.BookingRequestDate is not null), r.BookingRequestDate, r.BookingDoctor,

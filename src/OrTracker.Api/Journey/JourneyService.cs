@@ -71,7 +71,6 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         // The OR flow (OrFlow.Steps), then what happens after surgery.
         var steps = new List<JourneyStep>
         {
-            StepRequestDoctor(req),
             StepAdmissionRequest(req),
             StepProcedure(core, req),
             StepBookingRequest(core),
@@ -86,9 +85,9 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             StepStarted(core, surgeryStart, anesthesiaSpan, typeLabel, techT.Result, intraT.Result),
             StepEnded(core, surgeryStart, surgeryEnd, anesthesiaSpan, nurseT.Result, specT.Result, implantT.Result, postAnT.Result),
             StepPostOpNote(opT.Result, surgeryEnd),
-            StepRecovery(16, aldreteT.Result, medsT.Result, airwayT.Result, noteT.Result),
-            StepVitals(17, "postop-vitals", "Post-op vitals", postVitals),
-            StepLabs(18, "postop-labs", "Post-op labs", postLabs),
+            StepRecovery(AfterSurgery, aldreteT.Result, medsT.Result, airwayT.Result, noteT.Result),
+            StepVitals(AfterSurgery + 1, "postop-vitals", "Post-op vitals", postVitals),
+            StepLabs(AfterSurgery + 2, "postop-labs", "Post-op labs", postLabs),
         };
 
         _ = now; // available for future "as of" stamping if callers pin a clock in tests
@@ -232,13 +231,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
     // ── The OR flow ────────────────────────────────────────────────────────────────────────────────────────────
 
-    private static JourneyStep StepRequestDoctor(AdmissionRequestDetailRow? r)
-    {
-        const string id = "request-doctor";
-        if (Tidy(r?.RequestingDoctor) is null) return Missing(id);
-        return Done(id, r!.RequestDate, r.RequestingDoctor, r.RequestingDoctor,
-            [new JourneySection("Doctors", [F("Requesting doctor", r.RequestingDoctor), F("Admitting doctor", r.AdmittingDoctor), F("Referring doctor", r.ReferringDoctor)])]);
-    }
+    /// <summary>The number of the first step after the OR flow (recovery).</summary>
+    private static readonly int AfterSurgery = OrFlow.Steps.Count + 1;
 
     private static JourneyStep StepAdmissionRequest(AdmissionRequestDetailRow? r)
     {
@@ -254,7 +248,11 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             F("Estimated cost", r.EstimatedCost?.ToString("0.##", CultureInfo.InvariantCulture)),
             F("Type of admission", r.TypeOfAdmission), F("Emergency", r.Emergency ? "Yes" : "No"),
         };
-        return Done(id, r.RequestDate, r.RequestingDoctor, Tidy(r.Diagnosis) ?? "Admission requested", [new JourneySection("Admission request", fields)]);
+        return Done(id, r.RequestDate, r.RequestingDoctor, Tidy(r.Diagnosis) ?? "Admission requested",
+        [
+            new JourneySection("Doctors", [F("Requesting doctor", r.RequestingDoctor), F("Admitting doctor", r.AdmittingDoctor), F("Referring doctor", r.ReferringDoctor)]),
+            new JourneySection("Admission request", fields),
+        ]);
     }
 
     private static JourneyStep StepProcedure(JourneyCoreRow core, AdmissionRequestDetailRow? r)

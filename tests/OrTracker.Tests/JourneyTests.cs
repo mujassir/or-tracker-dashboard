@@ -89,7 +89,7 @@ public sealed class JourneyServiceTests
         var f = new Fake();
         var j = await Build(f);
         Assert.Equal(OrFlow.Steps.Select(s => s.Id).Concat(["recovery", "postop-vitals", "postop-labs"]), j.Steps.Select(s => s.Id));
-        Assert.Equal(Enumerable.Range(1, 18), j.Steps.Select(s => s.Number));
+        Assert.Equal(Enumerable.Range(1, 17), j.Steps.Select(s => s.Number));
         Assert.All(j.Steps.Where(s => s.Status == "missing"), s => Assert.False(string.IsNullOrEmpty(s.MissingMessage)));
         Assert.Equal("done", Step(j, "or-confirmed").Status);
         Assert.Equal("done", Step(j, "approval").Status); // no request status, but the reservation is confirmed

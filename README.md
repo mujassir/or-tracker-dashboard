@@ -12,7 +12,7 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 - **Doctors** (`/doctors`, #2): the doctors with admission requests in the period, sortable. "View as doctor" makes the app show what that doctor sees.
 - **Dashboard** (`/dashboard`, #1): the five widgets for the doctor being viewed: needs my attention, post-op recovery trend, recent surgeries, cancellations and reschedules, booked against actual OR time.
 - **Patients** (`/patients`, #3): the doctor's surgical patients, each with the 15-step journey graph and time since the last step.
-- **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 15 OR-flow steps and the steps after surgery, and the pre-op vs post-op comparison.
+- **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 14 OR-flow steps and the steps after surgery, and the pre-op vs post-op comparison.
 
 ### Period and doctor in the header
 
