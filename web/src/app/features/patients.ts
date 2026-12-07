@@ -133,7 +133,6 @@ export class PatientsPage {
   /** The OR flow, as the API's OrFlow.Steps. */
   stageOptions = [
     { id: 'admission-request', label: 'Admission request' },
-    { id: 'procedure', label: 'OR surgery procedure' },
     { id: 'booking-request', label: 'OT booking request' },
     { id: 'approval', label: 'Approval status' },
     { id: 'admitted', label: 'Patient admitted' },

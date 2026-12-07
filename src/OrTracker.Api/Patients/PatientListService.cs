@@ -116,7 +116,6 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         var stages = new List<StageMarker>
         {
             M("admission-request", Has(r.RequestDate is not null), r.RequestDate, r.RequestingDoctor, r.RequestDate is null ? "Not recorded" : "Requested"),
-            M("procedure", Has(Lines(r.Procedures) is not null), r.BookingRequestDate ?? r.BookedOn, null, Lines(r.Procedures) ?? "No procedure"),
             M("booking-request", Has(r.BookingNo is > 0 || r.BookingRequestDate is not null), r.BookingRequestDate, r.BookingDoctor,
                 r.BookingNo is > 0 ? $"Request {r.BookingNo}" : "No booking request"),
             M("approval", approval, approval == "done" ? r.ConfirmedOn ?? r.BookingRequestDate : r.BookingRequestDate, null, approvalText ?? "No status"),

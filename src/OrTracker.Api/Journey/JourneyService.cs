@@ -72,7 +72,6 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var steps = new List<JourneyStep>
         {
             StepAdmissionRequest(req),
-            StepProcedure(core, req),
             StepBookingRequest(core),
             StepApproval(core),
             StepAdmitted(admT.Result),
@@ -251,15 +250,6 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             new JourneySection("Doctors", [F("Requesting doctor", r.RequestingDoctor), F("Admitting doctor", r.AdmittingDoctor), F("Referring doctor", r.ReferringDoctor)]),
             new JourneySection("Admission request", fields),
         ]);
-    }
-
-    private static JourneyStep StepProcedure(JourneyCoreRow core, AdmissionRequestDetailRow? r)
-    {
-        const string id = "procedure";
-        var procs = (core.Procedures ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(Tidy).OfType<string>().ToList();
-        if (procs.Count == 0) return Missing(id);
-        return Done(id, core.BookingRequestDate ?? core.BookedOn, core.Surgeon, string.Join("; ", procs),
-            [new JourneySection("Procedures", [F("Diagnosis", r?.Diagnosis)], procs.Select(p => Row(("Procedure", p))).ToList())]);
     }
 
     private static JourneyStep StepBookingRequest(JourneyCoreRow core)
