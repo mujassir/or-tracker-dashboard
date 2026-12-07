@@ -226,7 +226,8 @@ export interface JourneyStep {
   id: string;
   number: number;
   title: string;
-  status: 'recorded' | 'missing';
+  /** done, pending (started, waiting on something) or missing (nothing in HIS). */
+  status: StageStatus;
   when: string | null;
   who: string | null;
   what: string | null;

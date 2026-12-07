@@ -148,6 +148,8 @@ LAB_TESTS = [  # TestID, code, name, unit, low, high, normal range, post-op shif
 
 
 HISTO_TEST = 9
+EVAL_RESULTS = {1: "Fit for anaesthesia", 2: "Fit with precautions", 3: "Not fit, deferred"}
+ANAESTHESIA_CLINIC_OT = 999
 REASON_TYPE = 9   # made up: the real parameter type of the OR cancel and reschedule reasons is to be confirmed with the HIS team
 REASONS = {1: "Pre-op labs not done", 2: "Anaesthesia assessment pending", 3: "Patient not fit for surgery", 4: "Consent not signed",
            5: "Surgeon unavailable", 6: "OR not available", 7: "Patient request", 8: "Emergency case took the slot"}
@@ -226,9 +228,15 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
         TemplateID=1, NumberOfDecimal=0, IsReferenceRangeAvailable=0, SectionID=2, SiteID=1, SpecimenID=2)
     for code, name in REASONS.items():
         add("STP_Parameter", ParameterGroup=1, ParameterType=REASON_TYPE, ParameterCode=code, Description=name, DescriptionN=name)
+    # Anaesthesia evaluation results (His_PreAnesthesiaII.EvaluationResult): HIS parameter group 1, type 143. Labels made up.
+    for code, name in EVAL_RESULTS.items():
+        add("STP_Parameter", ParameterGroup=1, ParameterType=143, ParameterCode=code, Description=name, DescriptionN=name)
+    # HIS books the anaesthesia evaluation as a reservation in this pseudo-theatre (as INP_GetORJourneySummary reads it).
+    add("INP_OTMain", OTID=ANAESTHESIA_CLINIC_OT, BuildingID=1, FloorID=1, Description="Anaesthesia clinic", DescriptionN="Anaesthesia clinic", OTtype=2)
 
     everyone = DOCTORS + [(a[0], a[1], a[2], a[3], a[4], True, False, 0) for a in ANAESTHETISTS]
     NAMES = {d[0]: d[1] for d in everyone}
+    member_of = {d[0]: d[4] for d in everyone}  # CreatedBy/EditedBy columns hold the user (SEC_Member) id, not the DoctorID
     for did, name, spec, clinic, member, active, dummy, _w in everyone:
         alias = name.split()[-1]
         add("HIS_Doctor", DoctorID=did, MemberID=member, DoctorName=name, DoctorNameN=name, Alias=alias, AliasN=alias,
@@ -313,7 +321,7 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
                 OperationDate=day(op_day), OperationType=1, EndDate=day(op_day), TimeStart=hm(start_h * 60), TimeEnd=hm(start_h * 60 + dur),
                 ActualSugeryStartTime=hm(s_start) if done else None, ActualSurgeryEndTime=hm(s_end) if done else None,
                 AnesthesiaStartTime=hm(s_start - 15) if done else None, AnesthesiaEndTime=hm(s_end + 10) if done else None,
-                AnesthesiaType=rng.choice([1, 1, 2]) if done else None, ASA=rng.choice(["1", "2", "2", "3"]), ReservationStatus=2 if done else 1,
+                AnesthesiaType=(anes_type := rng.choice([1, 1, 2]) if done else None), ASA=rng.choice(["1", "2", "2", "3"]), ReservationStatus=2 if done else 1,
                 BookedBy=STAFF_USER[0], BookedOn=day(req_day + 1, 11), ConfirmedBy=STAFF_USER[0], ConfirmedOn=day(req_day + 1, 12),
                 ArrivedOn=day(op_day, start_h - 1) if done else None, Remarks="", Status=4 if cancelled else 2, OTBookingRequestNo=book_no,
                 RescheduledBy=STAFF_USER[0] if rescheduled or past_resched else None,
@@ -330,8 +338,22 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
                     CurrentMedication="Amlodipine 5 mg" if i % 3 == 0 else "",
                     PreviousAnesthesia="Uneventful GA" if i % 5 == 0 else "None",
                     LabResults="CBC and chemistry within limits", ECG="Normal sinus rhythm", CXR="Clear", Echo="Not indicated")
-                try_add("His_PreAnesthesiaII", OTReservationID=res_no, Notes="Mallampati II, neck mobility normal")
-                try_add("His_PreAnesthesiaIII", OTReservationID=res_no, Notes="Fit for proposed anaesthesia")
+                # The evaluation: half on an anaesthesia-clinic reservation (OTID 999) of the same request, as HIS keeps it,
+                # half on the surgery's own reservation. Done surgeries have a result; some coming ones are still waiting on it.
+                eval_res = res_no
+                if i % 2 == 0:
+                    eval_res = 79001 + i
+                    add("INP_OTReservation", OTReservationID=eval_res, OTReservationDate=day(op_day - 3, 9), OTReservationDateN="",
+                        OTID=ANAESTHESIA_CLINIC_OT, AdmissionRequestNo=req_no, AdmissionNo=this_adm, PrimaryDoctorID=anaesthetist,
+                        PatientType=PATIENT_TYPE, PatientID=patient, PatientStatusType=42, ClinicID=106, DoctorID=anaesthetist,
+                        OperationDate=day(op_day - 2), OperationType=1, EndDate=day(op_day - 2), TimeStart="10:00", TimeEnd="10:30",
+                        ReservationStatus=1, BookedBy=STAFF_USER[0], BookedOn=day(op_day - 3, 9), Remarks="", Status=2)
+                result = 1 if done else (rng2.choice([1, 1, 2]) if rng2.random() < 0.7 else None)
+                add("His_PreAnesthesiaII", OTReservationID=eval_res, ASAPhysicalStatus=f"ASA {rng2.choice([1, 2, 2, 3])}",
+                    Evalutor=NAMES[anaesthetist], EvaluatorDate1=day(op_day - 2, 10, 15), Evaluator2="",
+                    EvaluatorComment1="Airway Mallampati II, neck mobility normal" if result else "Awaiting ECG review",
+                    EvaluationResult=result, AnesthesiaConsentFormTaken=1 if result else 0, HighRiskConsentFormTaken=0,
+                    IsActive=1, CreateBy=member_of[anaesthetist], CreatedOn=day(op_day - 2, 10, 15))
             if rng2.random() < ready:
                 for n in (1, 2, 3):
                     add("HIS_PreOperativeCheckList", OTReservationID=res_no, LineItemID=n, Comments="", IsYes=1, EndorsedBy=NURSES[i % 4][0],
@@ -372,48 +394,69 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
             if done:
                 nurse = rng.choice(NURSES)[0]
                 recovery_nurse = NURSES[(i + 2) % 4][0]
-                add("HIS_OperationalReport", ReservationNo=res_no, PatientID=patient, AdmissionID=this_adm, SurgeryDate=day(op_day),
+                # The surgeon's operative report (the post-operative note): some very recent surgeries are still waiting on it.
+                if not (op_day >= -3 and rng2.random() < 0.5):
+                  add("HIS_OperationalReport", ReservationNo=res_no, PatientID=patient, AdmissionID=this_adm, SurgeryDate=day(op_day),
+                    CreatedBy=member_of[did], CreatedOn=day(op_day, (s_end // 60 + 1) % 24, 30),
                     PreOpDiagnosis="As on the admission request", PostOpDiagnosis="As pre-op", Surgeon=NAMES[did], Assistant="", Anasthetist=NAMES[anaesthetist],
                     Operation=", ".join(proc_ids), Inasion="Standard", Finding="As expected", SurgeryProcedure="Completed without event",
                     PostOpInstruction="Routine post-op care", ComplicationDetail="None", BloodLossDetail=f"{rng.choice([50, 100, 150, 300])} ml",
                     ScrubNurse=NURSES[i % 4][1], CirculatingNurse=NURSES[(i + 1) % 4][1])
-                # Full journey clinical forms (issue #4): only columns that exist on the HIS table are written.
-                try_add("INP_SurgicalSafetyCheckList", OTReservationID=res_no,
-                        DoctorVerifyOn=day(op_day, start_h - 1), DoctorVerifyBy=did,
-                        AnesthtistVerifyOn=day(op_day, start_h - 1, 10), AnesthtistVerifyBy=anaesthetist)
-                try_add("EMR_ConsentFormLog", ConsentID=1, PatientType=PATIENT_TYPE, PatientID=patient, AdmissionNo=this_adm,
-                        CreatedOn=day(op_day - 1, 16), CreatedBy=did)
-                try_add("EMR_ConsentFormLog", ConsentID=2, PatientType=PATIENT_TYPE, PatientID=patient, AdmissionNo=this_adm,
-                        CreatedOn=day(op_day - 1, 16, 10), CreatedBy=anaesthetist)
-                try_add("INP_AnesthesiaCarePlan", OTReservationID=res_no, CarePlanDate=day(op_day - 1, 15),
-                        CarePlan="GA with endotracheal tube; multimodal analgesia", CreatedBy=anaesthetist)
-                try_add("HIS_AnestheticTechnique", OTReservationID=res_no, Technique="GA" if rng2.random() < 0.7 else "Spinal",
-                        LocalAnaesthetic="Bupivacaine 0.5%", Narcotic="Fentanyl", Additive="Morphine 0.1 mg")
+                # Full journey clinical forms (issue #4), with the HIS tables' real columns.
+                spinal = anes_type == 2
+                t_out = (s_end // 60 + 1) % 24
+                for n, code in enumerate((1, 2, 3), 1):
+                    add("INP_SurgicalSafetyCheckList", OTReservationID=res_no, ParameterType=1, ParameterCode=code, Status=1, Remark="",
+                        CreatedBy=member_of[did], CreatedOn=day(op_day, start_h - 1), DoctorVerifyOn=day(op_day, start_h - 1), DoctorVerifyBy=member_of[did],
+                        AnesthtistVerifyOn=day(op_day, start_h - 1, 10), AnesthtistVerifyBy=member_of[anaesthetist])
+                # Consents: Status 2 = signed (EditedBy/EditedOn are the signature, as EMR_SignConsentDetail sets them)
+                for n, (consent, by, mins) in enumerate([(1, member_of[did], 0), (2, member_of[anaesthetist], 10)], 1):
+                    add("EMR_ConsentFormLog", PatientID=patient, TransactionNo=res_no * 10 + n, ConsentID=consent,
+                        FilePath=f"/consents/{res_no}-{consent}.pdf", ConsentType="Surgical" if consent == 1 else "Anaesthesia",
+                        CreatedBy=by, CreatedOn=day(op_day - 1, 16, mins), EditedBy=by, EditedOn=day(op_day - 1, 16, mins + 5), Status=2)
+                add("INP_AnesthesiaCarePlan", OTReservationID=res_no, LineItemNo=1, AdmissionNo=this_adm, AdmissionRequestNo=req_no,
+                    PatientID=patient, AnesthesiaCarePlanDate=day(op_day - 1), AnesthesiaCarePlanTime="15:00", ASAStatus=2, ASAModifier=0,
+                    AnesthesiaPlan="Spinal anaesthesia; multimodal analgesia" if spinal else "GA with endotracheal tube; multimodal analgesia",
+                    AdministrationMethods="IV induction" if not spinal else "Intrathecal", PreAnesthesiaMedication="None",
+                    MonitoringPlan="Standard ASA monitoring", PostAnaesthesiaCarePlan="PACU, then ward", Status=1,
+                    CreatedBy=member_of[anaesthetist], CreatedOn=day(op_day - 1, 15))
+                add("HIS_AnestheticTechnique", OTReservationID=res_no, IsGa=0 if spinal else 1, IsPreO2=0 if spinal else 1,
+                    IsIntravenous=0 if spinal else 1, IsSAB=1 if spinal else 0,
+                    IsLocal=1 if spinal else 0, LocalAnaesthetic="Bupivacaine 0.5%" if spinal else "",
+                    IsNarcotic=1, Narcotic="Fentanyl", IsAdditive=1 if spinal else 0, Additive="Morphine 0.1 mg" if spinal else "",
+                    IsActive=1, CreatedBy=member_of[anaesthetist], CreatedOn=day(op_day, start_h))
                 for reading_n, (mins, rtype, rval, unit) in enumerate([
                     (s_start - 10, "BP", "128/78", "mmHg"), (s_start + 20, "HR", "74", "bpm"),
                     (s_start + 40, "SpO2", "99", "%"), (s_end - 5, "BP", "118/70", "mmHg"),
                 ], 1):
-                    try_add("INP_IntraOpAnesthesia", OTReservationID=res_no, LineItemNo=reading_n, Time=hm(mins),
-                            ReadingType=rtype, ReadingValue=rval, Unit=unit)
-                try_add("His_POSTOPAnestethologistNotes", OTReservationID=res_no,
-                        Notes="Stable emergence. Pain controlled. Transferred to PACU.", CreatedOn=day(op_day, (s_end // 60) % 24, s_end % 60),
-                        CreatedBy=anaesthetist)
-                try_add("INP_NursingOperativeReport", OTReservationID=res_no,
-                        Notes="Counts correct. Patient transferred to recovery.",
-                        ScrubNurse=NURSES[i % 4][1], CirculatingNurse=NURSES[(i + 1) % 4][1])
+                    add("INP_IntraOpAnesthesia", OTReservationID=res_no, LineItemNo=reading_n, Time=hm(mins), SheetType=1,
+                        ReadingType=rtype, ReadingValue=rval, Unit=unit, Createdby=member_of[anaesthetist], CreatedOn=day(op_day, (mins // 60) % 24, mins % 60))
+                add("His_POSTOPAnestethologistNotes", OTReservationID=res_no,
+                    AnestethologistNotes="Stable emergence. Pain controlled. Transferred to PACU.", IsActive=1,
+                    CreatedOn=day(op_day, (s_end // 60) % 24, s_end % 60), CreatedBy=member_of[anaesthetist])
+                add("INP_NursingOperativeReport", OTReservationID=res_no, Comments="Counts correct. Patient transferred to recovery.",
+                    IsSpongesCorrectFirst=1, IsSpongesCorrectSecond=1, IsSpongesCorrectThird=1,
+                    IsNeedlesCorrectFirst=1, IsNeedlesCorrectSecond=1, IsNeedlesCorrectThird=1, WoundClass=1,
+                    ScrubNurseID=NURSES[i % 4][0], CirculatingNurseID=NURSES[(i + 1) % 4][0], RecoveryNurseId=recovery_nurse,
+                    AnesthetistID=anaesthetist, Transferred_Ward=1, Status=1, CreatedBy=NURSES[i % 4][0], CreatedOn=day(op_day, t_out))
                 if rng2.random() < 0.25:
-                    try_add("INP_ImplantDetail", OTReservationID=res_no, LineItemNo=1,
-                            Description="Mesh / implant as per procedure", LotNumber=f"LOT{res_no}", Quantity=1)
-                try_add("INP_RecoveryRoomAldreteScore", OTReservationID=res_no, TotalScore=9,
-                        CreatedOn=day(op_day, (s_end // 60 + 1) % 24, 15), RecoveryNurseId=recovery_nurse)
-                try_add("INP_RecoveryRoomAirwayOxygenTherapy", OTReservationID=res_no,
-                        Airway="Patent", OxygenTherapy="O2 2 L/min via nasal cannula")
-                try_add("INP_RecoveryRoomMedication", OTReservationID=res_no, Medication="Paracetamol", Dosage="1 g",
-                        Route="IV", MedicationDateTime=day(op_day, (s_end // 60 + 1) % 24, 20))
-                try_add("INP_RecoveryRoomNote", OTReservationID=res_no,
-                        Note="Recovered uneventfully. Ready for ward.",
-                        CreatedOn=day(op_day, (s_end // 60 + 2) % 24), TransferredTo="Surgical ward",
-                        RecoveryNurseId=recovery_nurse)
+                    add("INP_ImplantDetail", OTReservationID=res_no, LineItemNo=1, Barcode=f"LOT{res_no}",
+                        Description="Mesh / implant as per procedure", Quantity=1,
+                        ScrubNurse=NURSES[i % 4][0], CirculatingNurse=NURSES[(i + 1) % 4][0], Createdby=NURSES[i % 4][0], CreatedOn=day(op_day, t_out))
+                # Aldrete: five criteria (ScoreTypeID 1-5) per assessment (LineItemNo); on arrival 8, at discharge 10
+                for round_n, (mins, scores) in enumerate([(0, (2, 2, 2, 1, 1)), (45, (2, 2, 2, 2, 2))], 1):
+                    for score_type, score in enumerate(scores, 1):
+                        add("INP_RecoveryRoomAldreteScore", OTReservationID=res_no, ScoreTypeID=score_type, LineItemNo=round_n,
+                            Time=hm(s_end + 15 + mins), Score=score, Status=1, CreatedBy=recovery_nurse,
+                            CreatedOn=day(op_day, ((s_end + 15 + mins) // 60) % 24, (s_end + 15 + mins) % 60))
+                add("INP_RecoveryRoomAirwayOxygenTherapy", OTReservationID=res_no, LineItemNo=1, AirwayTypeID=1,
+                    AirwayIn=hm(s_end + 15), AirwayOut=hm(s_end + 30), OxygenTherapyRouteID=1, LMin=2, Off=hm(s_end + 60),
+                    Status=1, CreatedBy=recovery_nurse, CreatedOn=day(op_day, t_out))
+                add("INP_RecoveryRoomMedication", OTReservationID=res_no, LineItemNo=1, Medication="Paracetamol", Dosage="1 g",
+                    Route=1, MedicationDateTime=day(op_day, t_out, 20), Status=1, CreatedBy=recovery_nurse, CreatedOn=day(op_day, t_out, 20))
+                add("INP_RecoveryRoomNote", OTReservationID=res_no, NursesNote="Recovered uneventfully. Ready for ward.",
+                    AnesthesiologistNote="Fit for discharge from PACU.", DischargeAldreteScore=10, Status=1,
+                    CreatedBy=recovery_nurse, CreatedOn=day(op_day, (s_end // 60 + 2) % 24))
                 # Vitals: two readings before surgery, three after
                 for line, (off_day, hh, post) in enumerate([(op_day - 1, 18, False), (op_day, start_h - 1, False), (op_day, start_h + 4, True),
                                                             (op_day + 1, 8, True), (op_day + 1, 20, True)], 1):

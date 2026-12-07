@@ -3,7 +3,7 @@ namespace OrTracker.Api.His;
 /// <summary>
 /// "My patients" (issue #2): the OR reservations of a doctor's patients. A patient is the doctor's when the doctor is the requesting
 /// doctor, the admitting doctor, the primary surgeon, the booking doctor, or on the OR team of the reservation.
-/// Patients the doctor has blocked (HIS_DoctorBlockedPatient) are left out.
+/// Patients the doctor has blocked (HIS_DoctorBlockedPatient) are left out, and so are anaesthesia-clinic reservations (OTID 999).
 /// One place for the rule, so every screen applies it the same way.
 ///
 /// To confirm in the HIS probe: whether INP_OTMedicalStaffDetail.MedicalStaffID holds a DoctorID (as here) or a SENTRY MemberID.
@@ -20,6 +20,7 @@ public static class MyPatients
             FROM dbo.INP_OTReservation o WITH (NOLOCK)
             WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId
               AND ({dateFilter})
+              AND ISNULL(o.OTID, 0) <> 999 -- the anaesthesia-clinic booking of a surgery, not a surgery itself
               AND (o.PrimaryDoctorID = @DoctorId OR o.DoctorID = @DoctorId
                    OR EXISTS (SELECT 1 FROM dbo.INP_OTMedicalStaffDetail t WITH (NOLOCK)
                                WHERE t.SetupID = o.SetupID AND t.ProjectID = o.ProjectID AND t.OTReservationID = o.OTReservationID

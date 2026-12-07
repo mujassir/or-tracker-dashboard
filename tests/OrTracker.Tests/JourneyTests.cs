@@ -22,6 +22,7 @@ public sealed class JourneyServiceTests
         public SafetyChecklistRow? Safety { get; set; }
         public List<ConsentRow> Consents { get; } = [];
         public PreAnesthesiaRow? PreAnesthesia { get; set; }
+        public EvaluationRow? Evaluation { get; set; }
         public AnesthesiaCarePlanRow? CarePlan { get; set; }
         public AnestheticTechniqueRow? Technique { get; set; }
         public List<IntraOpReadingRow> IntraOp { get; } = [];
@@ -45,8 +46,9 @@ public sealed class JourneyServiceTests
         public Task<IReadOnlyList<JourneyVitalRow>> VitalsAsync(int admissionNo, CancellationToken ct) => Task.FromResult<IReadOnlyList<JourneyVitalRow>>(Vitals);
         public Task<IReadOnlyList<ChecklistRow>> PreOpChecklistAsync(int reservationId, CancellationToken ct) => Task.FromResult<IReadOnlyList<ChecklistRow>>(Checklist);
         public Task<SafetyChecklistRow?> SafetyChecklistAsync(int reservationId, CancellationToken ct) => Task.FromResult(Safety);
-        public Task<IReadOnlyList<ConsentRow>> ConsentsAsync(byte patientType, int patientId, int admissionNo, CancellationToken ct) => Task.FromResult<IReadOnlyList<ConsentRow>>(Consents);
-        public Task<PreAnesthesiaRow?> PreAnesthesiaAsync(int reservationId, CancellationToken ct) => Task.FromResult(PreAnesthesia);
+        public Task<IReadOnlyList<ConsentRow>> ConsentsAsync(int patientId, DateTime? from, DateTime? to, CancellationToken ct) => Task.FromResult<IReadOnlyList<ConsentRow>>(Consents);
+        public Task<PreAnesthesiaRow?> PreAnesthesiaAsync(int admissionRequestNo, int reservationId, CancellationToken ct) => Task.FromResult(PreAnesthesia);
+        public Task<EvaluationRow?> EvaluationAsync(int admissionRequestNo, int reservationId, CancellationToken ct) => Task.FromResult(Evaluation);
         public Task<AnesthesiaCarePlanRow?> CarePlanAsync(int reservationId, CancellationToken ct) => Task.FromResult(CarePlan);
         public Task<AnestheticTechniqueRow?> TechniqueAsync(int reservationId, CancellationToken ct) => Task.FromResult(Technique);
         public Task<IReadOnlyList<IntraOpReadingRow>> IntraOpReadingsAsync(int reservationId, CancellationToken ct) => Task.FromResult<IReadOnlyList<IntraOpReadingRow>>(IntraOp);
@@ -82,15 +84,59 @@ public sealed class JourneyServiceTests
     }
 
     [Fact]
-    public async Task Eleven_steps_are_always_returned_and_empty_ones_say_not_recorded()
+    public async Task Steps_follow_the_or_flow_then_after_surgery()
     {
         var f = new Fake();
         var j = await Build(f);
-        Assert.Equal(11, j.Steps.Count);
-        Assert.All(j.Steps.Where(s => s.Status == "missing"), s => Assert.Equal("Not recorded in HIS", s.MissingMessage));
-        Assert.Contains(j.Steps, s => s.Id == "booking" && s.Status == "recorded");
-        Assert.Contains(j.Steps, s => s.Id == "surgery" && s.Status == "recorded");
+        Assert.Equal(OrFlow.Steps.Select(s => s.Id).Concat(["recovery", "postop-vitals", "postop-labs"]), j.Steps.Select(s => s.Id));
+        Assert.Equal(Enumerable.Range(1, 18), j.Steps.Select(s => s.Number));
+        Assert.All(j.Steps.Where(s => s.Status == "missing"), s => Assert.False(string.IsNullOrEmpty(s.MissingMessage)));
+        Assert.Equal("done", Step(j, "or-confirmed").Status);
+        Assert.Equal("done", Step(j, "approval").Status); // no request status, but the reservation is confirmed
+        Assert.Equal("done", Step(j, "or-started").Status);
+        Assert.Equal("done", Step(j, "or-ended").Status);
+        Assert.Equal("pending", Step(j, "postop-note").Status); // surgery ended, no operative report yet
+        Assert.Equal("missing", Step(j, "anaesthesia-eval").Status);
         Assert.Equal("Ahmed Example", j.Header.PatientName);
+    }
+
+    [Fact]
+    public async Task Approval_follows_the_booking_request_status()
+    {
+        var core = SampleCore();
+        var f = new Fake { Core = new JourneyCoreRow
+        {
+            ReservationId = core.ReservationId, AdmissionRequestNo = core.AdmissionRequestNo, PatientId = core.PatientId, PatientType = 1,
+            OperationDate = OpDay, BookingNo = 50001, BookingRequestDate = OpDay.AddDays(-5), BookingStatus = 79,
+        } };
+        var j = await Build(f);
+        Assert.Equal("pending", Step(j, "approval").Status);
+        Assert.Equal("Requested", Step(j, "approval").What);
+        Assert.Equal("pending", Step(j, "or-confirmed").Status);
+        Assert.Equal("missing", Step(j, "or-started").Status);
+        Assert.Equal("missing", Step(j, "postop-note").Status);
+    }
+
+    [Fact]
+    public async Task Evaluation_is_done_with_a_result_and_pending_without()
+    {
+        var f = new Fake { PreAnesthesia = new PreAnesthesiaRow { Allergies = "None" } };
+        Assert.Equal("pending", Step(await Build(f), "anaesthesia-eval").Status);
+
+        f.Evaluation = new EvaluationRow { ResultCode = 1, Result = "Fit for anaesthesia", Evaluator1 = "Dr. Maya Aziz", EvaluatorDate1 = OpDay.AddDays(-2), FromClinic = true };
+        var eval = Step(await Build(f), "anaesthesia-eval");
+        Assert.Equal("done", eval.Status);
+        Assert.Equal("Fit for anaesthesia", eval.What);
+        Assert.Equal("Dr. Maya Aziz", eval.Who);
+    }
+
+    [Fact]
+    public async Task Post_op_note_is_completed_with_an_operative_report()
+    {
+        var f = new Fake { Operative = new OperativeReportRow { Surgeon = "Dr. Sara Malik", NoteDate = OpDay.AddHours(12) } };
+        var note = Step(await Build(f), "postop-note");
+        Assert.Equal("done", note.Status);
+        Assert.Equal("Completed", note.What);
     }
 
     [Fact]
@@ -115,10 +161,10 @@ public sealed class JourneyServiceTests
             },
         };
         var j = await Build(f);
-        Assert.Equal("recorded", j.Steps.Single(s => s.Id == "preop-labs").Status);
-        Assert.Equal("recorded", j.Steps.Single(s => s.Id == "postop-labs").Status);
-        Assert.Equal("recorded", j.Steps.Single(s => s.Id == "preop-vitals").Status);
-        Assert.Equal("recorded", j.Steps.Single(s => s.Id == "postop-vitals").Status);
+        Assert.Equal("done", Step(j, "or-labs").Status);
+        Assert.Equal("done", Step(j, "postop-labs").Status);
+        Assert.Contains(Step(j, "or-arrived").Sections, s => s.Title == "Pre-op vitals");
+        Assert.Equal("done", Step(j, "postop-vitals").Status);
 
         var hb = j.Comparison.Single(c => c.Key == "HB");
         Assert.Equal("13.2", hb.PreValue);
@@ -131,6 +177,15 @@ public sealed class JourneyServiceTests
         Assert.Equal("72", pulse.PreValue);
         Assert.Equal("88", pulse.PostValue);
     }
+
+    [Fact]
+    public async Task Pre_op_labs_without_results_are_pending()
+    {
+        var f = new Fake { Orders = { new LabOrderRow { OrderNo = 1, OrderDate = OpDay.AddDays(-1).AddHours(7), Status = 1 } } };
+        Assert.Equal("pending", Step(await Build(f), "or-labs").Status);
+    }
+
+    private static JourneyStep Step(JourneyDto j, string id) => j.Steps.Single(s => s.Id == id);
 
     [Fact]
     public async Task Unknown_reservation_is_not_found()

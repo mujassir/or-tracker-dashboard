@@ -92,7 +92,6 @@ const TABS: { id: Tab; label: string }[] = [
                     <span class="dot" aria-hidden="true"></span>
                     <span class="lbl">{{ short(s.id) }}</span>
                   </div>
-                  @if (!$last) { <span class="join" aria-hidden="true"></span> }
                 }
               </div>
 
@@ -124,20 +123,21 @@ const TABS: { id: Tab; label: string }[] = [
     header { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; font-size: 13px; }
     .small { font-size: 12.5px; }
-    .strip { display: flex; align-items: center; gap: 0; overflow-x: auto; padding: 4px 0; }
-    .mark { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 52px; }
-    .dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface-2); }
+    /* 15 steps: an even grid with a line behind the dots, so it fits a card without scrolling. */
+    .strip { display: grid; grid-template-columns: repeat(15, minmax(0, 1fr)); padding: 4px 0; position: relative; }
+    .strip::before { content: ''; position: absolute; left: 3%; right: 3%; top: 10px; height: 2px; background: var(--border); }
+    .mark { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; position: relative; }
+    .dot { width: 12px; height: 12px; position: relative; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface-2); }
     .mark.done .dot { background: var(--good); border-color: var(--good); }
     .mark.pending .dot { background: var(--warn); border-color: var(--warn); }
-    .mark.missing .dot { background: transparent; border-style: dashed; }
-    .lbl { font-size: 10px; color: var(--text-3); letter-spacing: .02em; text-transform: uppercase; white-space: nowrap; }
-    .join { flex: 1; height: 2px; min-width: 8px; background: var(--border); margin: 0 2px 14px; }
+    .mark.missing .dot { background: var(--surface-2); border-style: dashed; }
+    .lbl { font-size: 9.5px; color: var(--text-3); text-transform: uppercase; text-align: center; line-height: 1.15; overflow-wrap: anywhere; }
     footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     footer .warn { color: var(--warn); font-weight: 600; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
     @media (max-width: 640px) {
       .meta { align-items: flex-start; text-align: left; }
-      .mark { min-width: 40px; }
+      .strip { overflow-x: auto; grid-template-columns: repeat(15, 40px); }
       .lbl { font-size: 9px; }
     }
   `,
@@ -148,10 +148,23 @@ export class PatientsPage {
   viewing = inject(Viewing);
 
   tabs = TABS;
+  /** The OR flow, as the API's OrFlow.Steps. */
   stageOptions = [
-    { id: 'request', label: 'Admission request' }, { id: 'labs', label: 'Pre-op labs' }, { id: 'vitals', label: 'Pre-op vitals' },
-    { id: 'booking', label: 'OR booking' }, { id: 'anaesthesia', label: 'Anaesthesia' }, { id: 'surgery', label: 'Surgery' },
-    { id: 'postop-vitals', label: 'Post-op vitals' }, { id: 'postop-labs', label: 'Post-op labs' },
+    { id: 'request-doctor', label: 'Admission request doctor', short: 'Req Dr' },
+    { id: 'admission-request', label: 'Admission request', short: 'Request' },
+    { id: 'procedure', label: 'OR surgery procedure', short: 'Proc' },
+    { id: 'booking-request', label: 'OT booking request', short: 'Book' },
+    { id: 'approval', label: 'Approval status', short: 'Apprv' },
+    { id: 'admitted', label: 'Patient admitted', short: 'Admit' },
+    { id: 'or-scheduled', label: 'OR scheduled', short: 'Sched' },
+    { id: 'or-doctor', label: 'OR doctor', short: 'OR Dr' },
+    { id: 'or-confirmed', label: 'OR confirmed', short: 'Conf' },
+    { id: 'anaesthesia-eval', label: 'Anaesthesia evaluation', short: 'Anaes' },
+    { id: 'or-labs', label: 'OR lab results', short: 'Labs' },
+    { id: 'or-arrived', label: 'OR arrived', short: 'Arrive' },
+    { id: 'or-started', label: 'OR started', short: 'Start' },
+    { id: 'or-ended', label: 'OR ended', short: 'End' },
+    { id: 'postop-note', label: 'Post-operative note', short: 'Note' },
   ];
 
   from = iso(new Date(Date.now() - 29 * 86_400_000));
@@ -205,8 +218,5 @@ export class PatientsPage {
     const bits = [s.label, s.status, s.when ? fmtDateTime(s.when) : null, s.who, s.detail].filter(Boolean);
     return bits.join(' · ');
   };
-  short = (id: string) => ({
-    request: 'Request', labs: 'Labs', vitals: 'Vitals', booking: 'Book',
-    anaesthesia: 'Anesth', surgery: 'Surgery', 'postop-vitals': 'Post V', 'postop-labs': 'Post L',
-  } as Record<string, string>)[id] ?? id;
+  short = (id: string) => this.stageOptions.find(s => s.id === id)?.short ?? id;
 }

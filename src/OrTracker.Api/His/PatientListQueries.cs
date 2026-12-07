@@ -28,6 +28,18 @@ public sealed class PatientListRow
     public DateTime? ConfirmedOn { get; init; }
     public string? ConfirmedByName { get; init; }
     public DateTime? DischargeDate { get; init; }
+    public int? BookingNo { get; init; }
+    public DateTime? BookingRequestDate { get; init; }
+    public int? BookingStatus { get; init; }
+    public string? BookingDoctor { get; init; }
+    public DateTime? AdmissionDate { get; init; }
+    public string? Surgeon { get; init; }
+    public DateTime? ArrivedOn { get; init; }
+    public int? EvalResultCode { get; init; }
+    public string? EvalResult { get; init; }
+    public DateTime? EvalOn { get; init; }
+    public bool HasEvalForm { get; init; }
+    public DateTime? OpReportOn { get; init; }
 }
 
 public sealed class PatientLabFactRow
@@ -39,25 +51,16 @@ public sealed class PatientLabFactRow
     public bool HasResult { get; init; }
 }
 
-public sealed class PatientVitalFactRow
-{
-    public int ReservationId { get; init; }
-    public DateTime VitalSignDate { get; init; }
-    public string? ActualTimeTaken { get; init; }
-    public string? Nurse { get; init; }
-}
-
 public interface IPatientListQueries
 {
     Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
-    Task<IReadOnlyList<PatientVitalFactRow>> VitalsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
 }
 
 /// <summary>
 /// The doctor's surgical patients for the list screen (issue #3). The list itself is one set-based query;
-/// labs and vitals for the stage strip are loaded for the page of reservations and classified in the service
-/// against the actual surgery start and end (same rule as the journey).
+/// pre-op labs for the stage strip are loaded for the page of reservations and classified in the service
+/// against the actual surgery start (same rule as the journey). Stages follow the OR flow (Journey/OrFlow).
 /// </summary>
 public sealed class PatientListQueries(HisDb his) : IPatientListQueries
 {
@@ -76,10 +79,19 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
                    b.SurgeryPriority AS Priority,
                    CAST(CASE WHEN ISNULL(r.EmergencyAdmissionReq, 0) = 1 OR b.SurgeryPriority = 1 THEN 1 ELSE 0 END AS bit) AS Emergency,
                    r.AdmissionRequestDate AS RequestDate,
-                   dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0) AS RequestingDoctor,
-                   o.BookedOn, dbo.fn_GetMemberName(@SetupId, o.BookedBy) AS BookedByName,
-                   o.ConfirmedOn, dbo.fn_GetMemberName(@SetupId, o.ConfirmedBy) AS ConfirmedByName,
-                   a.DischargeDate
+                   dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0, 0) AS RequestingDoctor,
+                   o.BookedOn, dbo.fn_GetMemberName(@SetupId, o.BookedBy, 0) AS BookedByName,
+                   o.ConfirmedOn, dbo.fn_GetMemberName(@SetupId, o.ConfirmedBy, 0) AS ConfirmedByName,
+                   a.DischargeDate,
+                   o.OTBookingRequestNo AS BookingNo, b.RequestDate AS BookingRequestDate, b.Status AS BookingStatus,
+                   dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, b.DoctorID, 0, 0) AS BookingDoctor,
+                   a.AdmissionDate, d.DoctorName AS Surgeon, o.ArrivedOn,
+                   ev.ResultCode AS EvalResultCode, ev.Result AS EvalResult, ev.EvalOn,
+                   CAST(CASE WHEN ev.Found = 1 OR EXISTS (
+                            SELECT 1 FROM dbo.His_PreAnesthesiaI pa WITH (NOLOCK)
+                            WHERE pa.SetupID = o.SetupID AND pa.ProjectID = o.ProjectID AND pa.OTReservationID = o.OTReservationID AND ISNULL(pa.IsActive, 1) = 1)
+                        THEN 1 ELSE 0 END AS bit) AS HasEvalForm,
+                   rep.CreatedOn AS OpReportOn
             FROM mine m
             JOIN dbo.INP_OTReservation o WITH (NOLOCK)
               ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
@@ -92,6 +104,25 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
               ON r.SetupID = o.SetupID AND r.ProjectID = o.ProjectID AND r.AdmissionRequestNo = o.AdmissionRequestNo
             LEFT JOIN dbo.INP_Admission a WITH (NOLOCK)
               ON a.SetupID = o.SetupID AND a.ProjectID = o.ProjectID AND a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0
+            LEFT JOIN dbo.HIS_Doctor d WITH (NOLOCK) ON d.SetupID = o.SetupID AND d.ProjectID = o.ProjectID AND d.DoctorID = o.PrimaryDoctorID
+            -- Anaesthesia evaluation: on the anaesthesia-clinic reservation (OTID 999) of the same request, else on the surgery's own.
+            OUTER APPLY (
+                SELECT TOP 1 e.EvaluationResult AS ResultCode,
+                       NULLIF(dbo.fn_GetParameterDescription(@SetupId, 1, 143, e.EvaluationResult, 0, 1), '') AS Result,
+                       COALESCE(e.EvaluatorDate1, e.CreatedOn) AS EvalOn, 1 AS Found
+                FROM dbo.INP_OTReservation o2 WITH (NOLOCK)
+                JOIN dbo.His_PreAnesthesiaII e WITH (NOLOCK)
+                  ON e.SetupID = o2.SetupID AND e.ProjectID = o2.ProjectID AND e.OTReservationID = o2.OTReservationID
+                WHERE o2.SetupID = o.SetupID AND o2.ProjectID = o.ProjectID
+                  AND (o2.OTReservationID = o.OTReservationID OR (o2.OTID = 999 AND o2.AdmissionRequestNo = o.AdmissionRequestNo AND o.AdmissionRequestNo > 0))
+                  AND ISNULL(o2.Status, 0) NOT IN (4, 5) AND ISNULL(e.IsActive, 1) = 1
+                ORDER BY CASE WHEN o2.OTID = 999 THEN 0 ELSE 1 END, e.CreatedOn DESC
+            ) ev
+            OUTER APPLY (
+                SELECT TOP 1 r2.CreatedOn FROM dbo.HIS_OperationalReport r2 WITH (NOLOCK)
+                WHERE r2.SetupID = o.SetupID AND r2.ProjectID = o.ProjectID AND r2.ReservationNo = o.OTReservationID AND ISNULL(r2.IsActive, 1) = 1
+                ORDER BY r2.CreatedOn DESC
+            ) rep
             WHERE ISNULL(o.Status, 0) NOT IN (4, 5)
             ORDER BY o.OperationDate, o.TimeStart, o.OTReservationID;
             """;
@@ -125,17 +156,4 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
         return his.QueryAsync<PatientLabFactRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
     }
 
-    public Task<IReadOnlyList<PatientVitalFactRow>> VitalsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
-    {
-        if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<PatientVitalFactRow>>([]);
-        const string sql = """
-            SELECT o.OTReservationID AS ReservationId, v.VitalSignDate, v.ActualTimeTaken,
-                   dbo.fn_GetMemberName(@SetupId, v.CreatedBy) AS Nurse
-            FROM dbo.INP_OTReservation o WITH (NOLOCK)
-            JOIN dbo.INP_ProgNoteVitalSign v WITH (NOLOCK)
-              ON v.SetupID = o.SetupID AND v.ProjectID = o.ProjectID AND v.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0
-            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID IN @Ids
-            """;
-        return his.QueryAsync<PatientVitalFactRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
-    }
 }

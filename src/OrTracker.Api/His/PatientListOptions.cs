@@ -6,16 +6,19 @@ namespace OrTracker.Api.His;
 /// </summary>
 public sealed class PatientListOptions
 {
-    /// <summary>Wait thresholds in hours, keyed by stage id (request, labs, vitals, booking, anaesthesia, surgery, postop-vitals, postop-labs).</summary>
+    /// <summary>Wait thresholds in hours, keyed by OR flow step id (Journey/OrFlow): how long a patient may wait on that step.</summary>
     public Dictionary<string, double> WaitThresholdHours { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["request"] = 72,
-        ["labs"] = 24,
-        ["vitals"] = 12,
-        ["booking"] = 48,
-        ["anaesthesia"] = 6,
-        ["surgery"] = 4,
-        ["postop-vitals"] = 4,
-        ["postop-labs"] = 24,
+        ["admission-request"] = 72,
+        ["booking-request"] = 48,
+        ["approval"] = 48,
+        ["admitted"] = 48,
+        ["or-confirmed"] = 48,
+        ["anaesthesia-eval"] = 48,
+        ["or-labs"] = 24,
+        ["or-arrived"] = 4,
+        ["or-started"] = 2,
+        ["or-ended"] = 6,
+        ["postop-note"] = 24,
     };
 }

@@ -81,14 +81,18 @@ import { fmtDate, fmtDateTime } from '../shared/format';
         </section>
 
         <section class="timeline" aria-label="Journey steps">
+          <h2 class="flow-head">OR flow</h2>
           @for (s of j.steps; track s.id) {
-            <article class="card step" [class.missing]="s.status === 'missing'" [class.open]="openId() === s.id">
+            @if (s.number === afterSurgeryFrom) { <h2 class="flow-head">After surgery</h2> }
+            <article class="card step" [class]="s.status" [class.open]="openId() === s.id">
               <button type="button" class="step-head" (click)="toggle(s.id)" [attr.aria-expanded]="openId() === s.id">
                 <span class="num">{{ s.number }}</span>
                 <span class="body">
                   <strong>{{ s.title }}</strong>
                   @if (s.status === 'missing') {
                     <span class="chip warn">{{ s.missingMessage }}</span>
+                  } @else if (s.status === 'pending') {
+                    <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span>
                   } @else {
                     <span class="muted">{{ s.what || 'Recorded in HIS' }}</span>
                   }
@@ -96,7 +100,7 @@ import { fmtDate, fmtDateTime } from '../shared/format';
                 </span>
                 <span class="chev" aria-hidden="true">{{ openId() === s.id ? '▾' : '▸' }}</span>
               </button>
-              @if (openId() === s.id && s.status === 'recorded') {
+              @if (openId() === s.id && s.sections.length) {
                 <div class="detail">
                   @for (sec of s.sections; track sec.title) {
                     <div class="block">
@@ -150,6 +154,9 @@ import { fmtDate, fmtDateTime } from '../shared/format';
     .num { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 12px;
            background: var(--accent-soft); color: var(--accent-strong); }
     .step.missing .num { background: var(--surface-2); color: var(--text-3); }
+    .step.done .num { background: var(--good); color: #fff; }
+    .step.pending .num { background: var(--warn); color: #fff; }
+    .flow-head { margin: 10px 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); }
     .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .chev { color: var(--text-3); padding-top: 4px; }
     .detail { padding: 0 16px 16px 64px; display: grid; gap: 14px; border-top: 1px solid var(--border); }
@@ -162,6 +169,8 @@ import { fmtDate, fmtDateTime } from '../shared/format';
   `,
 })
 export class JourneyPage {
+  /** Steps 1–15 are the OR flow; from here on, what happens after surgery. */
+  readonly afterSurgeryFrom = 16;
   private api = inject(Api);
   private route = inject(ActivatedRoute);
   viewing = inject(Viewing);
@@ -199,7 +208,10 @@ export class JourneyPage {
       const j = await firstValueFrom(this.api.get<Journey>('journey', { doctorId: doctor.doctorId, reservationId: id }));
       if (this.viewing.doctor()?.doctorId === doctor.doctorId && this.reservationId() === id) {
         this.data.set(j);
-        const first = j.steps.find(s => s.status === 'recorded');
+        // Open the step the patient is waiting on, else the last one done.
+        const flow = j.steps.filter(s => s.number < this.afterSurgeryFrom);
+        const lastDone = [...flow].reverse().find(s => s.status === 'done');
+        const first = flow.find(s => s.status === 'pending' && s.sections.length) ?? lastDone;
         this.openId.set(first?.id ?? null);
       }
     } catch (e) { this.error.set(toApiError(e).message); }
