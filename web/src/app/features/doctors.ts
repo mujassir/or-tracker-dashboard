@@ -10,7 +10,7 @@ import { Viewing } from '../core/viewing';
 
 type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 'requested' | 'admitted' | 'cancelled' | 'emergency' | 'upcomingOperations';
 
-/** Issue #2: every doctor with admission requests in the period. Pick one to view the app as that doctor. */
+/** Issue #2: every doctor with surgical admission requests in the period (medical admissions are left out). Pick one to view the app as that doctor. */
 @Component({
   selector: 'v-doctors',
   imports: [FormsModule],
@@ -18,7 +18,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
     <div class="head">
       <div>
         <h1>Doctors</h1>
-        <p class="muted">Doctors with admission requests in the period, from HIS. Pick a doctor to see the OR Tracker as they would.</p>
+        <p class="muted">Doctors with surgical admission requests in the period (with an OR booking), from HIS. Medical admissions are not counted. Pick a doctor to see the OR Tracker as they would.</p>
       </div>
     </div>
 
@@ -38,7 +38,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
               <th><button type="button" (click)="sortBy('doctorName')">Doctor{{ arrow('doctorName') }}</button></th>
               <th><button type="button" (click)="sortBy('specialty')">Specialty{{ arrow('specialty') }}</button></th>
               <th><button type="button" (click)="sortBy('clinic')">Main clinic{{ arrow('clinic') }}</button></th>
-              <th class="num"><button type="button" (click)="sortBy('admissionRequests')">Admission requests{{ arrow('admissionRequests') }}</button></th>
+              <th class="num"><button type="button" (click)="sortBy('admissionRequests')">Surgical requests{{ arrow('admissionRequests') }}</button></th>
               <th class="num"><button type="button" (click)="sortBy('requested')">Requested{{ arrow('requested') }}</button></th>
               <th class="num"><button type="button" (click)="sortBy('admitted')">Admitted{{ arrow('admitted') }}</button></th>
               <th class="num"><button type="button" (click)="sortBy('cancelled')">Cancelled{{ arrow('cancelled') }}</button></th>
@@ -62,7 +62,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
                 <td><button class="btn" type="button" (click)="view(r)">View as doctor</button></td>
               </tr>
             } @empty {
-              <tr><td colspan="10" class="muted">No doctor has admission requests in this period.</td></tr>
+              <tr><td colspan="10" class="muted">No doctor has surgical admission requests in this period.</td></tr>
             }
           </tbody>
         </table>

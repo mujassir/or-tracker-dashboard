@@ -104,8 +104,8 @@ class Table:
 
 # ── The data ──────────────────────────────────────────────────────────────────────────────────────────────
 
-SPECIALITIES = {1: "General Surgery", 2: "Orthopaedics", 3: "Obstetrics and Gynaecology", 4: "ENT", 5: "Urology", 6: "Anaesthesia"}
-CLINICS = {101: "General Surgery Clinic", 102: "Orthopaedic Clinic", 103: "OB/GYN Clinic", 104: "ENT Clinic", 105: "Urology Clinic", 106: "Anaesthesia Clinic"}
+SPECIALITIES = {1: "General Surgery", 2: "Orthopaedics", 3: "Obstetrics and Gynaecology", 4: "ENT", 5: "Urology", 6: "Anaesthesia", 7: "Paediatrics"}
+CLINICS = {101: "General Surgery Clinic", 102: "Orthopaedic Clinic", 103: "OB/GYN Clinic", 104: "ENT Clinic", 105: "Urology Clinic", 106: "Anaesthesia Clinic", 107: "Paediatrics Clinic"}
 THEATRES = {1: "OR 1", 2: "OR 2", 3: "OR 3"}
 
 # DoctorID, name, speciality, clinic, member id, active, dummy, weight (how often they raise requests)
@@ -116,7 +116,8 @@ DOCTORS = [
     (1004, "Dr. Yusuf Rahman", 4, 104, 5004, True, False, 4),
     (1005, "Dr. Hana Saleh", 5, 105, 5005, True, False, 5),
     (1006, "Dr. Karim Nasser", 1, 101, 5006, True, False, 3),
-    (1007, "Dr. Retired Example", 2, 102, 5007, False, False, 2),          # inactive: left out of the doctor list
+    (1007, "Dr. Retired Example", 2, 102, 5007, False, False, 2),
+    (1008, "Dr. Noor Physician", 7, 107, 5008, True, False, 0),           # medical admissions only: left out of the doctor list          # inactive: left out of the doctor list
     (1090, "General Surgery Clinic (billing)", 1, 101, 0, True, True, 2),  # HIS dummy doctor: left out of the doctor list
 ]
 ANAESTHETISTS = [(1101, "Dr. Maya Aziz", 6, 106, 5101), (1102, "Dr. Faisal Qureshi", 6, 106, 5102)]
@@ -251,6 +252,21 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
         add("HIS_Patient", PatientType=PATIENT_TYPE, PatientID=pid, RegistrationDate=day(-400 + i), FirstName=FIRST[i % len(FIRST)],
             MiddleName="", LastName=LAST[i % len(LAST)], Gender=1 if i % 2 == 0 else 2, DateofBirth=day(-365 * (25 + i % 45)), Status=1)
         patients.append(pid)
+
+    # ── Medical admissions (no operation, so no OR booking or reservation): the OR Tracker leaves them out everywhere ──
+    for i in range(14):
+        did, clinic = (1008, 107) if i < 10 else (1001, 101)   # mostly the physician; a few of a surgeon's patients admitted for treatment
+        req_day, rno = -rng2.randint(0, 20), 2026500001 + i
+        add("INP_AdmissionRequest", AdmissionRequestNo=rno, AdmissionRequestDate=day(req_day, 11), AppointmentNo=450000 + i,
+            ExpectedAdmissionDate=day(req_day, 14), PatientType=PATIENT_TYPE, PatientID=patients[(i * 7) % len(patients)], ClinicID=clinic,
+            DoctorID=did, AdmittingClinicID=clinic, AdmittingDoctorID=did, RoomCategoryID=1, DaysToStay=3, EmergencyAdmissionReq=0, FloorID=3,
+            Diagnosis="Community-acquired pneumonia", PlanofCare="IV antibiotics", MainLineOfTreatement="Medical management",
+            TypeOfAdmission="Medical", Status=2 if i % 3 else 1, IsAnesthesiaReferred=0)
+        if i % 3:
+            add("INP_Admission", AdmissionNo=950001 + i, AdmissionDate=day(req_day, 15), AdmissionRequestNo=rno, AdmissionType=1,
+                PatientType=PATIENT_TYPE, PatientID=patients[(i * 7) % len(patients)], ClinicID=clinic, DoctorID=did, AdmittingClinicID=clinic,
+                AdmittingDoctorID=did, PerformingClinicID=clinic, PerformingDoctorID=did, CategoryID=1, RoomID="PAED-3", BedID=f"B{i}",
+                Status=2, AdmissionStatus=1, IsPatientConsentTaken=1)
 
     # ── Admission requests, admissions, OR bookings, reservations, and what happens around each surgery ──
     surgeons = [d for d in DOCTORS for _ in range(d[7])]

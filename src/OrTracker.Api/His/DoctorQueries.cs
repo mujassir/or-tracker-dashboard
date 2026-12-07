@@ -5,7 +5,8 @@ public sealed record DoctorRow(
     int AdmissionRequests, int Requested, int Admitted, int Cancelled, int Emergency, int UpcomingOperations);
 
 /// <summary>
-/// Doctors with their admission request counts for a period (issue #2).
+/// Doctors with their surgical admission request counts for a period (issue #2): requests with an OR booking request or
+/// OR reservation. Medical admissions (no operation) are left out, as everywhere in the OR Tracker.
 /// No HIS procedure gives per-doctor counts (they work per doctor or per patient), so this is a custom query.
 /// Names come from HIS's own functions, so they read as they do in HIS.
 /// INP_AdmissionRequest.Status: 1 requested, 2 admitted, 4 cancelled (labels as HIS code reads them; others to confirm).
@@ -23,6 +24,13 @@ public sealed class DoctorQueries(HisDb his)
             FROM dbo.INP_AdmissionRequest r WITH (NOLOCK)
             WHERE r.SetupID = @SetupId AND r.ProjectID = @ProjectId
               AND r.AdmissionRequestDate >= @From AND r.AdmissionRequestDate < @ToExclusive
+              -- Surgical requests only: the ones with an OR booking request or an OR reservation. Medical admissions
+              -- (treatment on the ward, no operation) have neither and are not the OR Tracker's.
+              AND (EXISTS (SELECT 1 FROM dbo.INP_OTBookingRequest b WITH (NOLOCK)
+                            WHERE b.SetupID = r.SetupID AND b.ProjectID = r.ProjectID AND b.AdmissionRequestNo = r.AdmissionRequestNo)
+                   OR EXISTS (SELECT 1 FROM dbo.INP_OTReservation o WITH (NOLOCK)
+                               WHERE o.SetupID = r.SetupID AND o.ProjectID = r.ProjectID AND o.AdmissionRequestNo = r.AdmissionRequestNo
+                                 AND ISNULL(o.OTID, 0) <> 999))
             GROUP BY r.DoctorID
         )
         SELECT d.DoctorID AS DoctorId,
