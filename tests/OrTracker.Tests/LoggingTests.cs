@@ -1,0 +1,97 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Logging;
+using OrTracker.Api;
+using OrTracker.Api.Logging;
+
+namespace OrTracker.Tests;
+
+/// <summary>Errors reach the log file with the request's reference, and the user gets that reference back.</summary>
+public sealed class LoggingTests : IDisposable
+{
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "ortracker-logs-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_folder, true); } catch (IOException) { }
+    }
+
+    private async Task<(WebApplication App, HttpClient Client)> Start()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders().AddProvider(new FileLoggerProvider(_folder, 30));
+        var app = builder.Build();
+        app.UseErrorHandling();
+        app.MapGet("/boom", (HttpContext _) => { throw new InvalidOperationException("kaboom detail"); });
+        app.MapGet("/his", (HttpContext _) => { throw AppError.HisUnavailable("HIS could not be read."); });
+        app.MapGet("/ok", () => "fine");
+        await app.StartAsync();
+        return (app, app.GetTestClient());
+    }
+
+    private string Log() => File.ReadAllText(Directory.GetFiles(_folder, "ortracker-*.log").Single());
+
+    [Fact]
+    public async Task An_unhandled_error_is_a_500_with_a_reference_and_the_full_exception_in_the_log()
+    {
+        var (app, c) = await Start();
+        await using var _ = app;
+        var res = await c.GetAsync("/boom?x=1");
+        Assert.Equal(HttpStatusCode.InternalServerError, res.StatusCode);
+        var err = (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error");
+        var reference = err.GetProperty("ref").GetString()!;
+        Assert.Equal("SERVER_ERROR", err.GetProperty("code").GetString());
+        Assert.Matches("^[0-9A-F]{8}$", reference);
+        Assert.Contains(reference, err.GetProperty("message").GetString());
+        Assert.DoesNotContain("kaboom", err.GetProperty("message").GetString()); // details stay in the log
+        Assert.Equal(reference, res.Headers.GetValues("X-Ref").Single());
+
+        var log = Log();
+        var line = log.Split('\n').Single(l => l.Contains($"Ref={reference}"));
+        Assert.Contains("ERROR OrTracker.Errors", line);
+        Assert.Contains($"Ref={reference} Method=GET Path=/boom?x=1 User=-", line);
+        Assert.Contains("System.InvalidOperationException: kaboom detail", log);
+    }
+
+    [Fact]
+    public async Task An_app_error_keeps_its_status_and_carries_a_reference()
+    {
+        var (app, c) = await Start();
+        await using var _ = app;
+        var res = await c.GetAsync("/his");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
+        var err = (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error");
+        Assert.Equal("HIS_UNAVAILABLE", err.GetProperty("code").GetString());
+        Assert.Contains($"Ref={err.GetProperty("ref").GetString()}", Log());
+    }
+
+    [Fact]
+    public async Task Successful_requests_still_get_a_reference_header()
+    {
+        var (app, c) = await Start();
+        await using var _ = app;
+        var res = await c.GetAsync("/ok");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.True(res.Headers.Contains("X-Ref"));
+    }
+
+    [Fact]
+    public void Old_log_files_are_deleted()
+    {
+        Directory.CreateDirectory(_folder);
+        var old = Path.Combine(_folder, $"ortracker-{DateTime.Now.AddDays(-40):yyyy-MM-dd}.log");
+        var recent = Path.Combine(_folder, $"ortracker-{DateTime.Now.AddDays(-2):yyyy-MM-dd}.log");
+        File.WriteAllText(old, "x");
+        File.WriteAllText(recent, "x");
+        using (var p = new FileLoggerProvider(_folder, 30)) p.CreateLogger("t").LogInformation("hello");
+        Assert.False(File.Exists(old));
+        Assert.True(File.Exists(recent));
+        Assert.Contains("INFO  t | hello", File.ReadAllText(Path.Combine(_folder, $"ortracker-{DateTime.Now:yyyy-MM-dd}.log")));
+    }
+}

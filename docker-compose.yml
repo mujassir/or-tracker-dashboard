@@ -55,6 +55,8 @@ services:
       His__ProjectId: ${HIS_PROJECT_ID:-15}
       # Admin sign-in password: set ADMIN_PASSWORD in .env (not in git). Without it, the dev default from appsettings.json applies.
       Auth__Password: ${ADMIN_PASSWORD:-123}
+      # Daily log files (ortracker-yyyy-MM-dd.log) in ./data/logs on this machine.
+      LogFolder: /data/logs
       # Labels of INP_OTReservation.AnesthesiaType in the dev data (made up). Against a real HIS, set the labels the HIS team confirms.
       Dashboard__AnesthesiaTypes__1: General
       Dashboard__AnesthesiaTypes__2: Spinal

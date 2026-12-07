@@ -12,7 +12,7 @@ public sealed class AuthTests : IClassFixture<AuthTests.App>
     public sealed class App : WebApplicationFactory<Program>
     {
         private readonly string _data = Path.Combine(Path.GetTempPath(), "ortracker-tests-" + Guid.NewGuid().ToString("N"));
-        protected override void ConfigureWebHost(IWebHostBuilder builder) => builder.UseSetting("DataFolder", _data);
+        protected override void ConfigureWebHost(IWebHostBuilder builder) => builder.UseSetting("DataFolder", _data).UseSetting("LogFolder", Path.Combine(_data, "logs"));
         protected override void Dispose(bool disposing)
         {
             base.Dispose(disposing);

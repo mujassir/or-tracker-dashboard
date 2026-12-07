@@ -18,7 +18,7 @@ The package is framework-dependent for win-x64. It contains no HIS connection an
 1. Install the **ASP.NET Core 8 Hosting Bundle**, then run `iisreset`.
 2. Create an application pool with **.NET CLR version: No Managed Code**.
 3. Create a **site** (not a sub-application: the app calls `/api` from the site root) pointing at the folder you unzip into, using that pool. Add an HTTPS binding.
-4. Give the pool identity (`IIS AppPool\<pool name>`) **Modify** rights on the data folder (default `<site folder>\data`; it only holds the sign-in keys).
+4. Give the pool identity (`IIS AppPool\<pool name>`) **Modify** rights on the data folder (default `<site folder>\data`; it only holds the sign-in keys) and on the logs folder (default `<site folder>\logs`).
 5. The server must reach the HIS SQL Server.
 
 ## Connect to HIS
@@ -43,10 +43,23 @@ Create `appsettings.Production.json` in the site folder (it is never in the pack
 ## Deploy or update
 
 1. Stop the site (or drop an `app_offline.htm` in the site folder) so the DLLs are not locked.
-2. Unzip `or-tracker-iis.zip` into the site folder, over the old files. Keep `data\` and `appsettings.Production.json`.
+2. Unzip `or-tracker-iis.zip` into the site folder, over the old files. Keep `data\`, `logs\` and `appsettings.Production.json`.
 3. Start the site and open it.
 
 ## Logs and troubleshooting
 
+The app writes one log file a day, `logs\ortracker-yyyy-MM-dd.log` in the site folder, and deletes files older than 30 days.
+Each line has the time, level, source, the request's reference, method, path and signed-in user, then the message and, for errors, the full exception:
+
+```
+2026-12-07 10:42:13.512 ERROR OrTracker.Errors Ref=3FA2C91B Method=GET Path=/api/journey/12345 User=admin | Unhandled error
+System.InvalidOperationException: ...
+```
+
+- **Every error the user sees for a server fault carries a reference** ("... reference 3FA2C91B"). Search the log for it: `findstr 3FA2C91B logs\ortracker-*.log`.
+- HIS errors name the query that failed, the SQL error number and the ids it was called with (no patient names).
+- **To collect the logs**, zip the `logs` folder (or the days in question) and send it. The files can be copied while the site runs.
+- To keep them elsewhere, set `LogFolder` (in `web.config` or `appsettings.Production.json`); the pool identity needs Modify rights on it. `Logging:File:RetainDays` changes how long files are kept, `Logging:LogLevel` how much is written.
+- If the logs folder is not writable the app still runs, but writes no log: check the folder rights first when the folder stays empty.
 - A 500.30 or 502.5 error on start: set `stdoutLogEnabled="true"` in `web.config`, reload, and read `logs\stdout_*.log`. Turn it off again afterwards.
 - "HIS could not be read": check the connection string, that the server reaches the HIS SQL Server, and that the login can read the HIS tables.

@@ -8,11 +8,19 @@ using OrTracker.Api.Auth;
 using OrTracker.Api.Dashboard;
 using OrTracker.Api.His;
 using OrTracker.Api.Journey;
+using OrTracker.Api.Logging;
 using OrTracker.Api.Patients;
 
 var builder = WebApplication.CreateBuilder(args);
 // Machine-specific settings, such as the HIS connection string. Never committed (.gitignore).
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
+
+// Log files: one a day in "LogFolder" (default: the "logs" folder next to the app), kept "Logging:File:RetainDays" days.
+// On IIS this is the log to collect: the console goes nowhere. Levels follow "Logging:LogLevel".
+var fileLog = new FileLogOptions();
+builder.Configuration.GetSection("Logging:File").Bind(fileLog);
+var logFolder = Path.GetFullPath(builder.Configuration["LogFolder"] ?? fileLog.Folder, builder.Environment.ContentRootPath);
+builder.Logging.AddProvider(new FileLoggerProvider(logFolder, fileLog.RetainDays));
 
 // The app has no database of its own: all data is read from HIS. Only the keys that sign the sign-in cookie
 // are kept, in a folder ("DataFolder", default ./data), so a restart keeps people signed in.
@@ -60,26 +68,16 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
-
-// Errors the user can act on come back as { error: { code, message } }, with their status.
-app.Use(async (ctx, next) =>
-{
-    try { await next(); }
-    catch (AppError e) when (!ctx.Response.HasStarted)
-    {
-        ctx.Response.StatusCode = e.Status;
-        await ctx.Response.WriteAsJsonAsync(new { error = new { code = e.Code, message = e.Message } });
-    }
-    catch (BadHttpRequestException e) when (!ctx.Response.HasStarted)
-    {
-        ctx.Response.StatusCode = e.StatusCode;
-        await ctx.Response.WriteAsJsonAsync(new { error = new { code = "INVALID", message = "The request could not be read." } });
-    }
-});
+var startLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OrTracker");
+startLog.LogInformation("OR Tracker {Version} starting ({Environment}); logs in {LogFolder}",
+    typeof(Program).Assembly.GetName().Version, app.Environment.EnvironmentName, logFolder);
+AppDomain.CurrentDomain.UnhandledException += (_, e) => startLog.LogCritical(e.ExceptionObject as Exception, "Unhandled exception; the app is stopping");
+TaskScheduler.UnobservedTaskException += (_, e) => { startLog.LogError(e.Exception, "Unobserved task exception"); e.SetObserved(); };
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseAuthentication();
+app.UseErrorHandling(); // after sign-in, so every log line of a request carries its user
 app.UseAuthorization();
 app.MapApi();
 app.MapFallback("/api/{**rest}", () => Results.NotFound(new { error = new { code = "NOT_FOUND", message = "No such API route." } }));

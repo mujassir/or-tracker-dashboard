@@ -10,9 +10,12 @@ export interface ApiError { code: string; message: string; status: number; }
 
 export function toApiError(e: unknown): ApiError {
   if (e instanceof HttpErrorResponse) {
-    const err = (e.error as { error?: { code: string; message: string } } | null)?.error;
-    if (err) return { code: err.code, message: err.message || 'Request failed.', status: e.status };
-    return { code: 'NETWORK', message: e.status === 0 ? 'The app is not reachable.' : `Request failed (${e.status}).`, status: e.status };
+    const err = (e.error as { error?: { code: string; message: string; ref?: string } } | null)?.error;
+    // The reference finds the request in the server log; show it unless the message already gives it.
+    const ref = err?.ref ?? e.headers?.get('X-Ref') ?? null;
+    const withRef = (m: string) => (ref && !m.includes(ref) ? `${m} (Reference ${ref})` : m);
+    if (err) return { code: err.code, message: err.code === 'SERVER_ERROR' || e.status >= 500 ? withRef(err.message || 'Request failed.') : err.message || 'Request failed.', status: e.status };
+    return { code: 'NETWORK', message: e.status === 0 ? 'The app is not reachable.' : withRef(`Request failed (${e.status}).`), status: e.status };
   }
   return { code: 'UNKNOWN', message: String(e), status: 0 };
 }
