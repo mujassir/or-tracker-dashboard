@@ -7,17 +7,37 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 - **Reads HIS directly** through `ConnectionStrings:His`, read-only. The app has no database of its own.
 - **Sign-in:** one admin, from the `Auth` settings (default `admin` / `123`, for local use only).
 
-## Dashboard (issue #1)
+## Screens
 
-`/dashboard` shows the five widgets for the doctor the admin is viewing (`GET /api/dashboard?doctorId=&from=&to=`, each view is logged):
-needs my attention, post-op recovery trend, recent surgeries, cancellations and reschedules, booked against actual OR time.
-Settings are under `Dashboard` in `appsettings.json` (HEWS threshold, late-start minutes, pre-op reason keywords, anaesthesia type labels).
-After changing `dev/his-db/seed.py`, run `python3 dev/his-db/build.py --seed-only`, then `docker compose down -v && docker compose up -d` (or `./scripts/rebuild-dev-his.sh --seed-only`). Journey seed details: [docs/seed-journey.md](docs/seed-journey.md).
+- **Doctors** (`/doctors`, #2): the doctors with admission requests in the period, sortable. "View as doctor" makes the app show what that doctor sees.
+- **Dashboard** (`/dashboard`, #1): the five widgets for the doctor being viewed: needs my attention, post-op recovery trend, recent surgeries, cancellations and reschedules, booked against actual OR time.
+- **Patients** (`/patients`, #3): the doctor's surgical patients, each with the 15-step journey graph and time since the last step.
+- **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 15 OR-flow steps and the steps after surgery, and the pre-op vs post-op comparison.
 
-## Patients and journey (issues #3 and #4)
+### Period and doctor in the header
 
-- `/patients` — the doctor's surgical patients with an 8-stage strip and time since the last step (`GET /api/patients?doctorId=&tab=&from=&to=`).
-- `/journey?reservation=` — one patient's 11-step timeline and pre-op vs post-op comparison (`GET /api/journey?doctorId=&reservationId=`). Every view is logged.
+The top bar holds the **From / To** period and the doctor being viewed. The period is one choice for Doctors, Dashboard and Patients, kept for the browser tab. It defaults to the last 7 days. The Journey screen does not use it.
+
+### Journey graph
+
+The same graph is on the patient list and at the top of the journey screen. Each dot is one OR-flow step: green done, amber waiting, dashed nothing in HIS yet.
+Hovering a step bolds its name, rings its dot and shows its full name with its status, when, who and what. On the journey screen, clicking a dot opens that step and scrolls to it.
+The graph is one component, `web/src/app/shared/stage-strip.ts`.
+
+## API
+
+- `GET /api/doctors?from=&to=`
+- `GET /api/dashboard?doctorId=&from=&to=` (default: last 30 days, at most 366 days; each view is logged)
+- `GET /api/patients?doctorId=&tab=&from=&to=` (every view is logged)
+- `GET /api/journey?doctorId=&reservationId=` (every view is logged)
+
+Dashboard settings are under `Dashboard` in `appsettings.json` (HEWS threshold, late-start minutes, pre-op reason keywords, anaesthesia type labels).
+Journey seed details: [docs/seed-journey.md](docs/seed-journey.md).
+
+## Logs
+
+The app writes one log file a day, `logs/ortracker-yyyy-MM-dd.log`, and keeps 30 days. Each line has the time, level, request reference, method, path and user.
+Every server error the user sees carries a reference; search the log for it. In Docker the files are in `data/logs` on the machine (`LogFolder` in `docker-compose.yml`). On IIS they are in `logs` in the site folder.
 
 ## Run everything in Docker (with a dev copy of HIS)
 
@@ -35,6 +55,7 @@ Open http://localhost:5250 and sign in as `admin` / `123`.
 - `or-tracker`: the app.
 
 Start the data again from scratch: `docker compose down -v && docker compose up -d`.
+After changing `dev/his-db/seed.py`, run `python3 dev/his-db/build.py --seed-only`, then `docker compose down -v && docker compose up -d` (or `./scripts/rebuild-dev-his.sh --seed-only`).
 `dev/his-db/generated/` holds the HIS vendor's schema and code: it is never committed.
 
 ## Run without Docker
@@ -62,4 +83,4 @@ dotnet test
 ## Deploy
 
 - Docker against a real HIS: set `HIS_CONNECTION`, `HIS_SETUP_ID` and `HIS_PROJECT_ID` in `.env` (see `docker-compose.yml`).
-- Windows IIS: `./scripts/publish-iis.sh` builds `publish/or-tracker-iis.zip`. See [docs/iis.md](docs/iis.md).
+- Windows IIS: `./scripts/publish-iis.sh` builds `publish/or-tracker-iis.zip`. The package has no `appsettings` files: the server keeps its own `appsettings.Production.json` (HIS connection, `His`, and a new admin password). See [docs/iis.md](docs/iis.md).
