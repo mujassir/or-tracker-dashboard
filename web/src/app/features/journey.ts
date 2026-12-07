@@ -1,4 +1,4 @@
-import { Component, effect, inject, signal, untracked } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
@@ -6,11 +6,12 @@ import { toApiError } from '../core/auth';
 import { Journey } from '../core/models';
 import { Viewing } from '../core/viewing';
 import { fmtDate, fmtDateTime } from '../shared/format';
+import { StageStrip, StripStage } from '../shared/stage-strip';
 
 /** Issue #4: one patient's full timeline and pre-op vs post-op comparison. */
 @Component({
   selector: 'v-journey',
-  imports: [RouterLink],
+  imports: [RouterLink, StageStrip],
   template: `
     <div class="head">
       <div>
@@ -31,6 +32,11 @@ import { fmtDate, fmtDateTime } from '../shared/format';
       @if (busy() && !data()) { <p class="muted">Loading journey from HIS…</p> }
 
       @if (data(); as j) {
+        <section class="card graph" aria-labelledby="h-graph">
+          <div class="sec-head"><h2 id="h-graph">Patient journey</h2><span class="faint">Select a step to see it below</span></div>
+          <v-stage-strip [stages]="flowStages()" [interactive]="true" [selected]="openId()" (pick)="goTo($event)" />
+        </section>
+
         <section class="card header" aria-labelledby="h-patient">
           <div class="sec-head">
             <div>
@@ -84,7 +90,7 @@ import { fmtDate, fmtDateTime } from '../shared/format';
           <h2 class="flow-head">OR flow</h2>
           @for (s of j.steps; track s.id) {
             @if (s.number === afterSurgeryFrom) { <h2 class="flow-head">After surgery</h2> }
-            <article class="card step" [class]="s.status" [class.open]="openId() === s.id">
+            <article class="card step" [id]="'step-' + s.id" [class]="s.status" [class.open]="openId() === s.id">
               <button type="button" class="step-head" (click)="toggle(s.id)" [attr.aria-expanded]="openId() === s.id">
                 <span class="num">{{ s.number }}</span>
                 <span class="body">
@@ -139,7 +145,9 @@ import { fmtDate, fmtDateTime } from '../shared/format';
     .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
     .sec-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
     .sec-head h2 { margin: 0; }
+    .graph .sec-head { margin-bottom: 8px; }
     .header .kv { margin-top: 8px; }
+    .step { scroll-margin-top: 72px; }
     .small { font-size: 12.5px; }
     .cmp tr.hi td { background: var(--warn-soft); }
     .cmp .arrow { color: var(--text-3); width: 2rem; text-align: center; }
@@ -181,6 +189,11 @@ export class JourneyPage {
   data = signal<Journey | null>(null);
   openId = signal<string | null>(null);
 
+  /** The OR flow steps as the graph's dots (the steps after surgery are listed below, not drawn). */
+  flowStages = computed<StripStage[]>(() =>
+    (this.data()?.steps ?? []).filter(s => s.number < this.afterSurgeryFrom)
+      .map(s => ({ id: s.id, label: s.title, status: s.status, when: s.when, who: s.who, detail: s.what ?? s.missingMessage })));
+
   constructor() {
     this.route.queryParamMap.subscribe(p => {
       const id = Number(p.get('reservation'));
@@ -216,6 +229,12 @@ export class JourneyPage {
       }
     } catch (e) { this.error.set(toApiError(e).message); }
     finally { this.busy.set(false); }
+  }
+
+  /** A dot of the graph: open that step and bring it into view. */
+  goTo(id: string): void {
+    this.openId.set(id);
+    setTimeout(() => document.getElementById('step-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
 
   toggle(id: string): void {

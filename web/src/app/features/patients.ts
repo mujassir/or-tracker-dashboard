@@ -4,10 +4,11 @@ import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
-import { PatientList, PatientRow, StageMarker } from '../core/models';
+import { PatientList, PatientRow } from '../core/models';
 import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
-import { fmtDate, fmtDateTime, fmtTime } from '../shared/format';
+import { fmtDate, fmtTime } from '../shared/format';
+import { StageStrip } from '../shared/stage-strip';
 
 type Tab = 'all' | 'today' | 'upcoming' | 'in-hospital' | 'discharged';
 
@@ -22,7 +23,7 @@ const TABS: { id: Tab; label: string }[] = [
 /** Issue #3: the doctor's surgical patients with a stage strip and time since the last step. */
 @Component({
   selector: 'v-patients',
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, StageStrip],
   template: `
     <div class="head">
       <div>
@@ -85,14 +86,7 @@ const TABS: { id: Tab; label: string }[] = [
                 </div>
               </header>
 
-              <div class="strip" role="list" aria-label="Journey stages">
-                @for (s of p.stages; track s.id) {
-                  <div class="mark" role="listitem" [class]="s.status" [title]="tip(s)">
-                    <span class="dot" aria-hidden="true"></span>
-                    <span class="lbl">{{ short(s.id) }}</span>
-                  </div>
-                }
-              </div>
+              <v-stage-strip [stages]="p.stages" />
 
               <footer>
                 <span [class.warn]="p.waitWarning" [class.muted]="!p.waitWarning">{{ p.waitText || '—' }}</span>
@@ -122,22 +116,11 @@ const TABS: { id: Tab; label: string }[] = [
     header { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; font-size: 13px; }
     .small { font-size: 12.5px; }
-    /* 15 steps: an even grid with a line behind the dots, so it fits a card without scrolling. */
-    .strip { display: grid; grid-template-columns: repeat(15, minmax(0, 1fr)); padding: 4px 0; position: relative; }
-    .strip::before { content: ''; position: absolute; left: 3%; right: 3%; top: 10px; height: 2px; background: var(--border); }
-    .mark { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; position: relative; }
-    .dot { width: 12px; height: 12px; position: relative; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface-2); }
-    .mark.done .dot { background: var(--good); border-color: var(--good); }
-    .mark.pending .dot { background: var(--warn); border-color: var(--warn); }
-    .mark.missing .dot { background: var(--surface-2); border-style: dashed; }
-    .lbl { font-size: 9.5px; color: var(--text-3); text-transform: uppercase; text-align: center; line-height: 1.15; overflow-wrap: anywhere; }
     footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     footer .warn { color: var(--warn); font-weight: 600; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
     @media (max-width: 640px) {
       .meta { align-items: flex-start; text-align: left; }
-      .strip { overflow-x: auto; grid-template-columns: repeat(15, 40px); }
-      .lbl { font-size: 9px; }
     }
   `,
 })
@@ -149,21 +132,21 @@ export class PatientsPage {
   tabs = TABS;
   /** The OR flow, as the API's OrFlow.Steps. */
   stageOptions = [
-    { id: 'request-doctor', label: 'Admission request doctor', short: 'Req Dr' },
-    { id: 'admission-request', label: 'Admission request', short: 'Request' },
-    { id: 'procedure', label: 'OR surgery procedure', short: 'Proc' },
-    { id: 'booking-request', label: 'OT booking request', short: 'Book' },
-    { id: 'approval', label: 'Approval status', short: 'Apprv' },
-    { id: 'admitted', label: 'Patient admitted', short: 'Admit' },
-    { id: 'or-scheduled', label: 'OR scheduled', short: 'Sched' },
-    { id: 'or-doctor', label: 'OR doctor', short: 'OR Dr' },
-    { id: 'or-confirmed', label: 'OR confirmed', short: 'Conf' },
-    { id: 'anaesthesia-eval', label: 'Anaesthesia evaluation', short: 'Anaes' },
-    { id: 'or-labs', label: 'OR lab results', short: 'Labs' },
-    { id: 'or-arrived', label: 'OR arrived', short: 'Arrive' },
-    { id: 'or-started', label: 'OR started', short: 'Start' },
-    { id: 'or-ended', label: 'OR ended', short: 'End' },
-    { id: 'postop-note', label: 'Post-operative note', short: 'Note' },
+    { id: 'request-doctor', label: 'Admission request doctor' },
+    { id: 'admission-request', label: 'Admission request' },
+    { id: 'procedure', label: 'OR surgery procedure' },
+    { id: 'booking-request', label: 'OT booking request' },
+    { id: 'approval', label: 'Approval status' },
+    { id: 'admitted', label: 'Patient admitted' },
+    { id: 'or-scheduled', label: 'OR scheduled' },
+    { id: 'or-doctor', label: 'OR doctor' },
+    { id: 'or-confirmed', label: 'OR confirmed' },
+    { id: 'anaesthesia-eval', label: 'Anaesthesia evaluation' },
+    { id: 'or-labs', label: 'OR lab results' },
+    { id: 'or-arrived', label: 'OR arrived' },
+    { id: 'or-started', label: 'OR started' },
+    { id: 'or-ended', label: 'OR ended' },
+    { id: 'postop-note', label: 'Post-operative note' },
   ];
 
   period = inject(Period);
@@ -220,9 +203,4 @@ export class PatientsPage {
 
   date = (v: string | null) => fmtDate(v, true);
   time = fmtTime;
-  tip = (s: StageMarker) => {
-    const bits = [s.label, s.status, s.when ? fmtDateTime(s.when) : null, s.who, s.detail].filter(Boolean);
-    return bits.join(' · ');
-  };
-  short = (id: string) => this.stageOptions.find(s => s.id === id)?.short ?? id;
 }
