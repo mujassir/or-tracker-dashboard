@@ -80,7 +80,7 @@ const NAV: NavItem[] = [
             background: var(--surface); backdrop-filter: blur(18px); border-right: 1px solid var(--border); z-index: 20; }
     .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 12px; color: var(--text); text-decoration: none; }
     .brand:hover { text-decoration: none; }
-    .mark { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, var(--accent), #6366f1); flex: none; }
+    .mark { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; color: #dc2626; background: #fef2f2; border: 1px solid #fecaca; flex: none; }
     .word { font-size: 16px; font-weight: 800; letter-spacing: .02em; line-height: 1; }
     .word small { display: block; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--text-3); margin-top: 4px; }
     .nav-scroll { flex: 1; overflow-y: auto; margin: 8px -4px 0; padding: 0 4px; }
