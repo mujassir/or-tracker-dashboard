@@ -17,8 +17,9 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct);
 
     /// <summary>
-    /// <paramref name="number"/> searches in HIS for an MRN, admission request number or admission number, on any date (the period does not apply; the tab does). The stage, theatre and emergency filters work on the
-    /// stage strip built here, so the page is cut after them; a page past the end gives the first page.
+    /// <paramref name="number"/> searches in HIS for an MRN, admission request number or admission number, on any date (the period does not apply; the tab does). Tabs, theatre and emergency filter the list query's rows and the page
+    /// is cut before the heavy reads, which run for the page only; the stage filter needs every row's stage strip, so with it the page is cut
+    /// after. A page past the end gives the first page.
     /// </summary>
     public async Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
         bool? emergencyOnly, int? number, int page, int pageSize, DateTime now, CancellationToken ct)
@@ -29,74 +30,85 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         if (anyDate) (queryFrom, queryTo) = (new DateOnly(2000, 1, 1), DateOnly.FromDateTime(now).AddYears(2));
         var rows = await q.ListAsync(doctor.DoctorId, queryFrom.ToDateTime(TimeOnly.MinValue),
             queryTo.AddDays(1).ToDateTime(TimeOnly.MinValue), number, ct);
-        var ids = rows.Select(r => r.ReservationId).ToList();
-        var labs = await q.LabsAsync(ids, ct);
-        var labsByRes = labs.GroupBy(l => l.ReservationId).ToDictionary(g => g.Key, g => g.ToList());
 
-        var patients = new List<PatientRow>();
-        foreach (var r in rows)
+        var theatres = rows.Select(r => Tidy(r.Theatre)).Where(t => t is not null).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t).Cast<string>().ToList();
+
+        // Tabs, theatre and emergency work on the list query's plain columns, so only the page's rows need the heavy reads.
+        static DateTime? End(PatientListRow r) => HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd).End;
+        IEnumerable<PatientListRow> filtered = tab.ToLowerInvariant() switch
         {
-            labsByRes.TryGetValue(r.ReservationId, out var resLabs);
-            patients.Add(BuildRow(r, resLabs ?? [], now));
+            "today" => rows.Where(r => r.OperationDate.Date == now.Date),
+            "upcoming" => rows.Where(r => r.OperationDate.Date >= now.Date && End(r) is null),
+            "in-hospital" => rows.Where(r => End(r) is not null && (r.DischargeDate is null || r.DischargeDate > now)),
+            "discharged" => rows.Where(r => r.DischargeDate is { } d && d >= now.Date.AddDays(-30) && d <= now),
+            _ when anyDate => rows,
+            _ => rows.Where(r => r.OperationDate.Date >= from.ToDateTime(TimeOnly.MinValue) && r.OperationDate.Date <= to.ToDateTime(TimeOnly.MinValue)),
+        };
+        if (!string.IsNullOrWhiteSpace(theatre))
+            filtered = filtered.Where(r => string.Equals(Tidy(r.Theatre), theatre, StringComparison.OrdinalIgnoreCase));
+        if (emergencyOnly == true)
+            filtered = filtered.Where(r => r.Emergency || r.Priority is 1);
+
+        List<PatientRow> shown;
+        if (string.IsNullOrWhiteSpace(stage))
+        {
+            var pool = filtered
+                .OrderBy(r => r.OperationDate.Date)
+                .ThenBy(r => HisTime.At(r.OperationDate, r.ActualStart) ?? HisTime.At(r.OperationDate, r.TimeStart) ?? DateTime.MaxValue)
+                .ThenBy(r => r.ReservationId)
+                .ToList();
+            if ((page - 1) * pageSize >= pool.Count) page = 1;
+            shown = await BuildRowsAsync(pool.Skip((page - 1) * pageSize).Take(pageSize).ToList(), now, ct);
+            return Dto(pool.Count);
         }
 
-        var theatres = patients.Select(p => p.Theatre).Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t).Cast<string>().ToList();
-
-        IEnumerable<PatientRow> filtered = patients;
-        filtered = tab.ToLowerInvariant() switch
-        {
-            "today" => filtered.Where(p => p.OrDate?.Date == now.Date),
-            "upcoming" => filtered.Where(p => p.OrDate?.Date >= now.Date && p.Stages.First(s => s.Id == "or-ended").Status != "done"),
-            "in-hospital" => filtered.Where(p =>
-            {
-                if (p.Stages.First(s => s.Id == "or-ended").Status != "done") return false;
-                var src = rows.First(x => x.ReservationId == p.ReservationId);
-                return src.DischargeDate is null || src.DischargeDate > now;
-            }),
-            "discharged" => filtered.Where(p =>
-            {
-                var src = rows.First(x => x.ReservationId == p.ReservationId);
-                return src.DischargeDate is { } d && d >= now.Date.AddDays(-30) && d <= now;
-            }),
-            _ when anyDate => filtered,
-            _ => filtered.Where(p => p.OrDate is { } d && d.Date >= from.ToDateTime(TimeOnly.MinValue) && d.Date <= to.ToDateTime(TimeOnly.MinValue)),
-        };
-
-        if (!string.IsNullOrWhiteSpace(stage))
-            filtered = filtered.Where(p => p.CurrentStage?.Equals(stage, StringComparison.OrdinalIgnoreCase) == true
-                || p.Stages.Any(s => s.Id.Equals(stage, StringComparison.OrdinalIgnoreCase) && s.Status is "pending" or "missing"));
-        if (!string.IsNullOrWhiteSpace(theatre))
-            filtered = filtered.Where(p => string.Equals(p.Theatre, theatre, StringComparison.OrdinalIgnoreCase));
-        if (emergencyOnly == true)
-            filtered = filtered.Where(p => p.Emergency);
-
-        var sorted = filtered
+        // The stage filter needs every row's stage strip: the heavy reads for all of them.
+        var sorted = (await BuildRowsAsync(filtered.ToList(), now, ct))
+            .Where(p => p.CurrentStage?.Equals(stage, StringComparison.OrdinalIgnoreCase) == true
+                || p.Stages.Any(s => s.Id.Equals(stage, StringComparison.OrdinalIgnoreCase) && s.Status is "pending" or "missing"))
             .OrderBy(p => p.OrDate ?? DateTime.MaxValue)
             .ThenBy(p => p.OrTime ?? DateTime.MaxValue)
             .ThenByDescending(p => p.WaitHours ?? 0)
             .ToList();
         if ((page - 1) * pageSize >= sorted.Count) page = 1;
-        var shown = sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        shown = sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        return Dto(sorted.Count);
 
-        // The journey header's details, read for the patients on this page only.
-        var details = (await q.DetailsAsync(shown.Select(p => p.ReservationId).ToList(), ct)).ToDictionary(x => x.ReservationId);
-        var source = rows.ToDictionary(x => x.ReservationId);
-        shown = shown.Select(p =>
+        PatientListDto Dto(int total) => new(
+            new DoctorRef(doctor.DoctorId, doctor.DoctorName),
+            from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), tab, now,
+            new PatientListSettings(_o.WaitThresholdHours), theatres, shown, total, page, pageSize);
+    }
+
+    /// <summary>The heavy reads (names, procedures, evaluation, labs, the journey header's details) for these rows, then their stage strips.</summary>
+    private async Task<List<PatientRow>> BuildRowsAsync(List<PatientListRow> rows, DateTime now, CancellationToken ct)
+    {
+        if (rows.Count == 0) return [];
+        var ids = rows.Select(r => r.ReservationId).ToList();
+        var detailsT = q.DetailsAsync(ids, ct);
+        var labsT = q.LabsAsync(ids, ct);
+        await Task.WhenAll(detailsT, labsT);
+        var details = detailsT.Result.ToDictionary(x => x.ReservationId);
+        var labsByRes = labsT.Result.GroupBy(l => l.ReservationId).ToDictionary(g => g.Key, g => g.ToList());
+
+        return rows.Select(r =>
         {
-            var r = source[p.ReservationId];
-            var d = details.GetValueOrDefault(p.ReservationId);
+            var d = details.GetValueOrDefault(r.ReservationId);
+            var full = d is null ? r : r with
+            {
+                PatientName = d.PatientName, Gender = d.Gender, DateOfBirth = d.DateOfBirth, Procedures = d.Procedures,
+                RequestingDoctor = d.RequestingDoctor, BookedByName = d.BookedByName, ConfirmedByName = d.ConfirmedByName,
+                BookingDoctor = d.BookingDoctor, EvalResultCode = d.EvalResultCode, EvalResult = d.EvalResult, EvalOn = d.EvalOn,
+                HasEvalForm = d.HasEvalForm, OpReportOn = d.OpReportOn,
+            };
+            var row = BuildRow(full, labsByRes.GetValueOrDefault(r.ReservationId) ?? [], now);
             var (start, end) = HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd);
-            return p with
+            return row with
             {
                 Details = new PatientDetails(Tidy(d?.Diagnosis), d?.RoomId is { } room ? $"Room {room}" : null, d?.BedId is { } bed ? $"Bed {bed}" : null,
                     Tidy(r.Surgeon), Tidy(d?.Anaesthetist), Tidy(d?.Asa), Tidy(d?.Allergies), start, end),
             };
         }).ToList();
-
-        return new PatientListDto(
-            new DoctorRef(doctor.DoctorId, doctor.DoctorName),
-            from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), tab, now,
-            new PatientListSettings(_o.WaitThresholdHours), theatres, shown, sorted.Count, page, pageSize);
     }
 
     private static (DateOnly From, DateOnly To) TabWindow(string tab, DateOnly from, DateOnly to, DateTime now)

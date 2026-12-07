@@ -19,8 +19,42 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
     public async Task<JourneyDto> BuildAsync(int doctorId, int reservationId, DateTime now, CancellationToken ct)
     {
-        var core = await q.CoreAsync(doctorId, reservationId, ct)
-            ?? throw AppError.NotFound("No such OR reservation for this doctor, or it is not one of their patients.");
+        // The reads that need only the reservation number start with the core query (which checks the patient is the doctor's),
+        // so the page waits for one round of HIS queries rather than two. If the check fails, they are cancelled and not used.
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var rt = cts.Token;
+        var coreT = q.CoreAsync(doctorId, reservationId, rt);
+        var checkT = q.PreOpChecklistAsync(reservationId, rt);
+        var safetyT = q.SafetyChecklistAsync(reservationId, rt);
+        var careT = q.CarePlanAsync(reservationId, rt);
+        var techT = q.TechniqueAsync(reservationId, rt);
+        var intraT = q.IntraOpReadingsAsync(reservationId, rt);
+        var postAnT = q.PostOpAnesthNotesAsync(reservationId, rt);
+        var opT = q.OperativeReportAsync(reservationId, rt);
+        var nurseT = q.NursingReportAsync(reservationId, rt);
+        var specT = q.SpecimensAsync(reservationId, rt);
+        var implantT = q.ImplantsAsync(reservationId, rt);
+        var teamT = q.TeamAsync(reservationId, rt);
+        var aldreteT = q.AldreteAsync(reservationId, rt);
+        var medsT = q.RecoveryMedsAsync(reservationId, rt);
+        var airwayT = q.RecoveryAirwayAsync(reservationId, rt);
+        var noteT = q.RecoveryNoteAsync(reservationId, rt);
+        Task[] early = [checkT, safetyT, careT, techT, intraT, postAnT, opT, nurseT, specT, implantT, teamT, aldreteT, medsT, airwayT, noteT];
+
+        JourneyCoreRow? core;
+        try { core = await coreT; }
+        catch { await Abandon(); throw; }
+        if (core is null)
+        {
+            await Abandon();
+            throw AppError.NotFound("No such OR reservation for this doctor, or it is not one of their patients.");
+        }
+
+        async Task Abandon()
+        {
+            cts.Cancel();
+            try { await Task.WhenAll(early); } catch { /* cancelled or failed: not used */ }
+        }
 
         var surgeryStart = core.OperationDate is { } od ? HisTime.At(od, core.ActualStart) : null;
         var surgeryEnd = core.OperationDate is { } od2 ? HisTime.Span(od2, core.ActualStart, core.ActualEnd).End : null;
@@ -30,32 +64,22 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
         var reqT = q.AdmissionRequestAsync(core.AdmissionRequestNo, ct);
         var admT = q.AdmissionAsync(core.AdmissionNo, ct);
-        var labsT = q.LabOrdersAsync(core.PatientType, core.PatientId, core.AdmissionNo, ct);
+        // Lab results follow their orders straight away, alongside the other reads.
+        var labsT = LabsAsync(core.PatientType, core.PatientId, core.AdmissionNo);
         var vitalsT = q.VitalsAsync(core.AdmissionNo, ct);
-        var checkT = q.PreOpChecklistAsync(core.ReservationId, ct);
-        var safetyT = q.SafetyChecklistAsync(core.ReservationId, ct);
         // Consents have no admission link in HIS: those signed in the 60 days up to the day after surgery.
         var consentT = q.ConsentsAsync(core.PatientId, core.OperationDate?.Date.AddDays(-60), core.OperationDate?.Date.AddDays(2), ct);
         var preAnT = q.PreAnesthesiaAsync(core.AdmissionRequestNo, core.ReservationId, ct);
         var evalT = q.EvaluationAsync(core.AdmissionRequestNo, core.ReservationId, ct);
-        var careT = q.CarePlanAsync(core.ReservationId, ct);
-        var techT = q.TechniqueAsync(core.ReservationId, ct);
-        var intraT = q.IntraOpReadingsAsync(core.ReservationId, ct);
-        var postAnT = q.PostOpAnesthNotesAsync(core.ReservationId, ct);
-        var opT = q.OperativeReportAsync(core.ReservationId, ct);
-        var nurseT = q.NursingReportAsync(core.ReservationId, ct);
-        var specT = q.SpecimensAsync(core.ReservationId, ct);
-        var implantT = q.ImplantsAsync(core.ReservationId, ct);
-        var teamT = q.TeamAsync(core.ReservationId, ct);
-        var aldreteT = q.AldreteAsync(core.ReservationId, ct);
-        var medsT = q.RecoveryMedsAsync(core.ReservationId, ct);
-        var airwayT = q.RecoveryAirwayAsync(core.ReservationId, ct);
-        var noteT = q.RecoveryNoteAsync(core.ReservationId, ct);
-        await Task.WhenAll(reqT, admT, labsT, vitalsT, checkT, safetyT, consentT, preAnT, evalT, careT, techT, intraT, postAnT,
-            opT, nurseT, specT, implantT, teamT, aldreteT, medsT, airwayT, noteT);
+        await Task.WhenAll([reqT, admT, labsT, vitalsT, consentT, preAnT, evalT, .. early]);
 
-        var orders = labsT.Result;
-        var results = await q.LabResultsAsync(orders.Select(o => o.OrderNo).ToList(), ct);
+        async Task<(IReadOnlyList<LabOrderRow> Orders, IReadOnlyList<LabResultRow> Results)> LabsAsync(byte patientType, int patientId, int admissionNo)
+        {
+            var o = await q.LabOrdersAsync(patientType, patientId, admissionNo, ct);
+            return (o, await q.LabResultsAsync(o.Select(x => x.OrderNo).ToList(), ct));
+        }
+
+        var (orders, results) = labsT.Result;
         var resultsByOrder = results.GroupBy(r => r.OrderNo).ToDictionary(g => g.Key, g => (IReadOnlyList<LabResultRow>)g.ToList());
 
         var (preLabs, postLabs) = SplitLabs(orders, resultsByOrder, surgeryStart);
