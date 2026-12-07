@@ -1,22 +1,14 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { DoctorList, DoctorRow } from '../core/models';
+import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
 
 type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 'requested' | 'admitted' | 'cancelled' | 'emergency' | 'upcomingOperations';
-
-function iso(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-/** Sunday of the week that holds the given day (local time). */
-function weekStart(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay());
-}
 
 /** Issue #2: every doctor with admission requests in the period. Pick one to view the app as that doctor. */
 @Component({
@@ -30,11 +22,9 @@ function weekStart(d: Date): Date {
       </div>
     </div>
 
-    <form class="card filters" (submit)="$event.preventDefault(); load()">
-      <label class="field">From <input type="date" name="from" [(ngModel)]="from" required /></label>
-      <label class="field">To <input type="date" name="to" [(ngModel)]="to" required /></label>
+    <form class="card filters" (submit)="$event.preventDefault()">
       <label class="field grow">Search <input type="search" name="q" [ngModel]="query()" (ngModelChange)="query.set($event)" placeholder="Doctor, specialty or clinic" /></label>
-      <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Loading…' : 'Show' }}</button>
+      @if (busy()) { <span class="faint" role="status">Loading…</span> }
     </form>
 
     @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
@@ -92,9 +82,7 @@ export class DoctorsPage {
   private router = inject(Router);
   viewing = inject(Viewing);
 
-  // Default period: the current week, Sunday to Saturday.
-  from = iso(weekStart(new Date()));
-  to = iso(new Date(weekStart(new Date()).getTime() + 6 * 86_400_000));
+  period = inject(Period);
   query = signal('');
   busy = signal(false);
   error = signal<string | null>(null);
@@ -113,11 +101,16 @@ export class DoctorsPage {
     });
   });
 
-  constructor() { void this.load(); }
+  /** Loads now and again whenever the period in the header changes. */
+  constructor() { effect(() => { this.period.range(); untracked(() => void this.load()); }); }
 
   async load(): Promise<void> {
     this.busy.set(true); this.error.set(null);
-    try { this.data.set(await firstValueFrom(this.api.get<DoctorList>('doctors', { from: this.from, to: this.to }))); }
+    const range = this.period.range();
+    try {
+      const d = await firstValueFrom(this.api.get<DoctorList>('doctors', { ...range }));
+      if (this.period.range() === range) this.data.set(d);
+    }
     catch (e) { this.error.set(toApiError(e).message); }
     finally { this.busy.set(false); }
   }

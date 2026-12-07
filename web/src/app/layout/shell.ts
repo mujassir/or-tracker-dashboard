@@ -1,6 +1,9 @@
-import { Component, computed, inject, signal } from '@angular/core';
-import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { filter, map } from 'rxjs';
 import { Auth } from '../core/auth';
+import { Period } from '../core/period';
 import { Theme } from '../core/theme';
 import { Viewing } from '../core/viewing';
 import { Icon } from '../shared/icon';
@@ -47,10 +50,19 @@ const NAV: NavItem[] = [
           <div class="scope">
             @if (viewing.doctor(); as d) {
               <span class="viewing" role="status"><v-icon name="eye" [size]="16" /> Viewing as <strong>{{ d.name }}</strong></span>
-              <a class="btn" routerLink="/doctors">Switch doctor</a>
-              <button class="btn" type="button" (click)="viewing.clear()">Stop viewing</button>
             } @else {
               <span class="faint">No doctor selected. Pick one on the <a routerLink="/doctors">Doctors</a> page.</span>
+            }
+            @if (showPeriod()) {
+              <div class="period" role="group" aria-label="Period" [class.invalid]="periodError()">
+                <label>From <input #f type="date" [value]="period.range().from" (change)="apply(f.value, t.value)" [attr.aria-invalid]="periodError() ? true : null" /></label>
+                <label>To <input #t type="date" [value]="period.range().to" (change)="apply(f.value, t.value)" [attr.aria-invalid]="periodError() ? true : null" /></label>
+                @if (periodError(); as e) { <span class="bad err" role="alert">{{ e }}</span> }
+              </div>
+            }
+            @if (viewing.doctor()) {
+              <a class="btn" routerLink="/doctors">Switch doctor</a>
+              <button class="btn" type="button" (click)="viewing.clear()">Stop viewing</button>
             }
           </div>
           <button class="icon-btn" type="button" (click)="theme.toggle()" [attr.aria-label]="theme.mode() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'">
@@ -91,6 +103,11 @@ const NAV: NavItem[] = [
            background: var(--surface); backdrop-filter: blur(18px); border-bottom: 1px solid var(--border); }
     .scope { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex: 1; min-width: 0; }
     .viewing { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: 13px; }
+    .period { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-solid); }
+    .period label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--text-3); }
+    .period input { padding: 3px 6px; font-size: 13px; border-width: 1px; border-radius: 8px; }
+    .period.invalid { border-color: var(--bad); }
+    .period .err { font-size: 12px; }
     main { padding: 24px 28px 48px; }
     .menu, .scrim { display: none; }
     @media (max-width: 900px) {
@@ -100,6 +117,7 @@ const NAV: NavItem[] = [
       .layout.open .scrim { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.3); z-index: 15; }
       .menu { display: grid; }
       main { padding: 16px; }
+      .ctx { padding: 10px 16px; }
     }
   `,
 })
@@ -107,9 +125,19 @@ export class Shell {
   auth = inject(Auth);
   theme = inject(Theme);
   viewing = inject(Viewing);
+  period = inject(Period);
+  private router = inject(Router);
   menuOpen = signal(false);
   nav = NAV;
   initials = computed(() => (this.auth.user()?.displayName ?? '?').split(' ').map(p => p[0]).slice(0, 2).join('').toUpperCase());
+
+  /** The period applies to the Doctors, Dashboard and Patients screens; a journey is one patient's whole story. */
+  private url = toSignal(this.router.events.pipe(filter(e => e instanceof NavigationEnd), map(() => this.router.url)), { initialValue: this.router.url });
+  showPeriod = computed(() => /^\/(doctors|dashboard|patients)(\/|\?|$)/.test(this.url()));
+  periodError = signal<string | null>(null);
+  private clearError = effect(() => { this.url(); untracked(() => this.periodError.set(null)); });
+
+  apply(from: string, to: string): void { this.periodError.set(this.period.set(from, to)); }
 
   logout(): void {
     this.viewing.clear();

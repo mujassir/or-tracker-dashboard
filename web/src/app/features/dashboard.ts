@@ -1,12 +1,12 @@
 import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { AttentionItem, Dashboard, OrTimeGroup, RecoveryPatient, RecoveryPoint, SurgeryCard } from '../core/models';
+import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
-import { fmtDate, fmtDateTime, fmtDiff, fmtMinutes, fmtTime, iso, parseLocal } from '../shared/format';
+import { fmtDate, fmtDateTime, fmtDiff, fmtMinutes, fmtTime, parseLocal } from '../shared/format';
 import { Trend, TrendSeries } from '../shared/trend';
 
 const KIND_LABEL: Record<AttentionItem['kind'], string> = { labs: 'Labs', readiness: 'Pre-op', booking: 'OR booking', hews: 'Post-op' };
@@ -17,7 +17,7 @@ const KIND_LABEL: Record<AttentionItem['kind'], string> = { labs: 'Labs', readin
  */
 @Component({
   selector: 'v-dashboard',
-  imports: [FormsModule, RouterLink, Trend],
+  imports: [RouterLink, Trend],
   template: `
     <div class="head">
       <div>
@@ -32,12 +32,8 @@ const KIND_LABEL: Record<AttentionItem['kind'], string> = { labs: 'Labs', readin
     @if (!viewing.doctor()) {
       <div class="card"><p class="notice warn">Pick a doctor on the <a routerLink="/doctors">Doctors</a> page first.</p></div>
     } @else {
-      <form class="card filters" (submit)="$event.preventDefault(); load()">
-        <label class="field">From <input type="date" name="from" [(ngModel)]="from" required /></label>
-        <label class="field">To <input type="date" name="to" [(ngModel)]="to" required /></label>
-        <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Loading…' : 'Show' }}</button>
-        <span class="faint note">The period covers recent surgeries, cancellations and OR time. The rest is as of now.</span>
-      </form>
+      <p class="faint period-note">The period in the header covers recent surgeries, cancellations and OR time. The rest is as of now.
+        @if (busy() && data()) { <span role="status">Refreshing…</span> }</p>
 
       @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
 
@@ -275,8 +271,7 @@ const KIND_LABEL: Record<AttentionItem['kind'], string> = { labs: 'Labs', readin
   styles: `
     h1 { margin: 0 0 4px; }
     .head { margin-bottom: 16px; }
-    .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 16px; }
-    .filters .note { flex: 1; min-width: 220px; }
+    .period-note { margin: 0 0 16px; }
     .sec-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
     .sec-head h2 { margin: 0; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
@@ -332,8 +327,7 @@ export class DashboardPage {
   private api = inject(Api);
   viewing = inject(Viewing);
 
-  from = iso(new Date(Date.now() - 6 * 86_400_000)); // default period: the last 7 days, today included
-  to = iso(new Date());
+  period = inject(Period);
   busy = signal(false);
   error = signal<string | null>(null);
   data = signal<Dashboard | null>(null);
@@ -366,15 +360,23 @@ export class DashboardPage {
         if (doctor) void this.load();
       });
     });
+    // And when the period in the header changes (the first run is the load above).
+    let first = true;
+    effect(() => {
+      this.period.range();
+      if (first) { first = false; return; }
+      untracked(() => void this.load());
+    });
   }
 
   async load(): Promise<void> {
     const doctor = this.viewing.doctor();
     if (!doctor) return;
     this.busy.set(true); this.error.set(null);
+    const range = this.period.range();
     try {
-      const d = await firstValueFrom(this.api.get<Dashboard>('dashboard', { doctorId: doctor.doctorId, from: this.from, to: this.to }));
-      if (this.viewing.doctor()?.doctorId === doctor.doctorId) this.data.set(d);
+      const d = await firstValueFrom(this.api.get<Dashboard>('dashboard', { doctorId: doctor.doctorId, ...range }));
+      if (this.viewing.doctor()?.doctorId === doctor.doctorId && this.period.range() === range) this.data.set(d);
     } catch (e) { this.error.set(toApiError(e).message); }
     finally { this.busy.set(false); }
   }

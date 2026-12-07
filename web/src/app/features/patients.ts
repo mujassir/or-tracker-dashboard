@@ -5,8 +5,9 @@ import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { PatientList, PatientRow, StageMarker } from '../core/models';
+import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
-import { fmtDate, fmtDateTime, fmtTime, iso } from '../shared/format';
+import { fmtDate, fmtDateTime, fmtTime } from '../shared/format';
 
 type Tab = 'all' | 'today' | 'upcoming' | 'in-hospital' | 'discharged';
 
@@ -42,8 +43,6 @@ const TABS: { id: Tab; label: string }[] = [
       </div>
 
       <form class="card filters" (submit)="$event.preventDefault(); load()">
-        <label class="field">From <input type="date" name="from" [(ngModel)]="from" /></label>
-        <label class="field">To <input type="date" name="to" [(ngModel)]="to" /></label>
         <label class="field">Theatre
           <select name="theatre" [ngModel]="theatre()" (ngModelChange)="theatre.set($event)">
             <option value="">All theatres</option>
@@ -167,8 +166,7 @@ export class PatientsPage {
     { id: 'postop-note', label: 'Post-operative note', short: 'Note' },
   ];
 
-  from = iso(new Date(Date.now() - 6 * 86_400_000)); // default period: the last 7 days, today included
-  to = iso(new Date());
+  period = inject(Period);
   tab = signal<Tab>('all');
   theatre = signal('');
   stage = signal('');
@@ -186,6 +184,13 @@ export class PatientsPage {
         if (doctor) void this.load();
       });
     });
+    // And when the period in the header changes (the first run is the load above).
+    let first = true;
+    effect(() => {
+      this.period.range();
+      if (first) { first = false; return; }
+      untracked(() => void this.load());
+    });
   }
 
   setTab(t: Tab): void {
@@ -197,13 +202,14 @@ export class PatientsPage {
     const doctor = this.viewing.doctor();
     if (!doctor) return;
     this.busy.set(true); this.error.set(null);
+    const range = this.period.range();
     try {
       const d = await firstValueFrom(this.api.get<PatientList>('patients', {
-        doctorId: doctor.doctorId, from: this.from, to: this.to, tab: this.tab(),
+        doctorId: doctor.doctorId, ...range, tab: this.tab(),
         theatre: this.theatre() || undefined, stage: this.stage() || undefined,
         emergency: this.emergency() || undefined, q: this.query() || undefined,
       }));
-      if (this.viewing.doctor()?.doctorId === doctor.doctorId) this.data.set(d);
+      if (this.viewing.doctor()?.doctorId === doctor.doctorId && this.period.range() === range) this.data.set(d);
     } catch (e) { this.error.set(toApiError(e).message); }
     finally { this.busy.set(false); }
   }
