@@ -287,3 +287,5 @@ details summary { cursor: pointer; }
 main#main { width: 100%; max-width: none; }
 main#main > :not(router-outlet),
 v-page, v-state, v-table { display: block; width: 100%; min-width: 0; box-sizing: border-box; }
+/* The journey wizard fills the page down to the window bottom (its buttons sit there); see journey.ts. */
+main#main > .wiz-fill { display: flex; flex-direction: column; }

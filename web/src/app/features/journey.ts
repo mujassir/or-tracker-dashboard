@@ -15,6 +15,7 @@ const VIEW_KEY = 'ortracker.journeyView';
 /** Issue #4: one patient's full timeline and pre-op vs post-op comparison. */
 @Component({
   selector: 'v-journey',
+  host: { '[class.wiz-fill]': "view() === 'wizard' && !!data()" },
   imports: [RouterLink, StageStrip, NgTemplateOutlet],
   template: `
     @if (!viewing.doctor()) {
@@ -52,7 +53,6 @@ const VIEW_KEY = 'ortracker.journeyView';
               <div class="wiz-head" [class]="w.status">
                 <span class="num" aria-hidden="true">{{ wizIndex() + 1 }}</span>
                 <div class="body">
-                  <span class="faint small">Step {{ wizIndex() + 1 }} of {{ wizardStages().length }}</span>
                   <h2 id="h-wiz">{{ w.title }}</h2>
                   @if (w.step; as s) {
                     <span>
@@ -276,6 +276,12 @@ const VIEW_KEY = 'ortracker.journeyView';
                position: sticky; bottom: 0; z-index: 2; margin: 0 -20px -18px; padding: 12px 20px;
                border-top: 1px solid var(--border); border-radius: 0 0 var(--radius) var(--radius);
                background: var(--surface-solid); box-shadow: 0 -6px 16px -10px rgba(0, 0, 0, .25); }
+    /* A short step still has its buttons at the bottom of the window: the wizard card fills the page down to it. */
+    :host(.wiz-fill) { flex: 1; margin-bottom: calc(-1 * var(--main-pad-b, 0px)); }
+    :host(.wiz-fill) .wizard { flex: 1; margin-bottom: 0; display: flex; flex-direction: column; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+    :host(.wiz-fill) .wizard > * { min-width: 0; }
+    :host(.wiz-fill) .wiz-body { flex: 1; align-content: start; }
+    :host(.wiz-fill) .wiz-nav { margin-top: auto; border-radius: 0; }
     .wiz-nav button:disabled { opacity: .45; cursor: default; }
     .wiz-nav .btn { gap: 0; }
     .po { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding-bottom: 14px; border-bottom: 1px dashed var(--border); }

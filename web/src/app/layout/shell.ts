@@ -98,7 +98,8 @@ const NAV: NavItem[] = [
     .icon-btn { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-solid);
                 color: var(--text-2); cursor: pointer; }
     .icon-btn:hover { color: var(--accent); border-color: var(--accent); }
-    .main-col { min-width: 0; }
+    /* A column the height of the window, so a page can fill it down to the bottom (the journey wizard does). */
+    .main-col { min-width: 0; display: flex; flex-direction: column; min-height: 100vh; }
     .ctx { position: sticky; top: 0; z-index: 10; display: flex; gap: 12px; align-items: center; padding: 12px 28px; min-height: 38px;
            background: var(--surface); backdrop-filter: blur(18px); border-bottom: 1px solid var(--border); }
     .scope { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex: 1; min-width: 0; }
@@ -108,7 +109,7 @@ const NAV: NavItem[] = [
     .period input { padding: 3px 6px; font-size: 13px; border-width: 1px; border-radius: 8px; }
     .period.invalid { border-color: var(--bad); }
     .period .err { font-size: 12px; }
-    main { padding: 24px 28px 48px; }
+    main { flex: 1; display: flex; flex-direction: column; --main-pad-b: 48px; padding: 24px 28px var(--main-pad-b); }
     .menu, .scrim { display: none; }
     @media (max-width: 900px) {
       .layout { grid-template-columns: 1fr; }
@@ -116,7 +117,7 @@ const NAV: NavItem[] = [
       .layout.open .side { transform: none; }
       .layout.open .scrim { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.3); z-index: 15; }
       .menu { display: grid; }
-      main { padding: 16px; }
+      main { padding: 16px; --main-pad-b: 16px; }
       .ctx { padding: 10px 16px; }
     }
   `,
