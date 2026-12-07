@@ -78,49 +78,25 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         if ((page - 1) * pageSize >= sorted.Count) page = 1;
         var shown = sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList();
 
-        // The Post-Op dot (as on the journey page), read for the patients on this page only.
-        var shownIds = shown.Select(p => p.ReservationId).ToList();
-        var recoveryT = q.RecoveryAsync(shownIds, ct);
-        var vitalsT = q.VitalsAsync(shownIds, ct);
-        await Task.WhenAll(recoveryT, vitalsT);
-        var recovery = recoveryT.Result.ToDictionary(x => x.ReservationId);
-        var vitals = vitalsT.Result.ToLookup(x => x.ReservationId);
+        // The journey header's details, read for the patients on this page only.
+        var details = (await q.DetailsAsync(shown.Select(p => p.ReservationId).ToList(), ct)).ToDictionary(x => x.ReservationId);
         var source = rows.ToDictionary(x => x.ReservationId);
-        shown = shown.Select(p => p with
+        shown = shown.Select(p =>
         {
-            Stages = [.. p.Stages, PostOp(source[p.ReservationId], labsByRes.GetValueOrDefault(p.ReservationId) ?? [],
-                recovery.GetValueOrDefault(p.ReservationId), vitals[p.ReservationId])],
+            var r = source[p.ReservationId];
+            var d = details.GetValueOrDefault(p.ReservationId);
+            var (start, end) = HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd);
+            return p with
+            {
+                Details = new PatientDetails(Tidy(d?.Diagnosis), d?.RoomId is { } room ? $"Room {room}" : null, d?.BedId is { } bed ? $"Bed {bed}" : null,
+                    Tidy(r.Surgeon), Tidy(d?.Anaesthetist), Tidy(d?.Asa), Tidy(d?.Allergies), start, end),
+            };
         }).ToList();
 
         return new PatientListDto(
             new DoctorRef(doctor.DoctorId, doctor.DoctorName),
             from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), tab, now,
             new PatientListSettings(_o.WaitThresholdHours), theatres, shown, sorted.Count, page, pageSize);
-    }
-
-    /// <summary>
-    /// Everything after surgery as one marker, by the journey page's rule: recovery (PACU) records, vitals after the end of surgery,
-    /// and lab orders after its start. Done when any of them is recorded, pending while post-op labs await results, missing when none is.
-    /// </summary>
-    private static StageMarker PostOp(PatientListRow r, List<PatientLabFactRow> labs, PatientRecoveryRow? recovery, IEnumerable<PatientVitalRow> vitals)
-    {
-        var surgeryStart = HisTime.At(r.OperationDate, r.ActualStart);
-        var surgeryEnd = HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd).End;
-        var postVitals = surgeryStart is null ? [] : vitals
-            .Select(v => HisTime.At(v.VitalSignDate, v.ActualTimeTaken) ?? v.VitalSignDate)
-            .Where(at => at >= (surgeryEnd ?? surgeryStart.Value)).ToList();
-        var postLabs = surgeryStart is null ? [] : labs.Where(l => (l.OrderDate ?? l.ResultedOn) is { } at && at >= surgeryStart).ToList();
-
-        var parts = new List<(string Name, string Status, DateTime? When)>();
-        if (recovery is not null) parts.Add(("Recovery (PACU)", "done", recovery.LastAt));
-        if (postVitals.Count > 0) parts.Add(($"Post-op vitals ({postVitals.Count})", "done", postVitals.Max()));
-        if (postLabs.Count > 0)
-            parts.Add((postLabs.All(l => l.HasResult) ? "Post-op labs" : "Post-op labs awaiting results",
-                postLabs.All(l => l.HasResult) ? "done" : "pending", postLabs.Max(l => l.ResultedOn ?? l.OrderDate)));
-
-        var status = parts.Count == 0 ? "missing" : parts.Any(x => x.Status == "pending") ? "pending" : "done";
-        return new StageMarker("postop", "Post-Op", status, parts.Max(x => x.When), null,
-            parts.Count == 0 ? "Nothing recorded in HIS after surgery yet" : string.Join(", ", parts.Select(x => x.Name)));
     }
 
     private static (DateOnly From, DateOnly To) TabWindow(string tab, DateOnly from, DateOnly to, DateTime now)

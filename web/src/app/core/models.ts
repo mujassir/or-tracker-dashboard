@@ -159,6 +159,20 @@ export interface PatientRow {
   waitHours: number | null;
   waitWarning: boolean;
   currentStage: string | null;
+  /** As the journey header shows them; filled for the rows on the page. */
+  details: PatientDetails | null;
+}
+
+export interface PatientDetails {
+  diagnosis: string | null;
+  ward: string | null;
+  bed: string | null;
+  surgeon: string | null;
+  anaesthetist: string | null;
+  asa: string | null;
+  allergies: string | null;
+  surgeryStart: string | null;
+  surgeryEnd: string | null;
 }
 
 export interface PatientList {

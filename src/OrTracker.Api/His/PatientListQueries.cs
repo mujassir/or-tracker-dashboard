@@ -51,19 +51,16 @@ public sealed class PatientLabFactRow
     public bool HasResult { get; init; }
 }
 
-/// <summary>Recovery-room records of a reservation (PACU): any Aldrete score, medication, airway/oxygen or note, and the latest time.</summary>
-public sealed class PatientRecoveryRow
+/// <summary>What the patient list shows of a reservation beyond the list query (as the journey header shows it).</summary>
+public sealed class PatientDetailRow
 {
     public int ReservationId { get; init; }
-    public DateTime? LastAt { get; init; }
-}
-
-/// <summary>One vital-signs reading of the reservation's admission, on or after the day of surgery.</summary>
-public sealed class PatientVitalRow
-{
-    public int ReservationId { get; init; }
-    public DateTime VitalSignDate { get; init; }
-    public string? ActualTimeTaken { get; init; }
+    public string? Diagnosis { get; init; }
+    public string? RoomId { get; init; }
+    public string? BedId { get; init; }
+    public string? Anaesthetist { get; init; }
+    public string? Asa { get; init; }
+    public string? Allergies { get; init; }
 }
 
 public interface IPatientListQueries
@@ -71,10 +68,8 @@ public interface IPatientListQueries
     /// <summary>The doctor's reservations in the window; <paramref name="number"/>, when given, keeps only those whose MRN, admission request number or admission number it is.</summary>
     Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct);
     Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
-    /// <summary>For the Post-Op dot of the patients on the page: their recovery-room records.</summary>
-    Task<IReadOnlyList<PatientRecoveryRow>> RecoveryAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
-    /// <summary>For the Post-Op dot: vitals from the day of surgery on (split at the end of surgery in the service).</summary>
-    Task<IReadOnlyList<PatientVitalRow>> VitalsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
+    /// <summary>For the patients on the page: diagnosis, ward and bed, anaesthetist, ASA and allergies.</summary>
+    Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
 }
 
 /// <summary>
@@ -186,40 +181,41 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
     }
 
 
-    public Task<IReadOnlyList<PatientRecoveryRow>> RecoveryAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
+    public Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
     {
-        if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<PatientRecoveryRow>>([]);
+        if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<PatientDetailRow>>([]);
+        // The same sources as the journey header. Allergies: the pre-anaesthesia form, on the anaesthesia-clinic reservation
+        // (OTID 999) of the same request first, else on the surgery's own.
         const string sql = """
-            SELECT x.ReservationId, MAX(x.At) AS LastAt
-            FROM (
-                SELECT a.OTReservationID AS ReservationId, a.CreatedOn AS At FROM dbo.INP_RecoveryRoomAldreteScore a WITH (NOLOCK)
-                WHERE a.SetupID = @SetupId AND a.ProjectID = @ProjectId AND a.OTReservationID IN @Ids
-                UNION ALL
-                SELECT m.OTReservationID, m.MedicationDateTime FROM dbo.INP_RecoveryRoomMedication m WITH (NOLOCK)
-                WHERE m.SetupID = @SetupId AND m.ProjectID = @ProjectId AND m.OTReservationID IN @Ids
-                UNION ALL
-                SELECT w.OTReservationID, NULL FROM dbo.INP_RecoveryRoomAirwayOxygenTherapy w WITH (NOLOCK)
-                WHERE w.SetupID = @SetupId AND w.ProjectID = @ProjectId AND w.OTReservationID IN @Ids
-                UNION ALL
-                SELECT n.OTReservationID, n.CreatedOn FROM dbo.INP_RecoveryRoomNote n WITH (NOLOCK)
-                WHERE n.SetupID = @SetupId AND n.ProjectID = @ProjectId AND n.OTReservationID IN @Ids
-            ) x
-            GROUP BY x.ReservationId;
-            """;
-        return his.QueryAsync<PatientRecoveryRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
-    }
-
-    public Task<IReadOnlyList<PatientVitalRow>> VitalsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
-    {
-        if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<PatientVitalRow>>([]);
-        const string sql = """
-            SELECT o.OTReservationID AS ReservationId, v.VitalSignDate, v.ActualTimeTaken
+            SELECT o.OTReservationID AS ReservationId, r.Diagnosis,
+                   NULLIF(LTRIM(RTRIM(a.RoomID)), '') AS RoomId, NULLIF(LTRIM(RTRIM(a.BedID)), '') AS BedId,
+                   an.DoctorName AS Anaesthetist, NULLIF(LTRIM(RTRIM(o.ASA)), '') AS Asa, pa.Allergies
             FROM dbo.INP_OTReservation o WITH (NOLOCK)
-            JOIN dbo.INP_ProgNoteVitalSign v WITH (NOLOCK)
-              ON v.SetupID = o.SetupID AND v.ProjectID = o.ProjectID AND v.AdmissionNo = o.AdmissionNo
-             AND v.VitalSignDate >= CAST(o.OperationDate AS date)
-            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID IN @Ids AND o.AdmissionNo > 0;
+            LEFT JOIN dbo.INP_AdmissionRequest r WITH (NOLOCK)
+              ON r.SetupID = o.SetupID AND r.ProjectID = o.ProjectID AND r.AdmissionRequestNo = o.AdmissionRequestNo
+            LEFT JOIN dbo.INP_Admission a WITH (NOLOCK)
+              ON a.SetupID = o.SetupID AND a.ProjectID = o.ProjectID AND a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0
+            OUTER APPLY (
+                SELECT TOP 1 doc.DoctorName
+                FROM dbo.INP_OTMedicalStaffDetail t WITH (NOLOCK)
+                LEFT JOIN dbo.HIS_Doctor doc WITH (NOLOCK)
+                  ON doc.SetupID = t.SetupID AND doc.ProjectID = t.ProjectID AND doc.DoctorID = t.MedicalStaffID
+                WHERE t.SetupID = o.SetupID AND t.ProjectID = o.ProjectID AND t.OTReservationID = o.OTReservationID
+                  AND t.MedicalStaffType = 2 AND ISNULL(t.IsActive, 1) = 1
+                ORDER BY t.LineItemNo
+            ) an
+            OUTER APPLY (
+                SELECT TOP 1 x.Allergies
+                FROM dbo.INP_OTReservation o2 WITH (NOLOCK)
+                JOIN dbo.His_PreAnesthesiaI x WITH (NOLOCK)
+                  ON x.SetupID = o2.SetupID AND x.ProjectID = o2.ProjectID AND x.OTReservationID = o2.OTReservationID
+                WHERE o2.SetupID = o.SetupID AND o2.ProjectID = o.ProjectID
+                  AND (o2.OTReservationID = o.OTReservationID OR (o2.OTID = 999 AND o2.AdmissionRequestNo = o.AdmissionRequestNo AND o.AdmissionRequestNo > 0))
+                  AND ISNULL(o2.Status, 0) NOT IN (4, 5) AND ISNULL(x.IsActive, 1) = 1
+                ORDER BY CASE WHEN o2.OTID = 999 THEN 0 ELSE 1 END, x.CreatedOn DESC
+            ) pa
+            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID IN @Ids;
             """;
-        return his.QueryAsync<PatientVitalRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
+        return his.QueryAsync<PatientDetailRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
     }
 }

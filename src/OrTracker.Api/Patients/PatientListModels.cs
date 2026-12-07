@@ -15,7 +15,14 @@ public sealed record PatientRow(
     string? Mrn, int? AgeYears, string? Sex, string? Procedures, string? Theatre,
     DateTime? OrDate, DateTime? OrTime, string? Priority, bool Emergency,
     IReadOnlyList<StageMarker> Stages, string? WaitingStep, string? WaitText,
-    double? WaitHours, bool WaitWarning, string? CurrentStage);
+    double? WaitHours, bool WaitWarning, string? CurrentStage)
+{
+    public PatientDetails? Details { get; init; }
+}
 
 /// <summary>Status: done, pending or missing.</summary>
+/// <summary>The details of a patient row that the journey header also shows (filled for the rows on the page).</summary>
+public sealed record PatientDetails(string? Diagnosis, string? Ward, string? Bed, string? Surgeon, string? Anaesthetist, string? Asa,
+    string? Allergies, DateTime? SurgeryStart, DateTime? SurgeryEnd);
+
 public sealed record StageMarker(string Id, string Label, string Status, DateTime? When, string? Who, string? Detail);

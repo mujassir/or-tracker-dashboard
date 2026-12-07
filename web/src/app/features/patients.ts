@@ -8,7 +8,6 @@ import { PatientList, PatientRow } from '../core/models';
 import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
 import { fmtDate, fmtTime } from '../shared/format';
-import { StageStrip } from '../shared/stage-strip';
 
 type Tab = 'all' | 'today' | 'upcoming' | 'in-hospital' | 'discharged';
 
@@ -20,16 +19,16 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'discharged', label: 'Discharged (30 days)' },
 ];
 
-/** Issue #3: the doctor's surgical patients with a stage strip and time since the last step. */
+/** Issue #3: the doctor's surgical patients as a list, with the details the journey header shows. */
 @Component({
   selector: 'v-patients',
-  imports: [FormsModule, RouterLink, StageStrip],
+  imports: [FormsModule, RouterLink],
   template: `
     <div class="head">
       <div>
         <h1>Patients</h1>
         @if (viewing.doctor(); as d) {
-          <p class="muted">Surgical patients of <strong>{{ d.name }}</strong>, with where each one is in the journey.</p>
+          <p class="muted">Surgical patients of <strong>{{ d.name }}</strong>. Select a patient to open the journey.</p>
         }
       </div>
     </div>
@@ -50,12 +49,6 @@ const TABS: { id: Tab; label: string }[] = [
             @for (t of data()?.theatres ?? []; track t) { <option [value]="t">{{ t }}</option> }
           </select>
         </label>
-        <label class="field">Stage
-          <select name="stage" [ngModel]="stage()" (ngModelChange)="stage.set($event)">
-            <option value="">Any stage</option>
-            @for (s of stageOptions; track s.id) { <option [value]="s.id">{{ s.label }}</option> }
-          </select>
-        </label>
         <label class="field check"><input type="checkbox" name="emergency" [ngModel]="emergency()" (ngModelChange)="emergency.set($event)" /> Emergency only</label>
         <label class="field grow">Search
           <input type="search" name="q" inputmode="numeric" [ngModel]="query()" (ngModelChange)="search($event)" placeholder="MRN, admission request or admission no." aria-describedby="q-hint" />
@@ -74,38 +67,50 @@ const TABS: { id: Tab; label: string }[] = [
           @else { · {{ d.from }} to {{ d.to }} @if (applied()) { · MRN or admission {{ applied() }} } }
           @if (busy()) { · <span role="status">Loading…</span> }
         </p>
-        <div class="list">
-          @for (p of d.patients; track p.reservationId) {
-            <article class="card patient" [class.warn]="p.waitWarning" (click)="open(p)" (keyup.enter)="open(p)" tabindex="0" role="link"
-                     [attr.aria-label]="'Open journey for ' + (p.patientName || 'patient ' + p.patientId)">
-              <header>
-                <div>
-                  <strong>{{ p.patientName || 'Patient ' + p.patientId }}</strong>
-                  <span class="faint"> · MRN {{ p.mrn || p.patientId }}</span>
-                  @if (p.ageYears !== null || p.sex) {
-                    <span class="faint"> · {{ p.ageYears ?? '—' }}{{ p.sex ? ', ' + p.sex : '' }}</span>
-                  }
-                  <div class="muted small">{{ p.procedures || 'Procedure not recorded' }}</div>
-                </div>
-                <div class="meta">
-                  <span>{{ date(p.orDate) }} {{ time(p.orTime) }}</span>
-                  <span class="faint">{{ p.theatre || 'Theatre not recorded' }}</span>
-                  @if (p.emergency) { <span class="chip bad">Emergency</span> }
-                  @else if (p.priority) { <span class="chip info">{{ p.priority }}</span> }
-                </div>
-              </header>
-
-              <v-stage-strip [stages]="p.stages" />
-
-              <footer>
-                <span [class.warn]="p.waitWarning" [class.muted]="!p.waitWarning">{{ p.waitText || '—' }}</span>
-                <a class="btn" routerLink="/journey" [queryParams]="{ reservation: p.reservationId, patient: p.patientId, admission: p.admissionNo }"
-                   (click)="$event.stopPropagation()">Open journey</a>
-              </footer>
-            </article>
-          } @empty {
-            <div class="card"><p class="empty">No surgical patients match these filters@if (applied()) { and MRN or admission {{ applied() }}}.</p></div>
-          }
+        <div class="table-wrap">
+          <table class="data plist">
+            <thead>
+              <tr><th>Patient</th><th>Procedure</th><th>OR</th><th>Team</th><th>Allergies</th><th><span class="sr-only">Journey</span></th></tr>
+            </thead>
+            <tbody>
+              @for (p of d.patients; track p.reservationId) {
+                <tr class="prow" (click)="open(p)" (keyup.enter)="open(p)" tabindex="0" role="link"
+                    [attr.aria-label]="'Open journey for ' + (p.patientName || 'patient ' + p.patientId)">
+                  <td class="pt-cell">
+                    <strong class="name">{{ p.patientName || 'Patient ' + p.patientId }}</strong>
+                    <div class="faint small nowrap">MRN {{ p.mrn || p.patientId }}@if (p.ageYears !== null || p.sex) { · {{ p.ageYears ?? '—' }}{{ p.sex ? ', ' + p.sex : '' }} }</div>
+                    <div class="faint small nowrap">@if (p.admissionNo > 0) { Adm {{ p.admissionNo }} · }{{ wardBed(p) }}</div>
+                    @if (p.emergency) { <span class="chip bad">Emergency</span> }
+                    @else if (p.priority) { <span class="chip info">{{ p.priority }}</span> }
+                  </td>
+                  <td class="proc-cell">
+                    @for (x of procs(p.procedures); track $index) {
+                      <span class="proc">@if (x.code) {<span class="proc-code">{{ x.code }}</span>}<strong class="proc-name">{{ x.name }}</strong></span>
+                    } @empty { <span class="faint">Not recorded</span> }
+                    @if (p.details?.diagnosis; as dx) { <div class="muted small">{{ dx }}</div> }
+                  </td>
+                  <td class="nowrap">
+                    <div>{{ date(p.orDate) }} {{ time(p.orTime) }}</div>
+                    <div class="faint small">{{ p.theatre || 'Theatre not recorded' }}</div>
+                    @if (p.details?.surgeryStart) { <div class="faint small">Surgery {{ time(p.details!.surgeryStart) }} – {{ time(p.details!.surgeryEnd) || '…' }}</div> }
+                  </td>
+                  <td class="team-cell">
+                    <div class="nowrap">{{ p.details?.surgeon || 'Surgeon not recorded' }}</div>
+                    <div class="faint small"><span class="nowrap">Anaes. {{ p.details?.anaesthetist || 'not recorded' }}</span> · <span class="nowrap">ASA {{ p.details?.asa || '—' }}</span></div>
+                  </td>
+                  <td>
+                    @if (p.details?.allergies; as al) {
+                      @if (noAllergy(al)) { <span class="small">{{ al }}</span> } @else { <span class="chip warn">{{ al }}</span> }
+                    } @else { <span class="faint small">Not recorded</span> }
+                  </td>
+                  <td class="nowrap"><a class="btn sm" routerLink="/journey" [queryParams]="{ reservation: p.reservationId, patient: p.patientId, admission: p.admissionNo }"
+                     (click)="$event.stopPropagation()" [attr.aria-label]="'Open journey for ' + (p.patientName || 'patient ' + p.patientId)">Open</a></td>
+                </tr>
+              } @empty {
+                <tr><td colspan="6"><p class="empty">No surgical patients match these filters@if (applied()) { and MRN or admission {{ applied() }}}.</p></td></tr>
+              }
+            </tbody>
+          </table>
         </div>
         @if (d.total > 0) {
           <nav class="pager" aria-label="Pages of patients">
@@ -136,15 +141,25 @@ const TABS: { id: Tab; label: string }[] = [
     .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 16px; }
     .filters .grow { flex: 1; min-width: 180px; }
     .filters .check { flex-direction: row; align-items: center; gap: 8px; padding-bottom: 8px; }
-    .list { display: grid; gap: 12px; }
-    .patient { cursor: pointer; display: grid; gap: 12px; transition: border-color .15s, box-shadow .15s; }
-    .patient:hover, .patient:focus-visible { border-color: var(--accent); box-shadow: var(--shadow); outline: none; }
-    .patient.warn { border-color: var(--warn); }
-    header { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; font-size: 13px; }
     .small { font-size: 12.5px; }
-    footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-    footer .warn { color: var(--warn); font-weight: 600; }
+    .plist td { vertical-align: top; }
+    .plist tr.prow { cursor: pointer; }
+    .plist tr.prow:hover td, .plist tr.prow:focus-visible td { background: var(--accent-soft); }
+    .plist tr.prow:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+    .plist .name { display: block; }
+    .plist .chip { margin-top: 4px; }
+    .nowrap { white-space: nowrap; }
+    .pt-cell { min-width: 170px; }
+    .proc-cell { min-width: 170px; }
+    .team-cell { min-width: 170px; }
+    .plist .chip.warn { white-space: normal; }
+    /* As in the journey header: the procedure name stands out, the HIS code small beside it. */
+    .proc { display: inline-flex; align-items: baseline; gap: 6px; margin: 0 6px 4px 0; padding: 2px 8px; border-radius: 6px;
+            background: var(--accent-soft); color: var(--accent-strong); }
+    .proc-name { font-weight: 700; }
+    .proc-code { font-size: .8em; opacity: .75; font-variant-numeric: tabular-nums; }
+    .btn.sm { padding: 4px 10px; font-size: 12.5px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
     .pager .grow { flex: 1; }
     .pager .size { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; }
@@ -153,9 +168,6 @@ const TABS: { id: Tab; label: string }[] = [
     .pager .num-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
     .pager button:disabled { opacity: .45; cursor: default; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
-    @media (max-width: 640px) {
-      .meta { align-items: flex-start; text-align: left; }
-    }
   `,
 })
 export class PatientsPage {
@@ -164,24 +176,10 @@ export class PatientsPage {
   viewing = inject(Viewing);
 
   tabs = TABS;
-  /** The OR flow, as the API's OrFlow.Steps. */
-  stageOptions = [
-    { id: 'admission-request', label: 'Admission request' },
-    { id: 'booking-request', label: 'OT booking request' },
-    { id: 'admitted', label: 'Patient admitted' },
-    { id: 'or-scheduled', label: 'OR scheduled' },
-    { id: 'anaesthesia-eval', label: 'Anaesthesia evaluation' },
-    { id: 'or-labs', label: 'OR lab results' },
-    { id: 'or-arrived', label: 'OR arrived' },
-    { id: 'or-started', label: 'OR started' },
-    { id: 'or-ended', label: 'OR ended' },
-    { id: 'postop-note', label: 'Post-operative note' },
-  ];
 
   period = inject(Period);
   tab = signal<Tab>('all');
   theatre = signal('');
-  stage = signal('');
   emergency = signal(false);
   query = signal('');
   /** The search sent to the server: an MRN or admission request number, applied 300 ms after typing stops. */
@@ -254,7 +252,7 @@ export class PatientsPage {
     try {
       const d = await firstValueFrom(this.api.get<PatientList>('patients', {
         doctorId: doctor.doctorId, ...this.period.range(), tab: this.tab(),
-        theatre: this.theatre() || undefined, stage: this.stage() || undefined,
+        theatre: this.theatre() || undefined,
         emergency: this.emergency() || undefined, q: this.applied() || undefined,
         page: this.page(), pageSize: this.pageSize(),
       }));
@@ -270,5 +268,13 @@ export class PatientsPage {
   }
 
   date = (v: string | null) => fmtDate(v, true);
+  /** "030202 - Arthroscopic meniscectomy; ..." (code - name, as HIS lists them) into code and name. */
+  procs = (s: string | null) => (s ?? '').split(';').map(p => p.trim()).filter(p => !!p).map(p => {
+    const i = p.indexOf(' - ');
+    return i > 0 ? { code: p.slice(0, i).trim(), name: p.slice(i + 3).trim() } : { code: '', name: p };
+  });
+  /** "None", "Nil", "NKDA", "No known allergies": nothing to warn about. */
+  noAllergy = (s: string) => /^\s*(none|nil|no|n\/a|nka|nkda|none known|no known( drug)? allerg(y|ies)?)\s*\.?\s*$/i.test(s);
+  wardBed = (p: PatientRow) => [p.details?.ward, p.details?.bed].filter(v => !!v).join(', ') || 'No bed';
   time = fmtTime;
 }
