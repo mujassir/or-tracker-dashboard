@@ -141,10 +141,21 @@ public static class Endpoints
 
         // Patient list with stage strip (issue #3). Admin names the doctor; every view is logged.
         app_.MapGet("/patients", async (int? doctorId, string? from, string? to, string? tab, string? stage, string? theatre,
-            bool? emergency, string? q, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
+            bool? emergency, string? q, int? page, int? pageSize, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
             ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
+            // Search: an MRN or an admission request number, digits only (looked up in HIS).
+            int? number = null;
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                if (!int.TryParse(q.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n <= 0)
+                    throw AppError.Invalid("Search by MRN or admission request number (digits only).");
+                number = n;
+            }
+            var size = pageSize ?? 10;
+            if (size is < 1 or > 100) throw AppError.Invalid("Pick a page size from 1 to 100.");
+            var pageNo = Math.Max(1, page ?? 1);
             var today = DateOnly.FromDateTime(DateTime.Today);
             var t = ParseDate(to, "to") ?? today;
             var f = ParseDate(from, "from") ?? t.AddDays(-6);
@@ -155,7 +166,7 @@ public static class Endpoints
             logs.CreateLogger("OrTracker.Audit").LogInformation(
                 "AUDIT patients viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), tab {Tab}, period {From} to {To}",
                 user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, which, f, t);
-            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, q, ct);
+            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, number, pageNo, size, ct);
         });
 
         // Detailed journey of one OR reservation (issue #4). The reservation must be one of the doctor's patients; every view is logged.

@@ -13,16 +13,6 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
   selector: 'v-journey',
   imports: [RouterLink, StageStrip],
   template: `
-    <div class="head">
-      <div>
-        <h1>Journey</h1>
-        @if (viewing.doctor(); as d) {
-          <p class="muted">Detailed timeline for a patient of <strong>{{ d.name }}</strong>.</p>
-        }
-      </div>
-      <a class="btn" routerLink="/patients">Back to patients</a>
-    </div>
-
     @if (!viewing.doctor()) {
       <div class="card"><p class="notice warn">Pick a doctor on the <a routerLink="/doctors">Doctors</a> page first.</p></div>
     } @else if (!reservationId()) {
@@ -32,37 +22,37 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
       @if (busy() && !data()) { <p class="muted">Loading journey from HIS…</p> }
 
       @if (data(); as j) {
-        <section class="card graph" aria-labelledby="h-graph">
-          <div class="sec-head"><h2 id="h-graph">Patient journey</h2><span class="faint">Select a step to see it below</span></div>
-          <v-stage-strip [stages]="flowStages()" [interactive]="true" [selected]="openId()" (pick)="goTo($event)" />
-        </section>
-
-        <section class="card header" aria-labelledby="h-patient">
-          <div class="sec-head">
+        <header class="patient-top" aria-labelledby="h-patient">
+          <div class="pt-head">
             <div>
-              <h2 id="h-patient">{{ j.header.patientName || 'Patient ' + j.header.patientId }}</h2>
-              <p class="faint">MRN {{ j.header.mrn || j.header.patientId }}
+              <h1 id="h-patient">{{ j.header.patientName || 'Patient ' + j.header.patientId }}</h1>
+              <p class="faint pt-meta">MRN {{ j.header.mrn || j.header.patientId }}
                 @if (j.header.ageYears !== null || j.header.sex) { · {{ j.header.ageYears ?? '—' }}{{ j.header.sex ? ', ' + j.header.sex : '' }} }
                 @if (j.header.admissionNumber) { · Adm {{ j.header.admissionNumber }} }
               </p>
             </div>
             @if (j.header.priority) { <span class="chip" [class.bad]="j.header.priority === 'Emergency'" [class.info]="j.header.priority !== 'Emergency'">{{ j.header.priority }}</span> }
           </div>
-          <dl class="kv">
-            <dt>Diagnosis</dt><dd>{{ j.header.diagnosis || 'Not recorded' }}</dd>
-            <dt>Procedure(s)</dt>
+          <dl class="facts">
+            <div class="wide"><dt>Procedure(s)</dt>
             <dd>
               @for (p of procs(j.header.procedures); track $index) {
                 <span class="proc">@if (p.code) {<span class="proc-code">{{ p.code }}</span>}<strong class="proc-name">{{ p.name }}</strong></span>
               } @empty { Not recorded }
-            </dd>
-            <dt>Theatre</dt><dd>{{ j.header.theatre || 'Not recorded' }} · {{ date(j.header.orDate) }}</dd>
-            <dt>Ward / bed</dt><dd>{{ wardBed(j.header.ward, j.header.bed) }}</dd>
-            <dt>Surgeon</dt><dd>{{ j.header.primarySurgeon || 'Not recorded' }}</dd>
-            <dt>Anaesthetist</dt><dd>{{ j.header.anaesthetist || 'Not recorded' }} · ASA {{ j.header.asa || '—' }}</dd>
-            <dt>Allergies</dt><dd>{{ j.header.allergies || 'Not recorded in pre-anaesthesia' }}</dd>
-            <dt>Surgery</dt><dd>{{ dateTime(j.header.surgeryStart) }} – {{ dateTime(j.header.surgeryEnd) }}</dd>
+            </dd></div>
+            <div><dt>Diagnosis</dt><dd>{{ j.header.diagnosis || 'Not recorded' }}</dd></div>
+            <div><dt>Theatre</dt><dd>{{ j.header.theatre || 'Not recorded' }} · {{ date(j.header.orDate) }}</dd></div>
+            <div><dt>Ward / bed</dt><dd>{{ wardBed(j.header.ward, j.header.bed) }}</dd></div>
+            <div><dt>Surgeon</dt><dd>{{ j.header.primarySurgeon || 'Not recorded' }}</dd></div>
+            <div><dt>Anaesthetist</dt><dd>{{ j.header.anaesthetist || 'Not recorded' }} · ASA {{ j.header.asa || '—' }}</dd></div>
+            <div><dt>Allergies</dt><dd>{{ j.header.allergies || 'Not recorded in pre-anaesthesia' }}</dd></div>
+            <div><dt>Surgery</dt><dd>{{ dateTime(j.header.surgeryStart) }} – {{ dateTime(j.header.surgeryEnd) }}</dd></div>
           </dl>
+        </header>
+
+        <section class="card graph" aria-labelledby="h-graph">
+          <div class="sec-head"><h2 id="h-graph">Patient journey</h2><span class="faint">Select a step to see it below</span></div>
+          <v-stage-strip [stages]="flowStages()" [interactive]="true" [selected]="openId()" (pick)="goTo($event)" />
         </section>
 
         <section class="card" aria-labelledby="h-cmp">
@@ -146,12 +136,18 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
     }
   `,
   styles: `
-    h1 { margin: 0 0 4px; }
-    .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+    .patient-top { margin: 0 0 16px; }
+    .pt-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .pt-head h1 { margin: 0 0 2px; }
+    .pt-meta { margin: 0; }
+    dl.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 10px 20px; margin: 12px 0 0; }
+    dl.facts > div { min-width: 0; }
+    dl.facts > div.wide { grid-column: 1 / -1; }
+    dl.facts dt { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--text-3); margin-bottom: 2px; }
+    dl.facts dd { margin: 0; font-size: 13.5px; overflow-wrap: anywhere; }
     .sec-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
     .sec-head h2 { margin: 0; }
     .graph .sec-head { margin-bottom: 8px; }
-    .header .kv { margin-top: 8px; }
     /* The procedure is what the journey is about: its name stands out, the HIS code stays small beside it. */
     .proc { display: inline-flex; align-items: baseline; gap: 6px; margin: 0 6px 4px 0; padding: 3px 10px; border-radius: 6px;
             background: var(--accent-soft); color: var(--accent-strong); }

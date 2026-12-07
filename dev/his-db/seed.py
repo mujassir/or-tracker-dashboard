@@ -131,6 +131,10 @@ PROCEDURES = [
     ("030401", "Tonsillectomy", 4), ("030402", "Septoplasty", 4),
     ("030501", "TURP", 5), ("030502", "Ureteroscopy", 5),
 ]
+# Procedure categories (HIS_ProcedureCategory). Surgical procedures are in "Surgical Operations"; the app shows only those.
+PROCEDURE_CATEGORIES = {"02": "Laboratory", "03": "Radiology", "05": "Procedures", "07": "Surgical Operations"}
+# Items booked with a surgery that are not surgical procedures: the app leaves them out of the procedure lists.
+OTHER_PROCEDURES = [("050101", "General anaesthesia", "05"), ("030901", "Intra-operative X-ray", "03")]
 
 FIRST = ["Ahmed", "Fatima", "Ali", "Noura", "Khalid", "Reem", "Hassan", "Mona", "Tariq", "Dana", "Samir", "Huda", "Rami", "Laila", "Bilal",
          "Salma", "Fahad", "Yara", "Nabil", "Rania"]
@@ -218,9 +222,14 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
         add("HIS_Clinic", ClinicID=cid, ClinicDescription=name, ClinicDescriptionN=name, GroupID=1)
     for otid, name in THEATRES.items():
         add("INP_OTMain", OTID=otid, BuildingID=1, FloorID=2, Description=name, DescriptionN=name, OTtype=1)
+    for cat, name in PROCEDURE_CATEGORIES.items():
+        add("HIS_ProcedureCategory", CategoryID=cat, CategoryDescription=name, CategoryDescriptionN=name, Alias=name[:30])
     for pid, name, spec in PROCEDURES:
-        add("HIS_Procedure", ProcedureID=pid, ProcedureName=name, ProcedureNameN=name, CategoryID=3, GroupID=spec, SubGroupID=1,
+        add("HIS_Procedure", ProcedureID=pid, ProcedureName=name, ProcedureNameN=name, CategoryID="07", GroupID=spec, SubGroupID=1,
             Price=5000, IsInpatient=1)
+    for pid, name, cat in OTHER_PROCEDURES:
+        add("HIS_Procedure", ProcedureID=pid, ProcedureName=name, ProcedureNameN=name, CategoryID=cat, GroupID=0, SubGroupID=1,
+            Price=500, IsInpatient=1)
     for tid, code, name, _unit, _lo, _hi, _n, _s in LAB_TESTS:
         add("LAB_TestMain", TestID=tid, TestCode=code, Description=name, TestSequence=tid, ModuleID=1, ResultTypeID=1, TemplateID=0,
             NumberOfDecimal=1, IsReferenceRangeAvailable=1, SectionID=1, SiteID=1, SpecimenID=1)
@@ -402,7 +411,9 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
                             ResultedOn=day(op_day - 1, 9), VerifiedBy=STAFF_USER[0], VerifiedOn=day(op_day - 1, 9, 30),
                             ReviewedBy=did, ReviewedOn=day(op_day - 1, 10))
                 lab_order += 1
-            for n, p in enumerate(proc_ids, 1):
+            # Every other surgery also has non-surgical items booked with it, first in line, as some HIS users enter them.
+            booked = ([OTHER_PROCEDURES[i % 2][0]] if i % 2 == 0 else []) + list(proc_ids)
+            for n, p in enumerate(booked, 1):
                 add("INP_OTProcedureMapping", OTReservationID=res_no, LineItemNo=n, ProcedureID=p, Remarks="")
             for n, (staff, typ) in enumerate([(did, 1), (anaesthetist, 2), (NURSES[i % 4][0], 3), (NURSES[(i + 1) % 4][0], 4)], 1):
                 add("INP_OTMedicalStaffDetail", OTReservationID=res_no, LineItemNo=n, MedicalStaffID=staff, MedicalStaffType=typ)

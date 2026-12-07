@@ -39,6 +39,10 @@ Create `appsettings.Production.json` in the site folder (it is never in the pack
   any it lacks under `missingPermissions`.
 - Use a **read-only** SQL login. The app only reads HIS (queries with `NOLOCK`, and later calls to read-only HIS procedures and functions). It never writes to HIS.
 - `SetupId` and `ProjectId` pick the organisation and the hospital branch; every query is filtered by them.
+- Procedure lists show **surgical procedures only**. By default a procedure is surgical when its category description
+  (`HIS_ProcedureCategory`) has "surg" or "operat" in it. If the hospital names its categories otherwise, list the surgical
+  `HIS_Procedure.CategoryID` codes instead: `"His": { ..., "SurgicalProcedureCategories": [ "07" ] }`.
+  A reservation with no surgical procedure by this rule shows all of its procedures.
 - **Change the admin password.** `admin` / `123` is the default for local use only.
 - After signing in, `/api/health` shows whether HIS is reachable, and which server, database and login the app is connected with.
 

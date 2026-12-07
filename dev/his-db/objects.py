@@ -53,7 +53,7 @@ TABLES = [
     "INP_AdmissionRequest", "INP_Admission", "HIS_Patient",
     "HIS_Doctor", "HIS_DoctorSpeciality", "HIS_DoctorClinic", "HIS_DoctorBlockedPatient", "HIS_Clinic", "STP_Parameter", "HIS_Employee",
     "INP_OTBookingRequest", "INP_OTReservation", "INP_OTProcedureMapping", "INP_OTMedicalStaffDetail", "INP_OTMain",
-    "INP_OTSpecimen", "INP_ImplantDetail", "INP_OTReservationReason", "INP_OTReservationReasonLog", "HIS_Procedure",
+    "INP_OTSpecimen", "INP_ImplantDetail", "INP_OTReservationReason", "INP_OTReservationReasonLog", "HIS_Procedure", "HIS_ProcedureCategory",
     "His_PreAnesthesiaI", "His_PreAnesthesiaII", "His_PreAnesthesiaIII", "INP_AnesthesiaCarePlan", "HIS_AnestheticTechnique",
     "INP_IntraOpAnesthesia", "His_POSTOPAnestethologistNotes",
     "HIS_PreOperativeCheckList", "INP_SurgicalSafetyCheckList", "EMR_ConsentFormLog",

@@ -5,7 +5,7 @@ namespace OrTracker.Api.His;
 /// </summary>
 public static class HisObjects
 {
-    /// <summary>Scalar functions in the HIS database: EXECUTE. fn_HIS_GetProcedureName is called by fn_INP_GetOTProceduresDescription.</summary>
+    /// <summary>Scalar functions in the HIS database: EXECUTE.</summary>
     public static readonly string[] Functions =
     [
         "fn_GetMemberName",
@@ -13,8 +13,6 @@ public static class HisObjects
         "fn_HIS_GetClinicName",
         "fn_HIS_GetDoctorName",
         "fn_HIS_GetPatientName",
-        "fn_HIS_GetProcedureName",
-        "fn_INP_GetOTProceduresDescription",
     ];
 
     /// <summary>Tables in the HIS database: SELECT.</summary>
@@ -30,6 +28,7 @@ public static class HisObjects
         "HIS_Patient",
         "HIS_PreOperativeCheckList",
         "HIS_Procedure",
+        "HIS_ProcedureCategory",
         "His_POSTOPAnestethologistNotes",
         "His_PreAnesthesiaI",
         "His_PreAnesthesiaII",

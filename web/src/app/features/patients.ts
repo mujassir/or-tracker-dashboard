@@ -1,4 +1,4 @@
-import { Component, effect, inject, signal, untracked } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
@@ -43,7 +43,7 @@ const TABS: { id: Tab; label: string }[] = [
         }
       </div>
 
-      <form class="card filters" (submit)="$event.preventDefault(); load()">
+      <form class="card filters" (submit)="$event.preventDefault(); applyFilters()">
         <label class="field">Theatre
           <select name="theatre" [ngModel]="theatre()" (ngModelChange)="theatre.set($event)">
             <option value="">All theatres</option>
@@ -57,14 +57,23 @@ const TABS: { id: Tab; label: string }[] = [
           </select>
         </label>
         <label class="field check"><input type="checkbox" name="emergency" [ngModel]="emergency()" (ngModelChange)="emergency.set($event)" /> Emergency only</label>
-        <label class="field grow">Search <input type="search" name="q" [ngModel]="query()" (ngModelChange)="query.set($event)" placeholder="MRN or name" /></label>
+        <label class="field grow">Search
+          <input type="search" name="q" inputmode="numeric" [ngModel]="query()" (ngModelChange)="search($event)" placeholder="MRN or admission request no." aria-describedby="q-hint" />
+        </label>
         <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Loading…' : 'Show' }}</button>
       </form>
 
+      @if (badQuery()) { <p class="notice warn" id="q-hint" role="alert">Search by MRN or admission request number: digits only.</p> }
       @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
 
       @if (data(); as d) {
-        <p class="faint">{{ d.patients.length }} patient{{ d.patients.length === 1 ? '' : 's' }} · {{ d.from }} to {{ d.to }}</p>
+        <p class="faint">
+          @if (d.total === 0) { No patients }
+          @else { {{ first() }}–{{ last() }} of {{ d.total }} patient{{ d.total === 1 ? '' : 's' }} }
+          @if (applied() && tab() === 'all') { · any date · MRN or admission request {{ applied() }} }
+          @else { · {{ d.from }} to {{ d.to }} @if (applied()) { · MRN or admission request {{ applied() }} } }
+          @if (busy()) { · <span role="status">Loading…</span> }
+        </p>
         <div class="list">
           @for (p of d.patients; track p.reservationId) {
             <article class="card patient" [class.warn]="p.waitWarning" (click)="open(p)" (keyup.enter)="open(p)" tabindex="0" role="link"
@@ -95,9 +104,27 @@ const TABS: { id: Tab; label: string }[] = [
               </footer>
             </article>
           } @empty {
-            <div class="card"><p class="empty">No surgical patients match these filters.</p></div>
+            <div class="card"><p class="empty">No surgical patients match these filters@if (applied()) { and MRN or admission request {{ applied() }}}.</p></div>
           }
         </div>
+        @if (d.total > 0) {
+          <nav class="pager" aria-label="Pages of patients">
+            <label class="size">Rows
+              <select name="pageSize" [ngModel]="pageSize()" (ngModelChange)="setPageSize($event)">
+                @for (n of sizes; track n) { <option [ngValue]="n">{{ n }}</option> }
+              </select>
+            </label>
+            <span class="grow"></span>
+            <button class="btn" type="button" (click)="goPage(1)" [disabled]="page() <= 1" aria-label="First page">«</button>
+            <button class="btn" type="button" (click)="goPage(page() - 1)" [disabled]="page() <= 1" aria-label="Previous page">‹ Prev</button>
+            @for (n of pages(); track $index) {
+              @if (n === 0) { <span class="gap">…</span> }
+              @else { <button class="btn num-btn" type="button" [class.on]="n === page()" [attr.aria-current]="n === page() ? 'page' : null" (click)="goPage(n)">{{ n }}</button> }
+            }
+            <button class="btn" type="button" (click)="goPage(page() + 1)" [disabled]="page() >= pageCount()" aria-label="Next page">Next ›</button>
+            <button class="btn" type="button" (click)="goPage(pageCount())" [disabled]="page() >= pageCount()" aria-label="Last page">»</button>
+          </nav>
+        }
       } @else if (busy()) {
         <p class="muted">Loading from HIS…</p>
       }
@@ -118,6 +145,13 @@ const TABS: { id: Tab; label: string }[] = [
     .small { font-size: 12.5px; }
     footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     footer .warn { color: var(--warn); font-weight: 600; }
+    .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+    .pager .grow { flex: 1; }
+    .pager .size { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; }
+    .pager .gap { padding: 0 4px; color: var(--text-3); }
+    .pager .num-btn { min-width: 36px; justify-content: center; }
+    .pager .num-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .pager button:disabled { opacity: .45; cursor: default; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
     @media (max-width: 640px) {
       .meta { align-items: flex-start; text-align: left; }
@@ -151,15 +185,34 @@ export class PatientsPage {
   stage = signal('');
   emergency = signal(false);
   query = signal('');
+  /** The search sent to the server: an MRN or admission request number, applied 300 ms after typing stops. */
+  applied = signal('');
+  badQuery = computed(() => this.query().trim() !== '' && !/^\d+$/.test(this.query().trim()));
+  page = signal(1);
+  pageSize = signal(10);
+  readonly sizes = [10, 25, 50, 100];
   busy = signal(false);
   error = signal<string | null>(null);
   data = signal<PatientList | null>(null);
+  private typing?: ReturnType<typeof setTimeout>;
+  private seq = 0;
+
+  pageCount = computed(() => Math.max(1, Math.ceil((this.data()?.total ?? 0) / this.pageSize())));
+  first = computed(() => (this.page() - 1) * this.pageSize() + 1);
+  last = computed(() => Math.min(this.page() * this.pageSize(), this.data()?.total ?? 0));
+  /** Page numbers around the current one, with the first and last; 0 marks a gap. */
+  pages = computed<number[]>(() => {
+    const n = this.pageCount(), p = this.page();
+    const set = [...new Set([1, p - 2, p - 1, p, p + 1, p + 2, n])].filter(x => x >= 1 && x <= n).sort((a, b) => a - b);
+    return set.flatMap((x, i) => (i > 0 && x - set[i - 1] > 1 ? [0, x] : [x]));
+  });
 
   constructor() {
     effect(() => {
       const doctor = this.viewing.doctor();
       untracked(() => {
         this.data.set(null);
+        this.page.set(1);
         if (doctor) void this.load();
       });
     });
@@ -168,29 +221,49 @@ export class PatientsPage {
     effect(() => {
       this.period.range();
       if (first) { first = false; return; }
-      untracked(() => void this.load());
+      untracked(() => { this.page.set(1); void this.load(); });
     });
   }
 
   setTab(t: Tab): void {
     this.tab.set(t);
+    this.applyFilters();
+  }
+
+  /** New filters start at the first page. */
+  applyFilters(): void {
+    this.page.set(1);
     void this.load();
   }
+
+  search(text: string): void {
+    this.query.set(text);
+    clearTimeout(this.typing);
+    const t = text.trim();
+    if (t !== '' && !/^\d+$/.test(t)) return; // the hint asks for digits; nothing is sent
+    this.typing = setTimeout(() => { this.applied.set(t); this.applyFilters(); }, 300);
+  }
+
+  goPage(n: number): void { this.page.set(Math.min(Math.max(1, n), this.pageCount())); void this.load(); }
+  setPageSize(n: number): void { this.pageSize.set(Number(n)); this.applyFilters(); }
 
   async load(): Promise<void> {
     const doctor = this.viewing.doctor();
     if (!doctor) return;
+    const seq = ++this.seq;
     this.busy.set(true); this.error.set(null);
-    const range = this.period.range();
     try {
       const d = await firstValueFrom(this.api.get<PatientList>('patients', {
-        doctorId: doctor.doctorId, ...range, tab: this.tab(),
+        doctorId: doctor.doctorId, ...this.period.range(), tab: this.tab(),
         theatre: this.theatre() || undefined, stage: this.stage() || undefined,
-        emergency: this.emergency() || undefined, q: this.query() || undefined,
+        emergency: this.emergency() || undefined, q: this.applied() || undefined,
+        page: this.page(), pageSize: this.pageSize(),
       }));
-      if (this.viewing.doctor()?.doctorId === doctor.doctorId && this.period.range() === range) this.data.set(d);
-    } catch (e) { this.error.set(toApiError(e).message); }
-    finally { this.busy.set(false); }
+      if (seq !== this.seq) return; // a newer request is on its way
+      this.data.set(d);
+      if (d.page !== this.page()) this.page.set(d.page);
+    } catch (e) { if (seq === this.seq) this.error.set(toApiError(e).message); }
+    finally { if (seq === this.seq) this.busy.set(false); }
   }
 
   open(p: PatientRow): void {

@@ -53,7 +53,8 @@ public sealed class PatientLabFactRow
 
 public interface IPatientListQueries
 {
-    Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
+    /// <summary>The doctor's reservations in the window; <paramref name="number"/>, when given, keeps only those whose MRN or admission request number it is.</summary>
+    Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct);
     Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
 }
 
@@ -64,15 +65,17 @@ public interface IPatientListQueries
 /// </summary>
 public sealed class PatientListQueries(HisDb his) : IPatientListQueries
 {
-    public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
+    public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct)
     {
-        var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive") + """
+        var procedures = SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
+        var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive"
+            + (number is null ? "" : " AND (o.PatientID = @Number OR o.AdmissionRequestNo = @Number)")) + $$"""
 
             SELECT TOP 500
                    o.OTReservationID AS ReservationId, o.AdmissionRequestNo, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,
                    dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, o.PatientType, o.PatientID, 0, 0) AS PatientName,
                    p.Gender, p.DateofBirth AS DateOfBirth,
-                   dbo.fn_INP_GetOTProceduresDescription(@SetupId, @ProjectId, o.OTReservationID) AS Procedures,
+                   {{procedures}} AS Procedures,
                    ot.Description AS Theatre, o.OperationDate, o.TimeStart,
                    o.ActualSugeryStartTime AS ActualStart, o.ActualSurgeryEndTime AS ActualEnd,
                    o.AnesthesiaStartTime AS AnesthesiaStart, o.AnesthesiaEndTime AS AnesthesiaEnd,
@@ -126,7 +129,7 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
             WHERE ISNULL(o.Status, 0) NOT IN (4, 5)
             ORDER BY o.OperationDate, o.TimeStart, o.OTReservationID;
             """;
-        return his.QueryAsync<PatientListRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive }, ct);
+        return his.QueryAsync<PatientListRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive, Number = number }, ct);
     }
 
     public Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)

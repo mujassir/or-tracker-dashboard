@@ -13,16 +13,22 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     private readonly PatientListOptions _o = options.Value;
 
     public Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
-        bool? emergencyOnly, string? search, CancellationToken ct) =>
-        BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, search, DateTime.Now, ct);
+        bool? emergencyOnly, int? number, int page, int pageSize, CancellationToken ct) =>
+        BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct);
 
+    /// <summary>
+    /// <paramref name="number"/> searches in HIS for an MRN or an admission request number, on any date (the period does not apply; the tab does). The stage, theatre and emergency filters work on the
+    /// stage strip built here, so the page is cut after them; a page past the end gives the first page.
+    /// </summary>
     public async Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
-        bool? emergencyOnly, string? search, DateTime now, CancellationToken ct)
+        bool? emergencyOnly, int? number, int page, int pageSize, DateTime now, CancellationToken ct)
     {
         // Tabs may need a wider HIS window than the date filter the UI shows.
         var (queryFrom, queryTo) = TabWindow(tab, from, to, now);
+        var anyDate = number is not null && tab.Equals("all", StringComparison.OrdinalIgnoreCase);
+        if (anyDate) (queryFrom, queryTo) = (new DateOnly(2000, 1, 1), DateOnly.FromDateTime(now).AddYears(2));
         var rows = await q.ListAsync(doctor.DoctorId, queryFrom.ToDateTime(TimeOnly.MinValue),
-            queryTo.AddDays(1).ToDateTime(TimeOnly.MinValue), ct);
+            queryTo.AddDays(1).ToDateTime(TimeOnly.MinValue), number, ct);
         var ids = rows.Select(r => r.ReservationId).ToList();
         var labs = await q.LabsAsync(ids, ct);
         var labsByRes = labs.GroupBy(l => l.ReservationId).ToDictionary(g => g.Key, g => g.ToList());
@@ -52,6 +58,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 var src = rows.First(x => x.ReservationId == p.ReservationId);
                 return src.DischargeDate is { } d && d >= now.Date.AddDays(-30) && d <= now;
             }),
+            _ when anyDate => filtered,
             _ => filtered.Where(p => p.OrDate is { } d && d.Date >= from.ToDateTime(TimeOnly.MinValue) && d.Date <= to.ToDateTime(TimeOnly.MinValue)),
         };
 
@@ -62,25 +69,19 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             filtered = filtered.Where(p => string.Equals(p.Theatre, theatre, StringComparison.OrdinalIgnoreCase));
         if (emergencyOnly == true)
             filtered = filtered.Where(p => p.Emergency);
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            var qtext = search.Trim();
-            filtered = filtered.Where(p =>
-                (p.PatientName?.Contains(qtext, StringComparison.OrdinalIgnoreCase) ?? false)
-                || (p.Mrn?.Contains(qtext, StringComparison.OrdinalIgnoreCase) ?? false)
-                || p.PatientId.ToString(CultureInfo.InvariantCulture).Contains(qtext, StringComparison.OrdinalIgnoreCase));
-        }
 
         var sorted = filtered
             .OrderBy(p => p.OrDate ?? DateTime.MaxValue)
             .ThenBy(p => p.OrTime ?? DateTime.MaxValue)
             .ThenByDescending(p => p.WaitHours ?? 0)
             .ToList();
+        if ((page - 1) * pageSize >= sorted.Count) page = 1;
 
         return new PatientListDto(
             new DoctorRef(doctor.DoctorId, doctor.DoctorName),
             from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), tab, now,
-            new PatientListSettings(_o.WaitThresholdHours), theatres, sorted);
+            new PatientListSettings(_o.WaitThresholdHours), theatres, sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
+            sorted.Count, page, pageSize);
     }
 
     private static (DateOnly From, DateOnly To) TabWindow(string tab, DateOnly from, DateOnly to, DateTime now)

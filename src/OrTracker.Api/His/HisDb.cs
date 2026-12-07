@@ -27,6 +27,9 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
     /// <summary>A HIS query that takes this long or more is logged as a warning.</summary>
     private const long SlowQueryMs = 2000;
 
+    /// <summary>The HIS settings, for SQL that depends on them (such as which procedures are surgical).</summary>
+    public HisOptions Options => _o;
+
     public async Task<IReadOnlyList<T>> QueryAsync<T>(string sql, object? param, CancellationToken ct, CommandType type = CommandType.Text,
         [CallerMemberName] string query = "")
     {

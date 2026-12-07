@@ -341,7 +341,8 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
 {
     public async Task<JourneyCoreRow?> CoreAsync(int doctorId, int reservationId, CancellationToken ct)
     {
-        var sql = MyPatients.Cte("o.OTReservationID = @ReservationId") + """
+        var procedures = SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
+        var sql = MyPatients.Cte("o.OTReservationID = @ReservationId") + $$"""
 
             SELECT o.OTReservationID AS ReservationId, o.AdmissionRequestNo, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,
                    dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, o.PatientType, o.PatientID, 0, 0) AS PatientName,
@@ -351,7 +352,7 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
                    o.AnesthesiaType, o.ASA AS Asa, b.SurgeryPriority AS Priority, o.Status, ot.Description AS Theatre,
                    o.PrimaryDoctorID AS SurgeonId, d.DoctorName AS Surgeon,
                    an.DoctorID AS AnaesthetistId, an.DoctorName AS Anaesthetist,
-                   dbo.fn_INP_GetOTProceduresDescription(@SetupId, @ProjectId, o.OTReservationID) AS Procedures,
+                   {{procedures}} AS Procedures,
                    o.BookedOn, dbo.fn_GetMemberName(@SetupId, o.BookedBy, 0) AS BookedByName,
                    o.ConfirmedOn, dbo.fn_GetMemberName(@SetupId, o.ConfirmedBy, 0) AS ConfirmedByName,
                    o.RescheduledOn, dbo.fn_GetMemberName(@SetupId, o.RescheduledBy, 0) AS RescheduledByName,

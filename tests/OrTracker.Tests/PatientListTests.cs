@@ -16,15 +16,15 @@ public sealed class PatientListServiceTests
         public List<PatientListRow> Rows { get; } = [];
         public List<PatientLabFactRow> Labs { get; } = [];
 
-        public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<PatientListRow>>(Rows);
+        public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<PatientListRow>>(Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number).ToList());
         public Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<PatientLabFactRow>>(Labs.Where(l => reservationIds.Contains(l.ReservationId)).ToList());
     }
 
     private static Task<PatientListDto> Build(Fake f, string tab = "all") =>
         new PatientListService(f, Options.Create(new PatientListOptions())).BuildAsync(
-            Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), tab, null, null, null, null, Now, CancellationToken.None);
+            Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), tab, null, null, null, null, 1, 10, Now, CancellationToken.None);
 
     [Fact]
     public async Task Stage_strip_follows_the_or_flow_and_waits_on_approval()
@@ -76,4 +76,24 @@ public sealed class PatientListServiceTests
     }
 
     private static StageMarker Stage(PatientRow p, string id) => p.Stages.Single(s => s.Id == id);
+
+    [Fact]
+    public async Task Pages_after_the_filters_and_searches_by_mrn_or_admission_request()
+    {
+        var f = new Fake();
+        for (var i = 0; i < 12; i++)
+            f.Rows.Add(new PatientListRow { ReservationId = 100 + i, AdmissionRequestNo = 500 + i, PatientId = 300 + i, PatientType = 1, OperationDate = new DateTime(2026, 11, 10).AddDays(i) });
+        var svc = new PatientListService(f, Options.Create(new PatientListOptions()));
+        Task<PatientListDto> Run(int? number, int page) =>
+            svc.BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), "all", null, null, null, number, page, 10, Now, CancellationToken.None);
+
+        var second = await Run(null, 2);
+        Assert.Equal((12, 2, 2), (second.Total, second.Page, second.Patients.Count));
+        Assert.Equal(110, second.Patients[0].ReservationId);
+        Assert.Equal(1, (await Run(null, 9)).Page);                       // past the end: the first page
+        Assert.Equal(103, Assert.Single((await Run(303, 1)).Patients).ReservationId);   // MRN
+        Assert.Equal(105, Assert.Single((await Run(505, 1)).Patients).ReservationId);   // admission request number
+        f.Rows.Add(new PatientListRow { ReservationId = 900, AdmissionRequestNo = 900, PatientId = 900, PatientType = 1, OperationDate = new DateTime(2025, 3, 1) });
+        Assert.Equal(900, Assert.Single((await Run(900, 1)).Patients).ReservationId);   // a search is not limited to the period
+    }
 }

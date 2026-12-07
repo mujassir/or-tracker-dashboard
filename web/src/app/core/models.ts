@@ -170,6 +170,10 @@ export interface PatientList {
   settings: { waitThresholdHours: Record<string, number> };
   theatres: string[];
   patients: PatientRow[];
+  /** All patients that match, across the pages. */
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
 // ── Detailed journey (issue #4) ──

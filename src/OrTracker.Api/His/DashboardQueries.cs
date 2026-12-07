@@ -393,29 +393,31 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
         return his.QueryAsync<DisruptionRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive }, ct);
     }
 
-    /// <summary>Patient name (HIS function) and procedures (HIS function) of the reservations that are shown.</summary>
+    /// <summary>Patient name (HIS function) and surgical procedures of the reservations that are shown.</summary>
     public Task<IReadOnlyList<ReservationInfoRow>> ReservationInfoAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
     {
         if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<ReservationInfoRow>>([]);
-        const string sql = """
+        var sql = $$"""
             SELECT o.OTReservationID AS ReservationId, o.PatientID AS PatientId,
                    dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, o.PatientType, o.PatientID, 0, 0) AS PatientName,
-                   dbo.fn_INP_GetOTProceduresDescription(@SetupId, @ProjectId, o.OTReservationID) AS Procedures
+                   {{SurgicalProcedures.Lines(his.Options, "o.OTReservationID")}} AS Procedures
             FROM dbo.INP_OTReservation o WITH (NOLOCK)
             WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID IN @Ids;
             """;
         return his.QueryAsync<ReservationInfoRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
     }
 
-    /// <summary>The procedures of reservations, in booking order: the first is the main one.</summary>
+    /// <summary>The surgical procedures of reservations, in booking order: the first is the main one.</summary>
     public Task<IReadOnlyList<ProcedureRow>> ProceduresAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
     {
         if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<ProcedureRow>>([]);
-        const string sql = """
+        var sql = $$"""
             SELECT m.OTReservationID AS ReservationId, m.LineItemNo, m.ProcedureID AS ProcedureId, p.ProcedureName
             FROM dbo.INP_OTProcedureMapping m WITH (NOLOCK)
             LEFT JOIN dbo.HIS_Procedure p WITH (NOLOCK) ON p.SetupID = m.SetupID AND p.ProjectID = m.ProjectID AND p.ProcedureID = m.ProcedureID
+            LEFT JOIN dbo.HIS_ProcedureCategory c WITH (NOLOCK) ON c.SetupID = p.SetupID AND c.ProjectID = p.ProjectID AND c.CategoryID = p.CategoryID
             WHERE m.SetupID = @SetupId AND m.ProjectID = @ProjectId AND m.OTReservationID IN @Ids AND ISNULL(m.IsActive, 1) = 1
+              AND {{SurgicalProcedures.Show(his.Options, "m", "p", "c", "m.OTReservationID")}}
             ORDER BY m.OTReservationID, m.LineItemNo;
             """;
         return his.QueryAsync<ProcedureRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
