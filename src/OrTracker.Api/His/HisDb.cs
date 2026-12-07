@@ -80,6 +80,13 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
             var r = await cn.QuerySingleAsync<HisConnectionCheck>(new CommandDefinition(sql, commandTimeout: 10, cancellationToken: ct));
             if (!r.HisTablesFound)
                 return r with { Error = $"Connected to database {r.Database} on {r.Server}, but the HIS tables are not there. Set Database= in the connection string to the HIS database." };
+            var missing = (await cn.QueryAsync<string>(new CommandDefinition(PermissionsSql, commandTimeout: 10, cancellationToken: ct))).AsList();
+            if (missing.Count > 0)
+                return r with
+                {
+                    Reachable = true, MissingPermissions = missing,
+                    Error = $"The login {r.Login} lacks {missing.Count} permission(s) the app needs. A DBA can grant them with scripts/his-readonly-grants.sql.",
+                };
             return r with { Reachable = true };
         }
         catch (Exception e) when (e is SqlException or InvalidOperationException or ArgumentException)
@@ -88,6 +95,17 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
             return new HisConnectionCheck { Error = $"HIS is not reachable ({Target.Server}/{Target.Database})." };
         }
     }
+
+    /// <summary>
+    /// The grants the app needs (HisObjects) that the login does not have, as "EXECUTE" or "SELECT" and the object name.
+    /// HAS_PERMS_BY_NAME gives 0 without the permission and NULL when the object is missing or invisible: both are reported.
+    /// The names are the app's own constants, not input.
+    /// </summary>
+    private static readonly string PermissionsSql = "SELECT p.Name FROM (VALUES " + string.Join(", ",
+            HisObjects.Functions.Select(f => $"('EXECUTE dbo.{f}', 'dbo.{f}', 'EXECUTE')")
+            .Concat(HisObjects.Tables.Select(t => $"('SELECT dbo.{t}', 'dbo.{t}', 'SELECT')"))
+            .Concat(HisObjects.SentryTables.Select(t => $"('SELECT SENTRY.dbo.{t}', 'SENTRY.dbo.{t}', 'SELECT')")))
+        + ") AS p(Name, Obj, Perm) WHERE ISNULL(HAS_PERMS_BY_NAME(p.Obj, 'OBJECT', p.Perm), 0) = 0 ORDER BY p.Name";
 
     /// <summary>The query parameters for the log: ids and dates only (the app passes no patient names or free text).</summary>
     private static string Describe(object? param) =>
@@ -122,4 +140,6 @@ public sealed record HisConnectionCheck
     public string? Login { get; init; }
     public bool HisTablesFound { get; init; }
     public bool SentryFound { get; init; }
+    /// <summary>Grants the app needs that the login lacks; empty when all is in place.</summary>
+    public IReadOnlyList<string> MissingPermissions { get; init; } = [];
 }

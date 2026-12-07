@@ -57,6 +57,7 @@ public static class Endpoints
                     Configured = his.IsConfigured, c.Reachable, c.Error, his.SetupId, his.ProjectId,
                     // Where the connection lands: the database must be the HIS one (HisTablesFound), with SENTRY on the same server.
                     ConnectedServer = c.Server, ConnectedDatabase = c.Database, ConnectedLogin = c.Login, c.HisTablesFound, c.SentryFound,
+                    c.MissingPermissions, // grant them with scripts/his-readonly-grants.sql
                 },
             };
         });
