@@ -47,12 +47,17 @@ public static class Endpoints
 
         app_.MapGet("/health", async (HisDb his, CancellationToken ct) =>
         {
-            var (ok, error) = await his.PingAsync(ct);
+            var c = await his.CheckAsync(ct);
             return new
             {
                 App = "OR Tracker",
                 Version = typeof(Endpoints).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev",
-                His = new { Configured = his.IsConfigured, Reachable = ok, Error = error, his.SetupId, his.ProjectId },
+                His = new
+                {
+                    Configured = his.IsConfigured, c.Reachable, c.Error, his.SetupId, his.ProjectId,
+                    // Where the connection lands: the database must be the HIS one (HisTablesFound), with SENTRY on the same server.
+                    ConnectedServer = c.Server, ConnectedDatabase = c.Database, ConnectedLogin = c.Login, c.HisTablesFound, c.SentryFound,
+                },
             };
         });
 
