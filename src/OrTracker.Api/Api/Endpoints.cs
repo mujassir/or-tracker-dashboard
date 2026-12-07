@@ -63,7 +63,9 @@ public static class Endpoints
         });
 
         // Doctors with admission request counts for a period (default: the current week, Sunday to Saturday).
-        app_.MapGet("/doctors", async (string? from, string? to, DoctorQueries doctors, CancellationToken ct) =>
+        // Search (doctor, specialty or clinic), sort and paging are done in SQL: page 1, 10 a page, most surgical requests first by default.
+        app_.MapGet("/doctors", async (string? from, string? to, string? q, string? sort, bool? desc, int? page, int? pageSize,
+            DoctorQueries doctors, CancellationToken ct) =>
         {
             var today = DateOnly.FromDateTime(DateTime.Today);
             var sunday = today.AddDays(-(int)today.DayOfWeek);
@@ -71,8 +73,21 @@ public static class Endpoints
             var t = ParseDate(to, "to") ?? (from is null ? sunday.AddDays(6) : f.AddDays(6));
             if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
             if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
-            var rows = await doctors.ListAsync(f, t, ct);
-            return new { From = f.ToString("yyyy-MM-dd"), To = t.ToString("yyyy-MM-dd"), Doctors = rows };
+            var key = sort ?? "admissionRequests";
+            if (!DoctorQueries.SortColumns.ContainsKey(key)) throw AppError.Invalid("Unknown sort column.");
+            var size = pageSize ?? 10;
+            if (size is < 1 or > 100) throw AppError.Invalid("The page size must be between 1 and 100.");
+            var p = Math.Max(1, page ?? 1);
+            var term = q?.Trim();
+            if (term is { Length: > 100 }) throw AppError.Invalid("The search is too long.");
+            var result = await doctors.ListAsync(f, t, term, key, desc ?? true, p, size, ct);
+            if (result.Doctors.Count == 0 && p > 1) // past the last page (the list shrank): the first page instead
+                result = await doctors.ListAsync(f, t, term, key, desc ?? true, p = 1, size, ct);
+            return new
+            {
+                From = f.ToString("yyyy-MM-dd"), To = t.ToString("yyyy-MM-dd"),
+                Doctors = result.Doctors, result.Total, Page = p, PageSize = size,
+            };
         });
 
         // The dashboard of one doctor (issue #1). The admin names the doctor ("view as doctor"); every view is logged, as it shows patient data.

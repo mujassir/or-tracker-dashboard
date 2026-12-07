@@ -13,7 +13,8 @@ export interface DoctorRow {
   upcomingOperations: number;
 }
 
-export interface DoctorList { from: string; to: string; doctors: DoctorRow[]; }
+/** One page of doctors; total is how many match the search in all. */
+export interface DoctorList { from: string; to: string; doctors: DoctorRow[]; total: number; page: number; pageSize: number; }
 
 // ── The doctor dashboard (issue #1). Times are local date-times as HIS gives them, without a time zone. ──
 

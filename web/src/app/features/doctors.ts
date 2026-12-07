@@ -23,14 +23,17 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
     </div>
 
     <form class="card filters" (submit)="$event.preventDefault()">
-      <label class="field grow">Search <input type="search" name="q" [ngModel]="query()" (ngModelChange)="query.set($event)" placeholder="Doctor, specialty or clinic" /></label>
+      <label class="field grow">Search <input type="search" name="q" [ngModel]="query()" (ngModelChange)="search($event)" placeholder="Doctor, specialty or clinic" /></label>
       @if (busy()) { <span class="faint" role="status">Loading…</span> }
     </form>
 
     @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
 
     @if (data(); as d) {
-      <p class="faint">{{ rows().length }} of {{ d.doctors.length }} doctors · {{ d.from }} to {{ d.to }}</p>
+      <p class="faint">
+        @if (d.total) { {{ first() }}–{{ last() }} of {{ d.total }} doctors } @else { No doctors }
+        @if (applied()) { matching “{{ applied() }}” } · {{ d.from }} to {{ d.to }}
+      </p>
       <div class="card table-wrap">
         <table class="data">
           <thead>
@@ -48,7 +51,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
             </tr>
           </thead>
           <tbody>
-            @for (r of rows(); track r.doctorId) {
+            @for (r of d.doctors; track r.doctorId) {
               <tr [class.selected]="viewing.doctor()?.doctorId === r.doctorId">
                 <td><strong>{{ r.doctorName }}</strong></td>
                 <td>{{ r.specialty || '—' }}</td>
@@ -62,11 +65,29 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
                 <td><button class="btn" type="button" (click)="view(r)">View as doctor</button></td>
               </tr>
             } @empty {
-              <tr><td colspan="10" class="muted">No doctor has surgical admission requests in this period.</td></tr>
+              <tr><td colspan="10" class="muted">
+                @if (applied()) { No doctor matches “{{ applied() }}” in this period. } @else { No doctor has surgical admission requests in this period. }
+              </td></tr>
             }
           </tbody>
         </table>
       </div>
+      <nav class="pager" aria-label="Pages of doctors">
+        <label class="size">Rows
+          <select name="pageSize" [ngModel]="pageSize()" (ngModelChange)="setPageSize($event)">
+            @for (n of sizes; track n) { <option [ngValue]="n">{{ n }}</option> }
+          </select>
+        </label>
+        <span class="grow"></span>
+        <button class="btn" type="button" (click)="goPage(1)" [disabled]="page() <= 1" aria-label="First page">«</button>
+        <button class="btn" type="button" (click)="goPage(page() - 1)" [disabled]="page() <= 1" aria-label="Previous page">‹ Prev</button>
+        @for (n of pages(); track $index) {
+          @if (n === 0) { <span class="gap">…</span> }
+          @else { <button class="btn num-btn" type="button" [class.on]="n === page()" [attr.aria-current]="n === page() ? 'page' : null" (click)="goPage(n)">{{ n }}</button> }
+        }
+        <button class="btn" type="button" (click)="goPage(page() + 1)" [disabled]="page() >= pageCount()" aria-label="Next page">Next ›</button>
+        <button class="btn" type="button" (click)="goPage(pageCount())" [disabled]="page() >= pageCount()" aria-label="Last page">»</button>
+      </nav>
     }
   `,
   styles: `
@@ -75,6 +96,13 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
     .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 16px; }
     .filters .grow { flex: 1; min-width: 200px; }
     tr.selected td { background: var(--accent-soft); }
+    .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+    .pager .grow { flex: 1; }
+    .pager .size { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; }
+    .pager .gap { padding: 0 4px; color: var(--text-3); }
+    .pager .num-btn { min-width: 36px; justify-content: center; }
+    .pager .num-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .pager button:disabled { opacity: .45; cursor: default; }
   `,
 })
 export class DoctorsPage {
@@ -83,41 +111,71 @@ export class DoctorsPage {
   viewing = inject(Viewing);
 
   period = inject(Period);
+  readonly sizes = [10, 25, 50, 100];
+  /** What is typed; the search runs on the server once typing pauses (applied). */
   query = signal('');
+  applied = signal('');
+  page = signal(1);
+  pageSize = signal(10);
   busy = signal(false);
   error = signal<string | null>(null);
   data = signal<DoctorList | null>(null);
   sort = signal<{ key: SortKey; desc: boolean }>({ key: 'admissionRequests', desc: true });
+  private typing?: ReturnType<typeof setTimeout>;
+  private seq = 0;
 
-  rows = computed<DoctorRow[]>(() => {
-    const list = this.data()?.doctors ?? [];
-    const q = this.query().trim().toLowerCase();
-    const filtered = q ? list.filter(r => [r.doctorName, r.specialty, r.clinic].some(v => (v ?? '').toLowerCase().includes(q))) : list;
-    const { key, desc } = this.sort();
-    return [...filtered].sort((a, b) => {
-      const x = a[key] ?? '', y = b[key] ?? '';
-      const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
-      return desc ? -c : c;
-    });
+  pageCount = computed(() => Math.max(1, Math.ceil((this.data()?.total ?? 0) / this.pageSize())));
+  first = computed(() => (this.page() - 1) * this.pageSize() + 1);
+  last = computed(() => Math.min(this.page() * this.pageSize(), this.data()?.total ?? 0));
+  /** Page numbers around the current one, with the first and last; 0 marks a gap. */
+  pages = computed<number[]>(() => {
+    const n = this.pageCount(), p = this.page();
+    const set = [...new Set([1, p - 2, p - 1, p, p + 1, p + 2, n])].filter(x => x >= 1 && x <= n).sort((a, b) => a - b);
+    return set.flatMap((x, i) => (i > 0 && x - set[i - 1] > 1 ? [0, x] : [x]));
   });
 
-  /** Loads now and again whenever the period in the header changes. */
-  constructor() { effect(() => { this.period.range(); untracked(() => void this.load()); }); }
+  /** Loads now and again whenever the period, search, sort or page changes; a new period starts at page 1. */
+  constructor() {
+    let lastRange: unknown = null;
+    effect(() => {
+      const range = this.period.range();
+      if (lastRange !== null && range !== lastRange) untracked(() => this.page.set(1));
+      lastRange = range;
+      this.applied(); this.sort(); this.page(); this.pageSize();
+      untracked(() => void this.load());
+    });
+  }
 
   async load(): Promise<void> {
+    const seq = ++this.seq;
     this.busy.set(true); this.error.set(null);
-    const range = this.period.range();
+    const { key, desc } = this.sort();
     try {
-      const d = await firstValueFrom(this.api.get<DoctorList>('doctors', { ...range }));
-      if (this.period.range() === range) this.data.set(d);
+      const d = await firstValueFrom(this.api.get<DoctorList>('doctors', {
+        ...this.period.range(), q: this.applied(), sort: key, desc, page: this.page(), pageSize: this.pageSize(),
+      }));
+      if (seq !== this.seq) return; // a newer request is on its way
+      this.data.set(d);
+      if (d.page !== this.page()) this.page.set(d.page);
     }
-    catch (e) { this.error.set(toApiError(e).message); }
-    finally { this.busy.set(false); }
+    catch (e) { if (seq === this.seq) this.error.set(toApiError(e).message); }
+    finally { if (seq === this.seq) this.busy.set(false); }
   }
+
+  search(text: string): void {
+    this.query.set(text);
+    clearTimeout(this.typing);
+    this.typing = setTimeout(() => { this.page.set(1); this.applied.set(text.trim()); }, 300);
+  }
+
+  goPage(n: number): void { this.page.set(Math.min(Math.max(1, n), this.pageCount())); }
+  setPageSize(n: number): void { this.page.set(1); this.pageSize.set(Number(n)); }
 
   sortBy(key: SortKey): void {
     const s = this.sort();
-    this.sort.set({ key, desc: s.key === key ? !s.desc : typeof (this.data()?.doctors[0]?.[key]) === 'number' });
+    const numeric = !['doctorName', 'specialty', 'clinic'].includes(key);
+    this.page.set(1);
+    this.sort.set({ key, desc: s.key === key ? !s.desc : numeric });
   }
 
   arrow(key: SortKey): string {

@@ -1,8 +1,24 @@
 namespace OrTracker.Api.His;
 
-public sealed record DoctorRow(
-    int DoctorId, string DoctorName, string? DoctorTitle, string? Specialty, string? Clinic,
-    int AdmissionRequests, int Requested, int Admitted, int Cancelled, int Emergency, int UpcomingOperations);
+public sealed class DoctorRow
+{
+    public int DoctorId { get; init; }
+    public string DoctorName { get; init; } = "";
+    public string? DoctorTitle { get; init; }
+    public string? Specialty { get; init; }
+    public string? Clinic { get; init; }
+    public int AdmissionRequests { get; init; }
+    public int Requested { get; init; }
+    public int Admitted { get; init; }
+    public int Cancelled { get; init; }
+    public int Emergency { get; init; }
+    public int UpcomingOperations { get; init; }
+    /// <summary>Doctors matching the search, all pages (COUNT(*) OVER ()); not sent to the page.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public int Total { get; init; }
+}
+
+/// <summary>One page of doctors and how many match the search in all.</summary>
+public sealed record DoctorPage(IReadOnlyList<DoctorRow> Doctors, int Total);
 
 /// <summary>
 /// Doctors with their surgical admission request counts for a period (issue #2): requests with an OR booking request or
@@ -58,15 +74,49 @@ public sealed class DoctorQueries(HisDb his)
         JOIN dbo.HIS_Doctor d WITH (NOLOCK)
           ON d.SetupID = @SetupId AND d.ProjectID = @ProjectId AND d.DoctorID = req.DoctorID
         WHERE ISNULL(d.IsDoctorDummy, 0) = 0 AND d.IsActive = 1
-        ORDER BY req.AdmissionRequests DESC, d.DoctorName;
         """;
 
-    public Task<IReadOnlyList<DoctorRow>> ListAsync(DateOnly from, DateOnly to, CancellationToken ct) =>
-        his.QueryAsync<DoctorRow>(DoctorsSql, new
+    /// <summary>The columns a page may sort by (the only text put into the SQL, from this list).</summary>
+    public static readonly IReadOnlyDictionary<string, string> SortColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["doctorName"] = "DoctorName", ["specialty"] = "Specialty", ["clinic"] = "Clinic",
+        ["admissionRequests"] = "AdmissionRequests", ["requested"] = "Requested", ["admitted"] = "Admitted",
+        ["cancelled"] = "Cancelled", ["emergency"] = "Emergency", ["upcomingOperations"] = "UpcomingOperations",
+    };
+
+    /// <summary>
+    /// One page of the doctors with surgical requests in the period. The search matches doctor, specialty or clinic name
+    /// (contains); the sort key is one of <see cref="SortColumns"/>, ties broken by name.
+    /// </summary>
+    public async Task<DoctorPage> ListAsync(DateOnly from, DateOnly to, string? search, string sort, bool desc, int page, int pageSize,
+        CancellationToken ct)
+    {
+        var column = SortColumns.TryGetValue(sort, out var c) ? c : "AdmissionRequests";
+        var term = (search ?? "").Trim();
+        var rows = await his.QueryAsync<DoctorRow>(PageSql(column, desc), new
         {
             his.SetupId,
             his.ProjectId,
             From = from.ToDateTime(TimeOnly.MinValue),
             ToExclusive = to.AddDays(1).ToDateTime(TimeOnly.MinValue),
+            Search = term,
+            Like = "%" + term.Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]") + "%",
+            Skip = (page - 1) * pageSize,
+            Take = pageSize,
         }, ct);
+        return new DoctorPage(rows, rows.Count > 0 ? rows[0].Total : 0);
+    }
+
+    /// <summary>The doctors query as a CTE ("list"), then the search, the count of all matches, the sort and one page.</summary>
+    private static string PageSql(string column, bool desc)
+    {
+        var at = DoctorsSql.IndexOf("SELECT d.DoctorID", StringComparison.Ordinal);
+        return DoctorsSql[..at].TrimEnd() + ",\nlist AS (\n" + DoctorsSql[at..].TrimEnd() + "\n)\n" + $"""
+            SELECT list.*, COUNT(*) OVER () AS Total
+            FROM list
+            WHERE @Search = '' OR DoctorName LIKE @Like OR Specialty LIKE @Like OR Clinic LIKE @Like
+            ORDER BY {column} {(desc ? "DESC" : "ASC")}{(column == "DoctorName" ? "" : ", DoctorName")}, DoctorId
+            OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY;
+            """;
+    }
 }
