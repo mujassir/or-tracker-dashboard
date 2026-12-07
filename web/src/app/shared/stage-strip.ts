@@ -25,6 +25,10 @@ const SHORT: Record<string, string> = {
   'or-started': 'Start',
   'or-ended': 'End',
   'postop-note': 'Note',
+  recovery: 'PACU',
+  'postop-vitals': 'Vitals',
+  'postop-labs': 'P-labs',
+  compare: 'Comp',
 };
 
 const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiting', missing: 'Nothing in HIS yet' };
