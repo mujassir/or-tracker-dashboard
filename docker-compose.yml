@@ -53,6 +53,8 @@ services:
       ConnectionStrings__His: ${HIS_CONNECTION:-Server=his-db,1433;Database=HISGENX;User Id=or_tracker_ro;Password=ReadOnly!Passw0rd;TrustServerCertificate=True;ApplicationIntent=ReadOnly}
       His__SetupId: ${HIS_SETUP_ID:-DEV001}
       His__ProjectId: ${HIS_PROJECT_ID:-15}
+      # Admin sign-in password: set ADMIN_PASSWORD in .env (not in git). Without it, the dev default from appsettings.json applies.
+      Auth__Password: ${ADMIN_PASSWORD:-123}
       # Labels of INP_OTReservation.AnesthesiaType in the dev data (made up). Against a real HIS, set the labels the HIS team confirms.
       Dashboard__AnesthesiaTypes__1: General
       Dashboard__AnesthesiaTypes__2: Spinal
