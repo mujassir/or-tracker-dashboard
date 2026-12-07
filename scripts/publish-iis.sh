@@ -28,8 +28,8 @@ echo "== API"
 rm -rf "$out" "$zip"
 dotnet publish "$api/OrTracker.Api.csproj" -c Release -r win-x64 --self-contained false -o "$out"
 
-# Never ship local data (sign-in keys) or dev or local settings (HIS connection).
-rm -rf "$out/data" "$out/appsettings.Development.json" "$out/appsettings.Local.json" "$out/appsettings.Production.json"
+# Never ship local data (sign-in keys) or any appsettings file: the server keeps its own in appsettings.Production.json.
+rm -rf "$out/data" "$out/appsettings.json" "$out/appsettings.Development.json" "$out/appsettings.Local.json" "$out/appsettings.Production.json"
 mkdir -p "$out/logs"
 
 echo "== Zip"
