@@ -50,7 +50,12 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
           </div>
           <dl class="kv">
             <dt>Diagnosis</dt><dd>{{ j.header.diagnosis || 'Not recorded' }}</dd>
-            <dt>Procedure(s)</dt><dd>{{ j.header.procedures || 'Not recorded' }}</dd>
+            <dt>Procedure(s)</dt>
+            <dd>
+              @for (p of procs(j.header.procedures); track $index) {
+                <span class="proc">@if (p.code) {<span class="proc-code">{{ p.code }}</span>}<strong class="proc-name">{{ p.name }}</strong></span>
+              } @empty { Not recorded }
+            </dd>
             <dt>Theatre</dt><dd>{{ j.header.theatre || 'Not recorded' }} · {{ date(j.header.orDate) }}</dd>
             <dt>Ward / bed</dt><dd>{{ wardBed(j.header.ward, j.header.bed) }}</dd>
             <dt>Surgeon</dt><dd>{{ j.header.primarySurgeon || 'Not recorded' }}</dd>
@@ -147,6 +152,11 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
     .sec-head h2 { margin: 0; }
     .graph .sec-head { margin-bottom: 8px; }
     .header .kv { margin-top: 8px; }
+    /* The procedure is what the journey is about: its name stands out, the HIS code stays small beside it. */
+    .proc { display: inline-flex; align-items: baseline; gap: 6px; margin: 0 6px 4px 0; padding: 3px 10px; border-radius: 6px;
+            background: var(--accent-soft); color: var(--accent-strong); }
+    .proc-name { font-size: 1.05em; font-weight: 700; }
+    .proc-code { font-size: .8em; opacity: .75; font-variant-numeric: tabular-nums; }
     .step { scroll-margin-top: 72px; }
     .small { font-size: 12.5px; }
     .cmp tr.hi td { background: var(--warn-soft); }
@@ -245,5 +255,10 @@ export class JourneyPage {
   keys = (row: Record<string, string | null>) => Object.keys(row);
   date = (v: string | null) => fmtDate(v, true);
   dateTime = fmtDateTime;
+  /** "030202 - Arthroscopic meniscectomy; ..." (code - name, as HIS lists them) into code and name. */
+  procs = (s: string | null) => (s ?? '').split(';').map(p => p.trim()).filter(p => !!p).map(p => {
+    const i = p.indexOf(' - ');
+    return i > 0 ? { code: p.slice(0, i).trim(), name: p.slice(i + 3).trim() } : { code: '', name: p };
+  });
   wardBed = (ward: string | null, bed: string | null) => [ward, bed].filter(v => !!v).join(', ') || 'Not recorded';
 }
