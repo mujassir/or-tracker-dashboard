@@ -371,7 +371,7 @@ export class JourneyPage {
         const lastDone = [...flow].reverse().find(s => s.status === 'done');
         const first = flow.find(s => s.status === 'pending' && s.sections.length) ?? lastDone;
         this.openId.set(first?.id ?? null);
-        this.wizIndex.set(Math.max(0, j.steps.findIndex(s => s.id === first?.id)));
+        this.wizIndex.set(0); // the wizard always starts on step 1
       }
     } catch (e) { this.error.set(toApiError(e).message); }
     finally { this.busy.set(false); }
@@ -385,10 +385,9 @@ export class JourneyPage {
 
   setView(v: 'list' | 'wizard'): void {
     if (v === this.view()) return;
-    // Carry the open step across: the list opens the wizard's step, the wizard starts on the list's open one.
+    // The wizard always starts on step 1; back in the list, the wizard's step is the open one.
     if (v === 'wizard') {
-      const i = this.wizardStages().findIndex(s => s.id === this.openId());
-      if (i >= 0) this.wizIndex.set(i);
+      this.wizIndex.set(0);
     } else {
       const id = this.wizStep()?.id;
       if (id && id !== 'compare') this.openId.set(id);
