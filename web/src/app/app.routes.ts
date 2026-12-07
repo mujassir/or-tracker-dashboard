@@ -1,0 +1,22 @@
+import { Routes } from '@angular/router';
+import { authGuard } from './core/auth';
+import { DoctorsPage } from './features/doctors';
+import { DashboardPage } from './features/dashboard';
+import { JourneyPage } from './features/journey';
+import { PatientsPage } from './features/patients';
+import { Login } from './layout/login';
+import { Shell } from './layout/shell';
+
+export const routes: Routes = [
+  { path: 'login', component: Login, title: 'Sign in · OR Tracker' },
+  {
+    path: '', component: Shell, canActivate: [authGuard], children: [
+      { path: '', pathMatch: 'full', redirectTo: 'doctors' },
+      { path: 'doctors', component: DoctorsPage, title: 'Doctors · OR Tracker' },
+      { path: 'dashboard', component: DashboardPage, title: 'Dashboard · OR Tracker' },
+      { path: 'patients', component: PatientsPage, title: 'Patients · OR Tracker' },
+      { path: 'journey', component: JourneyPage, title: 'Journey · OR Tracker' },
+    ],
+  },
+  { path: '**', redirectTo: '' },
+];

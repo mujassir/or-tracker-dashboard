@@ -1,0 +1,36 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{4BCCB534-3F58-4351-9BC9-6D08D4DCD7E1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OrTracker.Api", "src\OrTracker.Api\OrTracker.Api.csproj", "{10FE6817-1FF5-4B58-AA36-576956A5EC58}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{5DB1A30C-D314-41B7-9942-70A6828281E7}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OrTracker.Tests", "tests\OrTracker.Tests\OrTracker.Tests.csproj", "{D11EE5A4-9663-40D7-A6ED-C32E70FA59D0}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{10FE6817-1FF5-4B58-AA36-576956A5EC58}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{10FE6817-1FF5-4B58-AA36-576956A5EC58}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{10FE6817-1FF5-4B58-AA36-576956A5EC58}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{10FE6817-1FF5-4B58-AA36-576956A5EC58}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D11EE5A4-9663-40D7-A6ED-C32E70FA59D0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D11EE5A4-9663-40D7-A6ED-C32E70FA59D0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D11EE5A4-9663-40D7-A6ED-C32E70FA59D0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D11EE5A4-9663-40D7-A6ED-C32E70FA59D0}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{10FE6817-1FF5-4B58-AA36-576956A5EC58} = {4BCCB534-3F58-4351-9BC9-6D08D4DCD7E1}
+		{D11EE5A4-9663-40D7-A6ED-C32E70FA59D0} = {5DB1A30C-D314-41B7-9942-70A6828281E7}
+	EndGlobalSection
+EndGlobal

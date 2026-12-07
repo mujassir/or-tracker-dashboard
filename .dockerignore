@@ -1,0 +1,9 @@
+**/bin
+**/obj
+**/node_modules
+web/.angular
+src/OrTracker.Api/wwwroot
+**/data
+.git
+publish
+dev/his-db/generated

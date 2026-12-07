@@ -1,0 +1,22 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+node_modules/
+web/dist/
+web/.angular/
+src/OrTracker.Api/wwwroot/
+# Runtime data: the sign-in keys. Never commit.
+/data/
+src/OrTracker.Api/data/
+**/keys/
+# Local settings with the real HIS connection string. Never commit.
+appsettings.Local.json
+appsettings.Production.json
+publish/
+.DS_Store
+.env
+# Built from the HIS vendor's schema script: never committed.
+dev/his-db/generated/
+__pycache__/
