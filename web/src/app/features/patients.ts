@@ -58,20 +58,20 @@ const TABS: { id: Tab; label: string }[] = [
         </label>
         <label class="field check"><input type="checkbox" name="emergency" [ngModel]="emergency()" (ngModelChange)="emergency.set($event)" /> Emergency only</label>
         <label class="field grow">Search
-          <input type="search" name="q" inputmode="numeric" [ngModel]="query()" (ngModelChange)="search($event)" placeholder="MRN or admission request no." aria-describedby="q-hint" />
+          <input type="search" name="q" inputmode="numeric" [ngModel]="query()" (ngModelChange)="search($event)" placeholder="MRN, admission request or admission no." aria-describedby="q-hint" />
         </label>
         <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Loading…' : 'Show' }}</button>
       </form>
 
-      @if (badQuery()) { <p class="notice warn" id="q-hint" role="alert">Search by MRN or admission request number: digits only.</p> }
+      @if (badQuery()) { <p class="notice warn" id="q-hint" role="alert">Search by MRN, admission request number or admission number: digits only.</p> }
       @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
 
       @if (data(); as d) {
         <p class="faint">
           @if (d.total === 0) { No patients }
           @else { {{ first() }}–{{ last() }} of {{ d.total }} patient{{ d.total === 1 ? '' : 's' }} }
-          @if (applied() && tab() === 'all') { · any date · MRN or admission request {{ applied() }} }
-          @else { · {{ d.from }} to {{ d.to }} @if (applied()) { · MRN or admission request {{ applied() }} } }
+          @if (applied() && tab() === 'all') { · any date · MRN or admission {{ applied() }} }
+          @else { · {{ d.from }} to {{ d.to }} @if (applied()) { · MRN or admission {{ applied() }} } }
           @if (busy()) { · <span role="status">Loading…</span> }
         </p>
         <div class="list">
@@ -104,7 +104,7 @@ const TABS: { id: Tab; label: string }[] = [
               </footer>
             </article>
           } @empty {
-            <div class="card"><p class="empty">No surgical patients match these filters@if (applied()) { and MRN or admission request {{ applied() }}}.</p></div>
+            <div class="card"><p class="empty">No surgical patients match these filters@if (applied()) { and MRN or admission {{ applied() }}}.</p></div>
           }
         </div>
         @if (d.total > 0) {

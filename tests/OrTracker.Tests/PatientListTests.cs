@@ -17,7 +17,7 @@ public sealed class PatientListServiceTests
         public List<PatientLabFactRow> Labs { get; } = [];
 
         public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<PatientListRow>>(Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number).ToList());
+            Task.FromResult<IReadOnlyList<PatientListRow>>(Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number || (r.AdmissionNo > 0 && r.AdmissionNo == number)).ToList());
         public Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<PatientLabFactRow>>(Labs.Where(l => reservationIds.Contains(l.ReservationId)).ToList());
     }
@@ -82,7 +82,7 @@ public sealed class PatientListServiceTests
     {
         var f = new Fake();
         for (var i = 0; i < 12; i++)
-            f.Rows.Add(new PatientListRow { ReservationId = 100 + i, AdmissionRequestNo = 500 + i, PatientId = 300 + i, PatientType = 1, OperationDate = new DateTime(2026, 11, 10).AddDays(i) });
+            f.Rows.Add(new PatientListRow { ReservationId = 100 + i, AdmissionRequestNo = 500 + i, PatientId = 300 + i, AdmissionNo = 700 + i, PatientType = 1, OperationDate = new DateTime(2026, 11, 10).AddDays(i) });
         var svc = new PatientListService(f, Options.Create(new PatientListOptions()));
         Task<PatientListDto> Run(int? number, int page) =>
             svc.BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), "all", null, null, null, number, page, 10, Now, CancellationToken.None);
@@ -93,6 +93,7 @@ public sealed class PatientListServiceTests
         Assert.Equal(1, (await Run(null, 9)).Page);                       // past the end: the first page
         Assert.Equal(103, Assert.Single((await Run(303, 1)).Patients).ReservationId);   // MRN
         Assert.Equal(105, Assert.Single((await Run(505, 1)).Patients).ReservationId);   // admission request number
+        Assert.Equal(107, Assert.Single((await Run(707, 1)).Patients).ReservationId);   // admission number
         f.Rows.Add(new PatientListRow { ReservationId = 900, AdmissionRequestNo = 900, PatientId = 900, PatientType = 1, OperationDate = new DateTime(2025, 3, 1) });
         Assert.Equal(900, Assert.Single((await Run(900, 1)).Patients).ReservationId);   // a search is not limited to the period
     }

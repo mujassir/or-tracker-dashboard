@@ -17,7 +17,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct);
 
     /// <summary>
-    /// <paramref name="number"/> searches in HIS for an MRN or an admission request number, on any date (the period does not apply; the tab does). The stage, theatre and emergency filters work on the
+    /// <paramref name="number"/> searches in HIS for an MRN, admission request number or admission number, on any date (the period does not apply; the tab does). The stage, theatre and emergency filters work on the
     /// stage strip built here, so the page is cut after them; a page past the end gives the first page.
     /// </summary>
     public async Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,

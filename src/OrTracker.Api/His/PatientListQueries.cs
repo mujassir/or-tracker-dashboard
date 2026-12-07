@@ -53,7 +53,7 @@ public sealed class PatientLabFactRow
 
 public interface IPatientListQueries
 {
-    /// <summary>The doctor's reservations in the window; <paramref name="number"/>, when given, keeps only those whose MRN or admission request number it is.</summary>
+    /// <summary>The doctor's reservations in the window; <paramref name="number"/>, when given, keeps only those whose MRN, admission request number or admission number it is.</summary>
     Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct);
     Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
 }
@@ -69,7 +69,7 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
     {
         var procedures = SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
         var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive"
-            + (number is null ? "" : " AND (o.PatientID = @Number OR o.AdmissionRequestNo = @Number)")) + $$"""
+            + (number is null ? "" : " AND (o.PatientID = @Number OR o.AdmissionRequestNo = @Number OR (o.AdmissionNo = @Number AND o.AdmissionNo > 0))")) + $$"""
 
             SELECT TOP 500
                    o.OTReservationID AS ReservationId, o.AdmissionRequestNo, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,

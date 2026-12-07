@@ -145,12 +145,12 @@ public static class Endpoints
             ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
-            // Search: an MRN or an admission request number, digits only (looked up in HIS).
+            // Search: an MRN, admission request number or admission number, digits only (looked up in HIS).
             int? number = null;
             if (!string.IsNullOrWhiteSpace(q))
             {
                 if (!int.TryParse(q.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n <= 0)
-                    throw AppError.Invalid("Search by MRN or admission request number (digits only).");
+                    throw AppError.Invalid("Search by MRN, admission request number or admission number (digits only).");
                 number = n;
             }
             var size = pageSize ?? 10;
