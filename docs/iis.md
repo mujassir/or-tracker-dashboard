@@ -61,5 +61,13 @@ System.InvalidOperationException: ...
 - **To collect the logs**, zip the `logs` folder (or the days in question) and send it. The files can be copied while the site runs.
 - To keep them elsewhere, set `LogFolder` (in `web.config` or `appsettings.Production.json`); the pool identity needs Modify rights on it. `Logging:File:RetainDays` changes how long files are kept, `Logging:LogLevel` how much is written.
 - If the logs folder is not writable the app still runs, but writes no log: check the folder rights first when the folder stays empty.
+- **HTTP 500.19, error code `0x8007000d`, empty Config Source**: IIS does not know the `<aspNetCore>` section, so the
+  **ASP.NET Core 8 Hosting Bundle** is missing (or was installed before IIS). Install it, or run it again and choose **Repair**,
+  then `iisreset`. Only the Hosting Bundle adds the IIS module, not the plain .NET runtime. Check: IIS Manager → server → Modules
+  lists **AspNetCoreModuleV2**, and `C:\Program Files\IIS\Asp.Net Core Module\V2\aspnetcorev2.dll` exists. The app's own
+  log stays empty here, since the app never starts.
+- HTTP 500.19 with other codes: `0x80070021` is a section locked at the server level (unlock the section the page names with
+  `appcmd unlock config -section:system.webServer/<section>`); `0x80070005` is folder rights (give `IIS_IUSRS` and
+  `IIS AppPool\<pool name>` Read on the site folder; search the local machine, not the domain, when adding them).
 - A 500.30 or 502.5 error on start: set `stdoutLogEnabled="true"` in `web.config`, reload, and read `logs\stdout_*.log`. Turn it off again afterwards.
 - "HIS could not be read": check the connection string, that the server reaches the HIS SQL Server, and that the login can read the HIS tables.
