@@ -75,8 +75,9 @@ public sealed class AdmissionDetailRow
     public DateTime? DischargeDate { get; init; }
     public string? AdmittingDoctor { get; init; }
     public string? PerformingDoctor { get; init; }
-    public int? RoomId { get; init; }
-    public int? BedId { get; init; }
+    // varchar in HIS (room and bed codes such as "STAY ROOM"), not numbers.
+    public string? RoomId { get; init; }
+    public string? BedId { get; init; }
     public bool ConsentTaken { get; init; }
     public bool FromEr { get; init; }
     public bool InIcu { get; init; }
@@ -416,7 +417,7 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
             SELECT a.AdmissionNo, a.AdmissionDate, a.DischargeDate,
                    dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, a.AdmittingDoctorID, 0, 0) AS AdmittingDoctor,
                    dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, a.PerformingDoctorID, 0, 0) AS PerformingDoctor,
-                   a.RoomID AS RoomId, a.BedID AS BedId,
+                   NULLIF(LTRIM(RTRIM(a.RoomID)), '') AS RoomId, NULLIF(LTRIM(RTRIM(a.BedID)), '') AS BedId,
                    CAST(CASE WHEN a.IsPatientConsentTaken = 1 THEN 1 ELSE 0 END AS bit) AS ConsentTaken,
                    CAST(CASE WHEN a.IsPatientAdmittedFromER = 1 THEN 1 ELSE 0 END AS bit) AS FromEr,
                    CAST(CASE WHEN a.IsPatientInICU = 1 THEN 1 ELSE 0 END AS bit) AS InIcu

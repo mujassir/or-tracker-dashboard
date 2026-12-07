@@ -118,6 +118,18 @@ public sealed class JourneyServiceTests
     }
 
     [Fact]
+    public async Task Room_and_bed_are_text_codes()
+    {
+        var f = new Fake { Admission = new AdmissionDetailRow { AdmissionNo = 20, AdmissionDate = OpDay.AddDays(-1), RoomId = "STAY ROOM", BedId = "ppppp" } };
+        var admitted = Step(await Build(f), "admitted");
+        Assert.Equal("done", admitted.Status);
+        Assert.Equal("Room STAY ROOM, bed ppppp", admitted.What);
+
+        f.Admission = new AdmissionDetailRow { AdmissionNo = 20, AdmissionDate = OpDay.AddDays(-1), RoomId = "W2-201" };
+        Assert.Equal("Room W2-201", Step(await Build(f), "admitted").What);
+    }
+
+    [Fact]
     public async Task Evaluation_is_done_with_a_result_and_pending_without()
     {
         var f = new Fake { PreAnesthesia = new PreAnesthesiaRow { Allergies = "None" } };

@@ -308,10 +308,10 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             F("Admission no.", a.AdmissionNo.ToString(CultureInfo.InvariantCulture)),
             F("Admitted", Dt(a.AdmissionDate)), F("Discharged", Dt(a.DischargeDate)),
             F("Admitting doctor", a.AdmittingDoctor), F("Performing doctor", a.PerformingDoctor),
-            F("Room", a.RoomId?.ToString()), F("Bed", a.BedId?.ToString()),
+            F("Room", a.RoomId), F("Bed", a.BedId),
             F("Consent taken", a.ConsentTaken ? "Yes" : "No"), F("From ER", a.FromEr ? "Yes" : "No"), F("ICU", a.InIcu ? "Yes" : "No"),
         };
-        return Done(id, a.AdmissionDate, a.AdmittingDoctor, a.RoomId is { } r ? $"Room {r}, bed {a.BedId}" : "Admitted", [new JourneySection("Admission", fields)]);
+        return Done(id, a.AdmissionDate, a.AdmittingDoctor, a.RoomId is { } r ? (a.BedId is { } bed ? $"Room {r}, bed {bed}" : $"Room {r}") : "Admitted", [new JourneySection("Admission", fields)]);
     }
 
     private static JourneyStep StepScheduled(JourneyCoreRow core)

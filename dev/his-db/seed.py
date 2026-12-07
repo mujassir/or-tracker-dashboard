@@ -290,7 +290,7 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
         if admitted:
             add("INP_Admission", AdmissionNo=adm_no, AdmissionDate=day(expected, 8, 30), AdmissionRequestNo=req_no, AdmissionType=1,
                 PatientType=PATIENT_TYPE, PatientID=patient, ClinicID=clinic, DoctorID=did, AdmittingClinicID=clinic, AdmittingDoctorID=did,
-                PerformingClinicID=clinic, PerformingDoctorID=did, CategoryID=1, RoomID=200 + i, BedID=1,
+                PerformingClinicID=clinic, PerformingDoctorID=did, CategoryID=1, RoomID=("STAY ROOM" if i % 5 == 0 else f"W2-{200 + i}"), BedID=("" if i % 7 == 0 else f"B{1 + i % 4}"),
                 DischargeDate=day(expected + 3, 12) if expected + 3 < 0 else None, Status=2, AdmissionStatus=1, IsPatientConsentTaken=1)
             adm_no += 1
         if status == 4:
