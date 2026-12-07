@@ -79,7 +79,7 @@ const VIEW_KEY = 'ortracker.journeyView';
                   ‹ Previous<span class="nav-name">{{ navName(-1) }}</span></button>
                 <span class="faint small hint">← → keys move between steps</span>
                 <button type="button" class="btn primary" (click)="wizMove(1)" [disabled]="wizIndex() >= wizardStages().length - 1">
-                  Next<span class="nav-name">{{ navName(1) }}</span> ›</button>
+                  Next<span class="nav-name">{{ navName(1) }}</span>&nbsp;›</button>
               </footer>
             }
           </section>
@@ -249,8 +249,13 @@ const VIEW_KEY = 'ortracker.journeyView';
     .wiz-head.pending .num { background: var(--warn); color: #fff; }
     .wiz-body { display: grid; gap: 14px; min-height: 120px; padding-left: 48px; }
     .wiz-body .block h3 { margin-top: 0; }
-    .wiz-nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); }
+    /* The buttons stay in view at the bottom of the window while a long step scrolls under them. */
+    .wiz-nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+               position: sticky; bottom: 0; z-index: 2; margin: 0 -20px -18px; padding: 12px 20px;
+               border-top: 1px solid var(--border); border-radius: 0 0 var(--radius) var(--radius);
+               background: var(--surface-solid); box-shadow: 0 -6px 16px -10px rgba(0, 0, 0, .25); }
     .wiz-nav button:disabled { opacity: .45; cursor: default; }
+    .wiz-nav .btn { gap: 0; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
     dl.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 10px 20px; margin: 12px 0 0; }
     dl.facts > div { min-width: 0; }
