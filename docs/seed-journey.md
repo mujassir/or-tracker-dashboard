@@ -60,7 +60,7 @@ Sign in at http://localhost:5250 as `admin` / `123`, view as **Dr. Sara Malik** 
 
 1. `GET /api/patients?doctorId=1001&tab=in-hospital` — stage strip shows done/pending/missing.
 2. Pick a `reservationId`, `GET /api/journey?doctorId=1001&reservationId=…`.
-3. Expect all 11 steps; missing ones say **Not recorded in HIS**.
+3. Expect all 10 OR flow steps and Post-Op; missing ones say **Not recorded in HIS**.
 4. Comparison panel: latest pre-op vs post-op for the configured lab codes and vitals (Hb drop is typical in the seed).
 
 ## Column map to confirm on the next HIS upgrade

@@ -109,7 +109,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             new(id, OrFlow.Label(id), status, when, Tidy(who), detail);
         string Has(bool yes) => yes ? "done" : "missing";
 
-        var (approval, approvalText) = OrFlow.Approval(r.BookingStatus, r.ConfirmedOn);
+        var (booking, bookingText) = OrFlow.Booking(r.BookingNo, r.BookingRequestDate, r.BookingStatus, r.ConfirmedOn);
         var evalStatus = OrFlow.Evaluation(r.EvalResultCode, r.HasEvalForm);
         var labStatus = preLabs.Count == 0 ? "missing" : preLabs.All(l => l.HasResult) ? "done" : "pending";
 
@@ -117,9 +117,8 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         var stages = new List<StageMarker>
         {
             M("admission-request", Has(r.RequestDate is not null), r.RequestDate, r.RequestingDoctor, r.RequestDate is null ? "Not recorded" : "Requested"),
-            M("booking-request", Has(r.BookingNo is > 0 || r.BookingRequestDate is not null), r.BookingRequestDate, r.BookingDoctor,
-                r.BookingNo is > 0 ? $"Request {r.BookingNo}" : "No booking request"),
-            M("approval", approval, approval == "done" ? r.ConfirmedOn ?? r.BookingRequestDate : r.BookingRequestDate, null, approvalText ?? "No status"),
+            M("booking-request", booking, booking == "done" ? r.ConfirmedOn ?? r.BookingRequestDate : r.BookingRequestDate,
+                booking == "done" ? r.ConfirmedByName ?? r.BookingDoctor : r.BookingDoctor, bookingText),
             M("admitted", Has(r.AdmissionDate is not null), r.AdmissionDate, null, r.AdmissionDate is null ? "Not admitted" : "Admitted"),
             M("or-scheduled", r.ConfirmedOn is not null ? "done" : "pending", r.ConfirmedOn ?? r.BookedOn ?? planned ?? r.OperationDate,
                 Tidy(r.Surgeon) ?? r.ConfirmedByName ?? r.BookedByName,
@@ -177,7 +176,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
 
     private static string WaitingPhrase(StageMarker waiting) => waiting.Id switch
     {
-        "approval" => "booking not yet approved",
+        "booking-request" => "booking not yet approved",
         "or-scheduled" => "OR not yet confirmed",
         "anaesthesia-eval" => "anaesthesia evaluation result awaited",
         "or-labs" => "lab results awaited",

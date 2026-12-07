@@ -89,10 +89,10 @@ public sealed class JourneyServiceTests
         var f = new Fake();
         var j = await Build(f);
         Assert.Equal(OrFlow.Steps.Select(s => s.Id).Concat(["recovery", "postop-vitals", "postop-labs"]), j.Steps.Select(s => s.Id));
-        Assert.Equal(Enumerable.Range(1, 14), j.Steps.Select(s => s.Number));
+        Assert.Equal(Enumerable.Range(1, 13), j.Steps.Select(s => s.Number));
         Assert.All(j.Steps.Where(s => s.Status == "missing"), s => Assert.False(string.IsNullOrEmpty(s.MissingMessage)));
         Assert.Equal("done", Step(j, "or-scheduled").Status); // scheduled and confirmed
-        Assert.Equal("done", Step(j, "approval").Status); // no request status, but the reservation is confirmed
+        Assert.Equal("done", Step(j, "booking-request").Status); // no request status, but the reservation is confirmed
         Assert.Equal("done", Step(j, "or-started").Status);
         Assert.Equal("done", Step(j, "or-ended").Status);
         Assert.Equal("pending", Step(j, "postop-note").Status); // surgery ended, no operative report yet
@@ -101,7 +101,7 @@ public sealed class JourneyServiceTests
     }
 
     [Fact]
-    public async Task Approval_follows_the_booking_request_status()
+    public async Task Booking_request_waits_for_its_approval()
     {
         var core = SampleCore();
         var f = new Fake { Core = new JourneyCoreRow
@@ -110,8 +110,8 @@ public sealed class JourneyServiceTests
             OperationDate = OpDay, BookingNo = 50001, BookingRequestDate = OpDay.AddDays(-5), BookingStatus = 79,
         } };
         var j = await Build(f);
-        Assert.Equal("pending", Step(j, "approval").Status);
-        Assert.Equal("Requested", Step(j, "approval").What);
+        Assert.Equal("pending", Step(j, "booking-request").Status);
+        Assert.Equal("Request 50001 · awaiting approval", Step(j, "booking-request").What);
         Assert.Equal("pending", Step(j, "or-scheduled").Status); // scheduled, not confirmed
         Assert.Equal("missing", Step(j, "or-started").Status);
         Assert.Equal("missing", Step(j, "postop-note").Status);

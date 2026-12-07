@@ -16,7 +16,6 @@ export interface StripStage {
 const SHORT: Record<string, string> = {
   'admission-request': 'Request',
   'booking-request': 'Book',
-  approval: 'Apprv',
   admitted: 'Admit',
   'or-scheduled': 'Sched',
   'anaesthesia-eval': 'Anaes',
@@ -31,7 +30,7 @@ const SHORT: Record<string, string> = {
 const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiting', missing: 'Nothing in HIS yet' };
 
 /**
- * The patient journey graph: the 11 steps of the OR flow as a row of dots (green done, amber waiting, dashed nothing in HIS yet).
+ * The patient journey graph: the 10 steps of the OR flow as a row of dots (green done, amber waiting, dashed nothing in HIS yet).
  * Shown on each patient of the list and on top of the journey screen. Hovering a step bolds its name, rings its dot and shows
  * the step's full name in a tooltip. With `interactive` a dot is a button that emits `pick`.
  */

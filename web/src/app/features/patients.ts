@@ -168,7 +168,6 @@ export class PatientsPage {
   stageOptions = [
     { id: 'admission-request', label: 'Admission request' },
     { id: 'booking-request', label: 'OT booking request' },
-    { id: 'approval', label: 'Approval status' },
     { id: 'admitted', label: 'Patient admitted' },
     { id: 'or-scheduled', label: 'OR scheduled' },
     { id: 'anaesthesia-eval', label: 'Anaesthesia evaluation' },

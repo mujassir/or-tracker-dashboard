@@ -11,7 +11,6 @@ public sealed class PatientListOptions
     {
         ["admission-request"] = 72,
         ["booking-request"] = 48,
-        ["approval"] = 48,
         ["admitted"] = 48,
         ["or-scheduled"] = 48,
         ["anaesthesia-eval"] = 48,

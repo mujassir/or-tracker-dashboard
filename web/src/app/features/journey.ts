@@ -335,9 +335,8 @@ const VIEW_KEY = 'ortracker.journeyView';
   `,
 })
 export class JourneyPage {
-  /** Steps 1–15 are the OR flow; from here on, what happens after surgery. */
-  /** The number of the first step after the OR flow (the 11 OrFlow steps, then recovery). */
-  readonly afterSurgeryFrom = 12;
+  /** The number of the first step after the OR flow (the 10 OrFlow steps, then recovery). */
+  readonly afterSurgeryFrom = 11;
   private api = inject(Api);
   private route = inject(ActivatedRoute);
   viewing = inject(Viewing);
@@ -437,7 +436,7 @@ export class JourneyPage {
     if (i >= 0) this.wizIndex.set(i);
   }
 
-  /** ": Approval status", the step a nav button leads to. */
+  /** ": OT booking request", the step a nav button leads to. */
   navName(by: number): string {
     const s = this.wizardStages()[this.wizIndex() + by];
     return s ? `: ${s.title}` : '';

@@ -73,7 +73,6 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         {
             StepAdmissionRequest(req),
             StepBookingRequest(core),
-            StepApproval(core),
             StepAdmitted(admT.Result),
             StepScheduled(core, teamT.Result, opT.Result),
             StepEvaluation(evalT.Result, preAn, careT.Result),
@@ -255,31 +254,28 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
     private static JourneyStep StepBookingRequest(JourneyCoreRow core)
     {
         const string id = "booking-request";
-        if (core.BookingNo is not > 0 && core.BookingRequestDate is null) return Missing(id);
-        return Done(id, core.BookingRequestDate, core.BookingDoctor, core.BookingNo is > 0 ? $"Request {core.BookingNo}" : "Requested",
+        var (status, text) = OrFlow.Booking(core.BookingNo, core.BookingRequestDate, core.BookingStatus, core.ConfirmedOn);
+        var hasRequest = core.BookingNo is > 0 || core.BookingRequestDate is not null;
+        if (!hasRequest && status == "missing") return Missing(id);
+        var (_, approvalText) = OrFlow.Approval(core.BookingStatus, core.ConfirmedOn);
+        List<JourneySection> sections =
         [
-            new JourneySection("OT booking request",
+            new("OT booking request",
             [
                 F("Request no.", core.BookingNo?.ToString(CultureInfo.InvariantCulture)), F("Request date", Dt(core.BookingRequestDate)),
                 F("Requested by", core.BookingDoctor), F("Planned surgery", Dt(core.PlannedSurgery)),
                 F("Priority", core.Priority switch { 1 => "Emergency", 2 => "Elective", null => null, var p => p.ToString() }),
                 F("Assistants", core.AssistantDoctors),
             ]),
-        ]);
-    }
-
-    private static JourneyStep StepApproval(JourneyCoreRow core)
-    {
-        const string id = "approval";
-        var (status, text) = OrFlow.Approval(core.BookingStatus, core.ConfirmedOn);
-        if (text is null) return Missing(id);
-        var sections = new List<JourneySection>
-        {
-            new("Approval", [F("Booking request status", text), F("Confirmed", Join(Dt(core.ConfirmedOn), core.ConfirmedByName)), F("Cancel reason", core.CancelReason)]),
-        };
+            new("Approval",
+            [
+                F("Status", approvalText ?? (status == "done" ? "Confirmed" : "Awaiting approval")),
+                F("Confirmed", Join(Dt(core.ConfirmedOn), core.ConfirmedByName)), F("Cancel reason", core.CancelReason),
+            ]),
+        ];
         return status switch
         {
-            "done" => Done(id, core.ConfirmedOn, core.ConfirmedByName, text, sections),
+            "done" => Done(id, core.ConfirmedOn ?? core.BookingRequestDate, core.ConfirmedByName ?? core.BookingDoctor, text, sections),
             "pending" => Pending(id, core.BookingRequestDate, core.BookingDoctor, text, sections),
             _ => Missing(id, "Booking request cancelled", sections),
         };

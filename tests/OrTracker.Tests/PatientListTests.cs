@@ -27,7 +27,7 @@ public sealed class PatientListServiceTests
             Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), tab, null, null, null, null, 1, 10, Now, CancellationToken.None);
 
     [Fact]
-    public async Task Stage_strip_follows_the_or_flow_and_waits_on_approval()
+    public async Task Stage_strip_follows_the_or_flow_and_waits_on_booking_approval()
     {
         var op = Now.Date.AddDays(1);
         var f = new Fake();
@@ -42,12 +42,12 @@ public sealed class PatientListServiceTests
         var list = await Build(f, "upcoming");
         var p = Assert.Single(list.Patients);
         Assert.Equal(OrFlow.Steps.Select(s => s.Id), p.Stages.Select(s => s.Id));
-        Assert.Equal("pending", Stage(p, "approval").Status);
+        Assert.Equal("pending", Stage(p, "booking-request").Status);
         Assert.Equal("pending", Stage(p, "or-labs").Status);
         Assert.Equal("pending", Stage(p, "or-scheduled").Status); // not yet confirmed
         Assert.Equal("missing", Stage(p, "anaesthesia-eval").Status);
         Assert.Equal("missing", Stage(p, "or-ended").Status);
-        Assert.Equal("approval", p.WaitingStep); // the first step held up, not the next one due
+        Assert.Equal("booking-request", p.WaitingStep); // the first step held up, not the next one due
         Assert.Contains("booking not yet approved", p.WaitText);
         Assert.Equal("Fatima Sample", p.PatientName);
     }
