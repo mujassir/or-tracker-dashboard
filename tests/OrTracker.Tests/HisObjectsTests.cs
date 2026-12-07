@@ -3,7 +3,7 @@ using OrTracker.Api.His;
 
 namespace OrTracker.Tests;
 
-/// <summary>The grant list (HisObjects, scripts/his-readonly-grants.sql) covers every HIS object the app's SQL reads.</summary>
+/// <summary>The permission check's list (HisObjects) covers every HIS object the app's SQL reads.</summary>
 public sealed class HisObjectsTests
 {
     private static string Root([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
@@ -24,14 +24,5 @@ public sealed class HisObjectsTests
         Assert.Empty(fns.Except(HisObjects.Functions));
         Assert.Empty(tables.Except(HisObjects.Tables));
         Assert.Empty(sentry.Except(HisObjects.SentryTables));
-    }
-
-    [Fact]
-    public void The_grant_script_grants_every_listed_object()
-    {
-        var script = File.ReadAllText(Path.Combine(Root(), "scripts", "his-readonly-grants.sql"));
-        Assert.All(HisObjects.Functions, f => Assert.Contains($"GRANT EXECUTE ON dbo.{f} TO", script));
-        Assert.All(HisObjects.Tables.Concat(HisObjects.SentryTables), t => Assert.Contains($"GRANT SELECT ON dbo.{t} TO", script));
-        Assert.DoesNotContain("ON SCHEMA", script); // EXECUTE on the schema would also allow HIS procedures that write
     }
 }

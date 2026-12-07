@@ -85,7 +85,7 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
                 return r with
                 {
                     Reachable = true, MissingPermissions = missing,
-                    Error = $"The login {r.Login} lacks {missing.Count} permission(s) the app needs. A DBA can grant them with scripts/his-readonly-grants.sql.",
+                    Error = $"The login {r.Login} lacks {missing.Count} permission(s) the app needs: see missingPermissions.",
                 };
             return r with { Reachable = true };
         }

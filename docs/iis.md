@@ -35,9 +35,8 @@ Create `appsettings.Production.json` in the site folder (it is never in the pack
 }
 ```
 
-- **Grant the login its access with `scripts/his-readonly-grants.sql`** (a DBA runs it in SSMS, after putting in the login and the
-  HIS and SENTRY database names). It grants SELECT on the HIS tables and EXECUTE on the HIS functions the app reads, and nothing
-  else. After signing in, `/api/health` lists any grant still missing under `missingPermissions`.
+- The login needs SELECT on the HIS tables and EXECUTE on the HIS functions the app reads. After signing in, `/api/health` lists
+  any it lacks under `missingPermissions`.
 - Use a **read-only** SQL login. The app only reads HIS (queries with `NOLOCK`, and later calls to read-only HIS procedures and functions). It never writes to HIS.
 - `SetupId` and `ProjectId` pick the organisation and the hospital branch; every query is filtered by them.
 - **Change the admin password.** `admin` / `123` is the default for local use only.
@@ -73,8 +72,8 @@ System.InvalidOperationException: ...
   `appcmd unlock config -section:system.webServer/<section>`); `0x80070005` is folder rights (give `IIS_IUSRS` and
   `IIS AppPool\<pool name>` Read on the site folder; search the local machine, not the domain, when adding them).
 - A 500.30 or 502.5 error on start: set `stdoutLogEnabled="true"` in `web.config`, reload, and read `logs\stdout_*.log`. Turn it off again afterwards.
-- "HIS could not be read" with **SQL error 229** (permission denied, e.g. on `fn_GetSpecialityName`): the login lacks a grant.
-  `/api/health` lists every missing one under `missingPermissions`; run `scripts/his-readonly-grants.sql`.
+- "HIS could not be read" with **SQL error 229** (permission denied on a HIS table or function): the login lacks a grant.
+  `/api/health` lists every missing one under `missingPermissions`, for the DBA to grant.
 - "HIS could not be read" with **SQL error 208** (invalid object name, e.g. `dbo.INP_AdmissionRequest`) while the table is there in
   SSMS: the app is connected to another database. Open `/api/health`: `connectedDatabase` must be the HIS database and
   `hisTablesFound` true. Set `Database=` in the connection string to the name `SELECT DB_NAME()` gives in the SSMS window where the

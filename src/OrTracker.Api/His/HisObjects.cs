@@ -1,8 +1,7 @@
 namespace OrTracker.Api.His;
 
 /// <summary>
-/// Every HIS object the app reads, for the read-only login's grants (scripts/his-readonly-grants.sql) and the permission check
-/// in /api/health. A test keeps this list in step with the SQL in the code.
+/// Every HIS object the app reads, for the permission check in /api/health. A test keeps this list in step with the SQL in the code.
 /// </summary>
 public static class HisObjects
 {
@@ -11,7 +10,6 @@ public static class HisObjects
     [
         "fn_GetMemberName",
         "fn_GetParameterDescription",
-        "fn_GetSpecialityName",
         "fn_HIS_GetClinicName",
         "fn_HIS_GetDoctorName",
         "fn_HIS_GetPatientName",

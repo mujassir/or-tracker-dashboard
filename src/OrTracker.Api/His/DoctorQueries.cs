@@ -36,8 +36,13 @@ public sealed class DoctorQueries(HisDb his)
         SELECT d.DoctorID AS DoctorId,
                d.DoctorName,
                d.DoctorTitle,
-               (SELECT TOP 1 dbo.fn_GetSpecialityName(@SetupId, s.SpecialityID)
+               -- The specialty name as HIS's fn_GetSpecialityName reads it (STP_Parameter group 1, type 10), read directly:
+               -- some HIS logins have no EXECUTE on that function.
+               (SELECT TOP 1 sp.Description
                   FROM dbo.HIS_DoctorSpeciality s WITH (NOLOCK)
+                  JOIN dbo.STP_Parameter sp WITH (NOLOCK)
+                    ON sp.SetupID = @SetupId AND sp.ParameterGroup = 1 AND sp.ParameterType = 10
+                   AND sp.ParameterCode = s.SpecialityID AND sp.IsActive = 1
                  WHERE s.SetupID = d.SetupID AND s.ProjectID = d.ProjectID AND s.DoctorID = d.DoctorID AND s.IsActive = 1) AS Specialty,
                (SELECT TOP 1 dbo.fn_HIS_GetClinicName(@SetupId, @ProjectId, c.ClinicID, 0, 0)
                   FROM dbo.HIS_DoctorClinic c WITH (NOLOCK)
