@@ -121,10 +121,9 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 r.BookingNo is > 0 ? $"Request {r.BookingNo}" : "No booking request"),
             M("approval", approval, approval == "done" ? r.ConfirmedOn ?? r.BookingRequestDate : r.BookingRequestDate, null, approvalText ?? "No status"),
             M("admitted", Has(r.AdmissionDate is not null), r.AdmissionDate, null, r.AdmissionDate is null ? "Not admitted" : "Admitted"),
-            M("or-scheduled", "done", r.BookedOn ?? planned ?? r.OperationDate, r.BookedByName, $"{Tidy(r.Theatre) ?? "OR"} {r.OperationDate:d MMM} {r.TimeStart}"),
-            M("or-doctor", Has(Tidy(r.Surgeon) is not null), null, r.Surgeon, Tidy(r.Surgeon) ?? "No surgeon"),
-            M("or-confirmed", r.ConfirmedOn is not null ? "done" : "pending", r.ConfirmedOn, r.ConfirmedByName,
-                r.ConfirmedOn is not null ? "Confirmed" : "Not yet confirmed"),
+            M("or-scheduled", r.ConfirmedOn is not null ? "done" : "pending", r.ConfirmedOn ?? r.BookedOn ?? planned ?? r.OperationDate,
+                Tidy(r.Surgeon) ?? r.ConfirmedByName ?? r.BookedByName,
+                $"{Tidy(r.Theatre) ?? "OR"} {r.OperationDate:d MMM} {r.TimeStart}" + (r.ConfirmedOn is not null ? "" : ", not yet confirmed")),
             M("anaesthesia-eval", evalStatus, r.EvalOn, null,
                 evalStatus == "done" ? r.EvalResult ?? $"Result code {r.EvalResultCode}" : evalStatus == "pending" ? "Result not recorded" : "Not evaluated"),
             M("or-labs", labStatus, preLabs.MaxBy(l => l.ResultedOn ?? l.OrderDate)?.ResultedOn ?? preLabs.MaxBy(l => l.OrderDate)?.OrderDate, null,
@@ -179,7 +178,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     private static string WaitingPhrase(StageMarker waiting) => waiting.Id switch
     {
         "approval" => "booking not yet approved",
-        "or-confirmed" => "OR not yet confirmed",
+        "or-scheduled" => "OR not yet confirmed",
         "anaesthesia-eval" => "anaesthesia evaluation result awaited",
         "or-labs" => "lab results awaited",
         "or-started" => "surgery not started",

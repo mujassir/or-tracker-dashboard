@@ -2,7 +2,7 @@ namespace OrTracker.Api.Journey;
 
 /// <summary>
 /// The OR flow the OR team follows, step by step. The journey page and the patient list both use these ids, in this order.
-/// After these 14, the journey page adds what happens after surgery (recovery, post-op vitals, post-op labs).
+/// After these 12, the journey page adds what happens after surgery (recovery, post-op vitals, post-op labs).
 /// Every step is done, pending (started, waiting on something) or missing (nothing in HIS yet).
 /// </summary>
 public static class OrFlow
@@ -14,9 +14,7 @@ public static class OrFlow
         ("booking-request", "OT booking request"),
         ("approval", "Approval status"),
         ("admitted", "Patient admitted"),
-        ("or-scheduled", "OR scheduled"),
-        ("or-doctor", "OR doctor"),
-        ("or-confirmed", "OR confirmed"),
+        ("or-scheduled", "OR scheduled"), // with the OR doctors and team, done once the reservation is confirmed
         ("anaesthesia-eval", "Anaesthesia evaluation"),
         ("or-labs", "OR lab results"),
         ("or-arrived", "OR arrived"),

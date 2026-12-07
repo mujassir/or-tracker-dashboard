@@ -138,8 +138,6 @@ export class PatientsPage {
     { id: 'approval', label: 'Approval status' },
     { id: 'admitted', label: 'Patient admitted' },
     { id: 'or-scheduled', label: 'OR scheduled' },
-    { id: 'or-doctor', label: 'OR doctor' },
-    { id: 'or-confirmed', label: 'OR confirmed' },
     { id: 'anaesthesia-eval', label: 'Anaesthesia evaluation' },
     { id: 'or-labs', label: 'OR lab results' },
     { id: 'or-arrived', label: 'OR arrived' },

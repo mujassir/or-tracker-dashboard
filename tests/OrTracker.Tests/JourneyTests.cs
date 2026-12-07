@@ -89,9 +89,9 @@ public sealed class JourneyServiceTests
         var f = new Fake();
         var j = await Build(f);
         Assert.Equal(OrFlow.Steps.Select(s => s.Id).Concat(["recovery", "postop-vitals", "postop-labs"]), j.Steps.Select(s => s.Id));
-        Assert.Equal(Enumerable.Range(1, 17), j.Steps.Select(s => s.Number));
+        Assert.Equal(Enumerable.Range(1, 15), j.Steps.Select(s => s.Number));
         Assert.All(j.Steps.Where(s => s.Status == "missing"), s => Assert.False(string.IsNullOrEmpty(s.MissingMessage)));
-        Assert.Equal("done", Step(j, "or-confirmed").Status);
+        Assert.Equal("done", Step(j, "or-scheduled").Status); // scheduled and confirmed
         Assert.Equal("done", Step(j, "approval").Status); // no request status, but the reservation is confirmed
         Assert.Equal("done", Step(j, "or-started").Status);
         Assert.Equal("done", Step(j, "or-ended").Status);
@@ -112,7 +112,7 @@ public sealed class JourneyServiceTests
         var j = await Build(f);
         Assert.Equal("pending", Step(j, "approval").Status);
         Assert.Equal("Requested", Step(j, "approval").What);
-        Assert.Equal("pending", Step(j, "or-confirmed").Status);
+        Assert.Equal("pending", Step(j, "or-scheduled").Status); // scheduled, not confirmed
         Assert.Equal("missing", Step(j, "or-started").Status);
         Assert.Equal("missing", Step(j, "postop-note").Status);
     }

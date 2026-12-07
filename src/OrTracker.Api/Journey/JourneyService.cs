@@ -76,9 +76,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             StepBookingRequest(core),
             StepApproval(core),
             StepAdmitted(admT.Result),
-            StepScheduled(core),
-            StepOrDoctor(core, teamT.Result, opT.Result),
-            StepConfirmed(core),
+            StepScheduled(core, teamT.Result, opT.Result),
             StepEvaluation(evalT.Result, preAn, careT.Result),
             StepLabs(OrFlow.Number("or-labs"), "or-labs", OrFlow.Label("or-labs"), preLabs),
             StepArrived(core, checkT.Result, safetyT.Result, consentT.Result, preVitals),
@@ -312,31 +310,27 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         return Done(id, a.AdmissionDate, a.AdmittingDoctor, a.RoomId is { } r ? (a.BedId is { } bed ? $"Room {r}, bed {bed}" : $"Room {r}") : "Admitted", [new JourneySection("Admission", fields)]);
     }
 
-    private static JourneyStep StepScheduled(JourneyCoreRow core)
+    /// <summary>
+    /// The OR reservation: theatre and slot, the OR doctors and team, and its confirmation. Done once confirmed;
+    /// scheduled but not confirmed is pending.
+    /// </summary>
+    private static JourneyStep StepScheduled(JourneyCoreRow core, IReadOnlyList<TeamMemberRow> team, OperativeReportRow? op)
     {
         const string id = "or-scheduled";
         if (core.OperationDate is null) return Missing(id);
         var slot = $"{core.OperationDate:ddd d MMM} {core.TimeStart ?? "—"}–{core.TimeEnd ?? "—"}";
-        return Done(id, core.BookedOn ?? core.OperationDate, core.BookedByName, Join(Tidy(core.Theatre), slot),
-        [
-            new JourneySection("OR schedule",
+        var surgeon = Tidy(core.Surgeon) ?? Tidy(op?.Surgeon);
+        var sections = new List<JourneySection>
+        {
+            new("OR schedule",
             [
                 F("Theatre", core.Theatre), F("Surgery date", core.OperationDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
                 F("Planned start", core.TimeStart), F("Planned end", core.TimeEnd),
                 F("Scheduled", Join(Dt(core.BookedOn), core.BookedByName)),
+                F("Confirmed", core.ConfirmedOn is null ? "Not yet confirmed" : Join(Dt(core.ConfirmedOn), core.ConfirmedByName)),
                 F("Rescheduled", Join(Dt(core.RescheduledOn), core.RescheduledByName)), F("Reschedule reason", core.RescheduleReason),
                 F("Cancel reason", core.CancelReason),
             ]),
-        ]);
-    }
-
-    private static JourneyStep StepOrDoctor(JourneyCoreRow core, IReadOnlyList<TeamMemberRow> team, OperativeReportRow? op)
-    {
-        const string id = "or-doctor";
-        var surgeon = Tidy(core.Surgeon) ?? Tidy(op?.Surgeon);
-        if (surgeon is null && team.Count == 0) return Missing(id);
-        var sections = new List<JourneySection>
-        {
             new("OR doctors", [F("Surgeon", surgeon), F("Assistants", op?.Assistant ?? core.AssistantDoctors), F("Anaesthetist", core.Anaesthetist ?? op?.Anaesthetist)]),
         };
         if (team.Count > 0)
@@ -346,15 +340,10 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
                     ("Role", t.MedicalStaffType switch { 1 => "Surgeon", 2 => "Anaesthetist", 3 => "Scrub nurse", 4 => "Circulating nurse", _ => $"Type {t.MedicalStaffType}" }),
                     ("Name", t.Name))).ToList()));
         }
-        return Done(id, core.BookedOn, surgeon, surgeon ?? "OR team", sections);
-    }
-
-    private static JourneyStep StepConfirmed(JourneyCoreRow core)
-    {
-        const string id = "or-confirmed";
-        var section = new JourneySection("Confirmation", [F("Confirmed", Join(Dt(core.ConfirmedOn), core.ConfirmedByName)), F("Surgery date", core.OperationDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))]);
-        if (core.ConfirmedOn is not null) return Done(id, core.ConfirmedOn, core.ConfirmedByName, "Confirmed", [section]);
-        return core.OperationDate is not null ? Pending(id, core.BookedOn, core.BookedByName, "Not yet confirmed", [section]) : Missing(id);
+        var what = Join(Tidy(core.Theatre), slot);
+        return core.ConfirmedOn is not null
+            ? Done(id, core.ConfirmedOn, surgeon ?? core.ConfirmedByName, what, sections)
+            : Pending(id, core.BookedOn, surgeon ?? core.BookedByName, $"{what}, not yet confirmed", sections);
     }
 
     private static JourneyStep StepEvaluation(EvaluationRow? ev, PreAnesthesiaRow? pre, AnesthesiaCarePlanRow? care)

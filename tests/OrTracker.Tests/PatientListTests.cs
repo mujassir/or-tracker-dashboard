@@ -44,7 +44,7 @@ public sealed class PatientListServiceTests
         Assert.Equal(OrFlow.Steps.Select(s => s.Id), p.Stages.Select(s => s.Id));
         Assert.Equal("pending", Stage(p, "approval").Status);
         Assert.Equal("pending", Stage(p, "or-labs").Status);
-        Assert.Equal("pending", Stage(p, "or-confirmed").Status);
+        Assert.Equal("pending", Stage(p, "or-scheduled").Status); // not yet confirmed
         Assert.Equal("missing", Stage(p, "anaesthesia-eval").Status);
         Assert.Equal("missing", Stage(p, "or-ended").Status);
         Assert.Equal("approval", p.WaitingStep); // the first step held up, not the next one due

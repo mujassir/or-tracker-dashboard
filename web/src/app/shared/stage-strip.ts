@@ -20,8 +20,6 @@ const SHORT: Record<string, string> = {
   approval: 'Apprv',
   admitted: 'Admit',
   'or-scheduled': 'Sched',
-  'or-doctor': 'OR Dr',
-  'or-confirmed': 'Conf',
   'anaesthesia-eval': 'Anaes',
   'or-labs': 'Labs',
   'or-arrived': 'Arrive',
@@ -33,7 +31,7 @@ const SHORT: Record<string, string> = {
 const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiting', missing: 'Nothing in HIS yet' };
 
 /**
- * The patient journey graph: the 14 steps of the OR flow as a row of dots (green done, amber waiting, dashed nothing in HIS yet).
+ * The patient journey graph: the 12 steps of the OR flow as a row of dots (green done, amber waiting, dashed nothing in HIS yet).
  * Shown on each patient of the list and on top of the journey screen. Hovering a step bolds its name, rings its dot and shows
  * the step's full name in a tooltip. With `interactive` a dot is a button that emits `pick`.
  */
@@ -70,8 +68,8 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
   styles: `
     :host { display: block; }
     /* An even grid with a line behind the dots, so the steps fit a card without scrolling. */
-    .strip { display: grid; grid-template-columns: repeat(var(--n, 14), minmax(0, 1fr)); padding: 7px 0 4px; position: relative; }
-    .strip::before { content: ''; position: absolute; left: calc(50% / var(--n, 14)); right: calc(50% / var(--n, 14)); top: 13px; height: 2px; background: var(--border); }
+    .strip { display: grid; grid-template-columns: repeat(var(--n, 12), minmax(0, 1fr)); padding: 7px 0 4px; position: relative; }
+    .strip::before { content: ''; position: absolute; left: calc(50% / var(--n, 12)); right: calc(50% / var(--n, 12)); top: 13px; height: 2px; background: var(--border); }
     .mark { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; position: relative; cursor: default; }
     button.mark { all: unset; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; position: relative; cursor: pointer; border-radius: 8px; padding: 0 0 2px; }
     button.mark:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -99,7 +97,7 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
                   background: var(--surface-solid); border-right: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); }
     .tip.below::after { bottom: auto; top: -6px; border: 0; border-left: 1px solid var(--border-strong); border-top: 1px solid var(--border-strong); }
     @media (max-width: 640px) {
-      .strip { overflow-x: auto; grid-template-columns: repeat(var(--n, 14), 40px); }
+      .strip { overflow-x: auto; grid-template-columns: repeat(var(--n, 12), 40px); }
       .strip::before { left: 20px; right: 20px; }
       .lbl { font-size: 9px; }
     }
