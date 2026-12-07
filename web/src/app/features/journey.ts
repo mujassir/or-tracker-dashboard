@@ -52,7 +52,7 @@ const VIEW_KEY = 'ortracker.journeyView';
               <div class="wiz-head" [class]="w.status">
                 <span class="num" aria-hidden="true">{{ wizIndex() + 1 }}</span>
                 <div class="body">
-                  <span class="faint small">Step {{ wizIndex() + 1 }} of {{ wizardStages().length }}@if (w.afterSurgery) { · after surgery }</span>
+                  <span class="faint small">Step {{ wizIndex() + 1 }} of {{ wizardStages().length }}</span>
                   <h2 id="h-wiz">{{ w.title }}</h2>
                   @if (w.step; as s) {
                     <span>
@@ -62,7 +62,7 @@ const VIEW_KEY = 'ortracker.journeyView';
                     </span>
                     <span class="faint small">@if (s.when) { {{ dateTime(s.when) }} } @if (s.who) { · {{ s.who }} }</span>
                   } @else {
-                    <span class="faint small">Latest value on each side of surgery</span>
+                    <span class="faint small">After surgery: recovery, vitals, labs and pre-op vs post-op</span>
                   }
                 </div>
               </div>
@@ -71,7 +71,29 @@ const VIEW_KEY = 'ortracker.journeyView';
                   @if (s.sections.length) { <ng-container *ngTemplateOutlet="stepDetail; context: { $implicit: s }" /> }
                   @else { <p class="empty">{{ s.missingMessage || 'No details recorded in HIS for this step.' }}</p> }
                 } @else {
-                  <ng-container *ngTemplateOutlet="comparison; context: { $implicit: j }" />
+                  <!-- Post-Op: every step after surgery, then the comparison, on one page. -->
+                  @for (s of postOpSteps(); track s.id) {
+                    <section class="po" [class]="s.status" [attr.aria-labelledby]="'po-' + s.id">
+                      <div class="po-head">
+                        <span class="po-dot" aria-hidden="true"></span>
+                        <div class="body">
+                          <h3 [id]="'po-' + s.id">{{ s.title }}</h3>
+                          <span>
+                            @if (s.status === 'missing') { <span class="chip warn">{{ s.missingMessage }}</span> }
+                            @else if (s.status === 'pending') { <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span> }
+                            @else { <span class="chip good">Done</span> <span class="muted">{{ s.what || 'Recorded in HIS' }}</span> }
+                          </span>
+                          <span class="faint small">@if (s.when) { {{ dateTime(s.when) }} } @if (s.who) { · {{ s.who }} }</span>
+                        </div>
+                      </div>
+                      @if (s.sections.length) { <div class="po-detail"><ng-container *ngTemplateOutlet="stepDetail; context: { $implicit: s }" /></div> }
+                    </section>
+                  }
+                  <section class="po" aria-labelledby="po-compare">
+                    <div class="po-head"><span class="po-dot" aria-hidden="true"></span>
+                      <div class="body"><h3 id="po-compare">Pre-op vs post-op</h3><span class="faint small">Latest value on each side of surgery</span></div></div>
+                    <ng-container *ngTemplateOutlet="comparison; context: { $implicit: j }" />
+                  </section>
                 }
               </div>
               <footer class="wiz-nav">
@@ -114,7 +136,7 @@ const VIEW_KEY = 'ortracker.journeyView';
         <section class="timeline" aria-label="Journey steps">
           <h2 class="flow-head">OR flow</h2>
           @for (s of j.steps; track s.id) {
-            @if (s.number === afterSurgeryFrom) { <h2 class="flow-head">After surgery</h2> }
+            @if (s.number === afterSurgeryFrom) { <h2 class="flow-head" id="step-postop">After surgery</h2> }
             <article class="card step" [id]="'step-' + s.id" [class]="s.status" [class.open]="openId() === s.id">
               <button type="button" class="step-head" (click)="toggle(s.id)" [attr.aria-expanded]="openId() === s.id">
                 <span class="num">{{ s.number }}</span>
@@ -241,13 +263,13 @@ const VIEW_KEY = 'ortracker.journeyView';
     .pt-line { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; min-width: 0; font-size: 13px; }
     .pt-name { margin: 0; font-size: 17px; }
     .proc.sm { margin: 0; padding: 1px 8px; font-size: 12.5px; }
-    .wizard { display: grid; gap: 14px; }
+    .wizard { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
     .wiz-head { display: grid; grid-template-columns: 36px 1fr; gap: 12px; align-items: start; padding-top: 12px; border-top: 1px solid var(--border); }
     .wiz-head h2 { margin: 0; }
     .wiz-head.missing .num { background: var(--surface-2); color: var(--text-3); }
     .wiz-head.done .num { background: var(--good); color: #fff; }
     .wiz-head.pending .num { background: var(--warn); color: #fff; }
-    .wiz-body { display: grid; gap: 14px; min-height: 120px; padding-left: 48px; }
+    .wiz-body { display: grid; gap: 14px; min-height: 120px; padding-left: 48px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
     .wiz-body .block h3 { margin-top: 0; }
     /* The buttons stay in view at the bottom of the window while a long step scrolls under them. */
     .wiz-nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -256,6 +278,15 @@ const VIEW_KEY = 'ortracker.journeyView';
                background: var(--surface-solid); box-shadow: 0 -6px 16px -10px rgba(0, 0, 0, .25); }
     .wiz-nav button:disabled { opacity: .45; cursor: default; }
     .wiz-nav .btn { gap: 0; }
+    .po { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding-bottom: 14px; border-bottom: 1px dashed var(--border); }
+    .po:last-child { border-bottom: 0; padding-bottom: 0; }
+    .po-head { display: grid; grid-template-columns: 36px 1fr; gap: 12px; align-items: start; margin-left: -48px; }
+    .po-dot { justify-self: center; margin-top: 5px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface-2); }
+    .po.done .po-dot { background: var(--good); border-color: var(--good); }
+    .po.pending .po-dot { background: var(--warn); border-color: var(--warn); }
+    .po.missing .po-dot { border-style: dashed; }
+    .po-head h3 { margin: 0; }
+    .po-detail { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
     dl.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 10px 20px; margin: 12px 0 0; }
     dl.facts > div { min-width: 0; }
@@ -296,6 +327,7 @@ const VIEW_KEY = 'ortracker.journeyView';
       .detail { padding-left: 16px; }
       .pt-bar { grid-template-columns: 1fr; }
       .wiz-body { padding-left: 0; }
+      .po-head { margin-left: 0; }
       .wiz-nav .nav-name, .wiz-nav .hint { display: none; }
       .step-head { grid-template-columns: 28px 1fr auto; gap: 8px; }
       .cmp { font-size: 13px; }
@@ -322,22 +354,26 @@ export class JourneyPage {
   showFacts = signal(false);
   wizIndex = signal(0);
 
-  /** Wizard steps: every journey step, then the pre-op vs post-op comparison. */
-  wizardStages = computed<(StripStage & { title: string; step: JourneyStep | null; afterSurgery: boolean })[]>(() => {
+  /** The steps after surgery (recovery, post-op vitals and labs). */
+  postOpSteps = computed(() => (this.data()?.steps ?? []).filter(s => s.number >= this.afterSurgeryFrom));
+
+  /** The OR flow steps, then one "Post-Op" step for everything after surgery; the same dots in the list graph and the wizard. */
+  wizardStages = computed<(StripStage & { title: string; step: JourneyStep | null })[]>(() => {
     const j = this.data();
     if (!j) return [];
-    const steps = j.steps.map(s => ({ id: s.id, label: s.title, title: s.title, status: s.status, when: s.when, who: s.who,
-      detail: s.what ?? s.missingMessage, step: s as JourneyStep | null, afterSurgery: s.number >= this.afterSurgeryFrom }));
-    const compared = j.comparison.some(c => c.preValue !== null && c.postValue !== null);
-    return [...steps, { id: 'compare', label: 'Pre-op vs post-op', title: 'Pre-op vs post-op', status: (compared ? 'done' : 'missing') as StageStatus,
-      when: null, who: null, detail: 'Latest value on each side of surgery', step: null, afterSurgery: true }];
+    const flow = j.steps.filter(s => s.number < this.afterSurgeryFrom).map(s => ({ id: s.id, label: s.title, title: s.title, status: s.status,
+      when: s.when, who: s.who, detail: s.what ?? s.missingMessage, step: s as JourneyStep | null }));
+    const post = this.postOpSteps();
+    const status: StageStatus = post.every(s => s.status === 'missing') ? 'missing' : post.some(s => s.status === 'pending') ? 'pending' : 'done';
+    const latest = post.filter(s => s.when).sort((a, b) => (a.when! < b.when! ? 1 : -1))[0];
+    const recorded = post.filter(s => s.status !== 'missing').map(s => s.title);
+    return [...flow, { id: 'postop', label: 'Post-Op', title: 'Post-Op', status, when: latest?.when ?? null, who: latest?.who ?? null,
+      detail: recorded.length ? recorded.join(', ') : 'Nothing recorded in HIS after surgery yet', step: null }];
   });
   wizStep = computed(() => this.wizardStages()[this.wizIndex()] ?? null);
 
-  /** The OR flow steps as the graph's dots (the steps after surgery are listed below, not drawn). */
-  flowStages = computed<StripStage[]>(() =>
-    (this.data()?.steps ?? []).filter(s => s.number < this.afterSurgeryFrom)
-      .map(s => ({ id: s.id, label: s.title, status: s.status, when: s.when, who: s.who, detail: s.what ?? s.missingMessage })));
+  /** The graph's dots: the same as the wizard's (Post-Op leads to the steps after surgery in the list). */
+  flowStages = computed<StripStage[]>(() => this.wizardStages());
 
   constructor() {
     this.route.queryParamMap.subscribe(p => {
@@ -379,7 +415,7 @@ export class JourneyPage {
 
   /** A dot of the graph: open that step and bring it into view. */
   goTo(id: string): void {
-    this.openId.set(id);
+    if (id !== 'postop') this.openId.set(id);
     setTimeout(() => document.getElementById('step-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
 
@@ -390,7 +426,7 @@ export class JourneyPage {
       this.wizIndex.set(0);
     } else {
       const id = this.wizStep()?.id;
-      if (id && id !== 'compare') this.openId.set(id);
+      if (id && id !== 'postop') this.openId.set(id);
     }
     this.view.set(v);
     localStorage.setItem(VIEW_KEY, v);
