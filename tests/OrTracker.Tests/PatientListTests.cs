@@ -18,6 +18,12 @@ public sealed class PatientListServiceTests
 
         public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<PatientListRow>>(Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number || (r.AdmissionNo > 0 && r.AdmissionNo == number)).ToList());
+        public List<PatientRecoveryRow> Recovery { get; } = [];
+        public List<PatientVitalRow> Vitals { get; } = [];
+        public Task<IReadOnlyList<PatientRecoveryRow>> RecoveryAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<PatientRecoveryRow>>(Recovery.Where(x => reservationIds.Contains(x.ReservationId)).ToList());
+        public Task<IReadOnlyList<PatientVitalRow>> VitalsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<PatientVitalRow>>(Vitals.Where(x => reservationIds.Contains(x.ReservationId)).ToList());
         public Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<PatientLabFactRow>>(Labs.Where(l => reservationIds.Contains(l.ReservationId)).ToList());
     }
@@ -41,7 +47,8 @@ public sealed class PatientListServiceTests
         f.Labs.Add(new PatientLabFactRow { ReservationId = 1, OrderNo = 1, OrderDate = op.AddDays(-1), HasResult = false });
         var list = await Build(f, "upcoming");
         var p = Assert.Single(list.Patients);
-        Assert.Equal(OrFlow.Steps.Select(s => s.Id), p.Stages.Select(s => s.Id));
+        Assert.Equal(OrFlow.Steps.Select(s => s.Id).Append("postop"), p.Stages.Select(s => s.Id));
+        Assert.Equal("missing", Stage(p, "postop").Status); // surgery not yet done
         Assert.Equal("pending", Stage(p, "booking-request").Status);
         Assert.Equal("pending", Stage(p, "or-labs").Status);
         Assert.Equal("pending", Stage(p, "or-scheduled").Status); // not yet confirmed
@@ -96,5 +103,27 @@ public sealed class PatientListServiceTests
         Assert.Equal(107, Assert.Single((await Run(707, 1)).Patients).ReservationId);   // admission number
         f.Rows.Add(new PatientListRow { ReservationId = 900, AdmissionRequestNo = 900, PatientId = 900, PatientType = 1, OperationDate = new DateTime(2025, 3, 1) });
         Assert.Equal(900, Assert.Single((await Run(900, 1)).Patients).ReservationId);   // a search is not limited to the period
+    }
+
+    [Fact]
+    public async Task Post_op_dot_follows_recovery_vitals_and_labs_after_surgery()
+    {
+        var op = Now.Date.AddDays(-1);
+        var f = new Fake();
+        foreach (var id in new[] { 1, 2, 3 })
+            f.Rows.Add(new PatientListRow { ReservationId = id, PatientId = id, AdmissionNo = id, PatientType = 1, OperationDate = op,
+                ActualStart = "09:00", ActualEnd = "10:00" });
+        f.Recovery.Add(new PatientRecoveryRow { ReservationId = 1, LastAt = op.AddHours(10.5) });                        // PACU only
+        f.Vitals.Add(new PatientVitalRow { ReservationId = 2, VitalSignDate = op, ActualTimeTaken = "12:00" });          // vitals after the end
+        f.Vitals.Add(new PatientVitalRow { ReservationId = 2, VitalSignDate = op, ActualTimeTaken = "08:00" });          // before surgery: not post-op
+        f.Labs.Add(new PatientLabFactRow { ReservationId = 2, OrderNo = 9, OrderDate = op.AddHours(11), HasResult = false }); // post-op lab awaited
+        var list = await new PatientListService(f, Options.Create(new PatientListOptions())).BuildAsync(
+            Doctor, DateOnly.FromDateTime(op), DateOnly.FromDateTime(op), "all", null, null, null, null, 1, 10, Now, CancellationToken.None);
+
+        PatientRow P(int id) => list.Patients.Single(p => p.ReservationId == id);
+        Assert.Equal("done", Stage(P(1), "postop").Status);
+        Assert.Equal("pending", Stage(P(2), "postop").Status);
+        Assert.Equal("Post-op vitals (1), Post-op labs awaiting results", Stage(P(2), "postop").Detail);
+        Assert.Equal("missing", Stage(P(3), "postop").Status);
     }
 }

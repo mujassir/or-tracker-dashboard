@@ -76,12 +76,51 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             .ThenByDescending(p => p.WaitHours ?? 0)
             .ToList();
         if ((page - 1) * pageSize >= sorted.Count) page = 1;
+        var shown = sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+
+        // The Post-Op dot (as on the journey page), read for the patients on this page only.
+        var shownIds = shown.Select(p => p.ReservationId).ToList();
+        var recoveryT = q.RecoveryAsync(shownIds, ct);
+        var vitalsT = q.VitalsAsync(shownIds, ct);
+        await Task.WhenAll(recoveryT, vitalsT);
+        var recovery = recoveryT.Result.ToDictionary(x => x.ReservationId);
+        var vitals = vitalsT.Result.ToLookup(x => x.ReservationId);
+        var source = rows.ToDictionary(x => x.ReservationId);
+        shown = shown.Select(p => p with
+        {
+            Stages = [.. p.Stages, PostOp(source[p.ReservationId], labsByRes.GetValueOrDefault(p.ReservationId) ?? [],
+                recovery.GetValueOrDefault(p.ReservationId), vitals[p.ReservationId])],
+        }).ToList();
 
         return new PatientListDto(
             new DoctorRef(doctor.DoctorId, doctor.DoctorName),
             from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), tab, now,
-            new PatientListSettings(_o.WaitThresholdHours), theatres, sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
-            sorted.Count, page, pageSize);
+            new PatientListSettings(_o.WaitThresholdHours), theatres, shown, sorted.Count, page, pageSize);
+    }
+
+    /// <summary>
+    /// Everything after surgery as one marker, by the journey page's rule: recovery (PACU) records, vitals after the end of surgery,
+    /// and lab orders after its start. Done when any of them is recorded, pending while post-op labs await results, missing when none is.
+    /// </summary>
+    private static StageMarker PostOp(PatientListRow r, List<PatientLabFactRow> labs, PatientRecoveryRow? recovery, IEnumerable<PatientVitalRow> vitals)
+    {
+        var surgeryStart = HisTime.At(r.OperationDate, r.ActualStart);
+        var surgeryEnd = HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd).End;
+        var postVitals = surgeryStart is null ? [] : vitals
+            .Select(v => HisTime.At(v.VitalSignDate, v.ActualTimeTaken) ?? v.VitalSignDate)
+            .Where(at => at >= (surgeryEnd ?? surgeryStart.Value)).ToList();
+        var postLabs = surgeryStart is null ? [] : labs.Where(l => (l.OrderDate ?? l.ResultedOn) is { } at && at >= surgeryStart).ToList();
+
+        var parts = new List<(string Name, string Status, DateTime? When)>();
+        if (recovery is not null) parts.Add(("Recovery (PACU)", "done", recovery.LastAt));
+        if (postVitals.Count > 0) parts.Add(($"Post-op vitals ({postVitals.Count})", "done", postVitals.Max()));
+        if (postLabs.Count > 0)
+            parts.Add((postLabs.All(l => l.HasResult) ? "Post-op labs" : "Post-op labs awaiting results",
+                postLabs.All(l => l.HasResult) ? "done" : "pending", postLabs.Max(l => l.ResultedOn ?? l.OrderDate)));
+
+        var status = parts.Count == 0 ? "missing" : parts.Any(x => x.Status == "pending") ? "pending" : "done";
+        return new StageMarker("postop", "Post-Op", status, parts.Max(x => x.When), null,
+            parts.Count == 0 ? "Nothing recorded in HIS after surgery yet" : string.Join(", ", parts.Select(x => x.Name)));
     }
 
     private static (DateOnly From, DateOnly To) TabWindow(string tab, DateOnly from, DateOnly to, DateTime now)

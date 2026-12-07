@@ -458,6 +458,9 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
             LEFT JOIN dbo.LAB_ResultValueBased rv WITH (NOLOCK)
               ON rv.SetupID = od.SetupID AND rv.ProjectID = od.ProjectID AND rv.OrderNo = od.OrderNo AND rv.OrderLineItemNo = od.LineItemNo
             WHERE od.SetupID = @SetupId AND od.ProjectID = @ProjectId AND od.OrderNo IN @OrderNos
+              -- A test with a text result (histopathology) is listed once, below; not also here as an empty value row.
+              AND NOT EXISTS (SELECT 1 FROM dbo.LAB_ResultTextBased tx WITH (NOLOCK)
+                              WHERE tx.SetupID = od.SetupID AND tx.ProjectID = od.ProjectID AND tx.OrderNo = od.OrderNo AND tx.OrderLineItemNo = od.LineItemNo)
             UNION ALL
             SELECT od.OrderNo, od.LineItemNo, od.TestID, t.TestCode, t.Description,
                    CAST(NULL AS nvarchar(100)), CAST(NULL AS varchar(20)), CAST(NULL AS varchar(30)),

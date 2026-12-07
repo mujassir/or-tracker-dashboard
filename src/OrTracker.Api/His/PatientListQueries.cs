@@ -51,11 +51,30 @@ public sealed class PatientLabFactRow
     public bool HasResult { get; init; }
 }
 
+/// <summary>Recovery-room records of a reservation (PACU): any Aldrete score, medication, airway/oxygen or note, and the latest time.</summary>
+public sealed class PatientRecoveryRow
+{
+    public int ReservationId { get; init; }
+    public DateTime? LastAt { get; init; }
+}
+
+/// <summary>One vital-signs reading of the reservation's admission, on or after the day of surgery.</summary>
+public sealed class PatientVitalRow
+{
+    public int ReservationId { get; init; }
+    public DateTime VitalSignDate { get; init; }
+    public string? ActualTimeTaken { get; init; }
+}
+
 public interface IPatientListQueries
 {
     /// <summary>The doctor's reservations in the window; <paramref name="number"/>, when given, keeps only those whose MRN, admission request number or admission number it is.</summary>
     Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct);
     Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
+    /// <summary>For the Post-Op dot of the patients on the page: their recovery-room records.</summary>
+    Task<IReadOnlyList<PatientRecoveryRow>> RecoveryAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
+    /// <summary>For the Post-Op dot: vitals from the day of surgery on (split at the end of surgery in the service).</summary>
+    Task<IReadOnlyList<PatientVitalRow>> VitalsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
 }
 
 /// <summary>
@@ -143,12 +162,19 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
                        (SELECT MAX(tb.ResultedOn) FROM dbo.LAB_ResultTextBased tb WITH (NOLOCK)
                          WHERE tb.SetupID = om.SetupID AND tb.ProjectID = om.ProjectID AND tb.OrderNo = om.OrderNo)
                    ) AS ResultedOn,
+                   -- Resulted when every test of the order has a result (value or text), as the journey counts it.
                    CAST(CASE WHEN EXISTS (
-                           SELECT 1 FROM dbo.LAB_ResultValueBased rv WITH (NOLOCK)
-                           WHERE rv.SetupID = om.SetupID AND rv.ProjectID = om.ProjectID AND rv.OrderNo = om.OrderNo AND rv.ResultedOn IS NOT NULL)
-                       OR EXISTS (
-                           SELECT 1 FROM dbo.LAB_ResultTextBased tb WITH (NOLOCK)
-                           WHERE tb.SetupID = om.SetupID AND tb.ProjectID = om.ProjectID AND tb.OrderNo = om.OrderNo AND tb.ResultedOn IS NOT NULL)
+                           SELECT 1 FROM dbo.LAB_OrderDetail od WITH (NOLOCK)
+                           WHERE od.SetupID = om.SetupID AND od.ProjectID = om.ProjectID AND od.OrderNo = om.OrderNo)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM dbo.LAB_OrderDetail od WITH (NOLOCK)
+                           WHERE od.SetupID = om.SetupID AND od.ProjectID = om.ProjectID AND od.OrderNo = om.OrderNo
+                             AND NOT EXISTS (SELECT 1 FROM dbo.LAB_ResultValueBased rv WITH (NOLOCK)
+                                             WHERE rv.SetupID = od.SetupID AND rv.ProjectID = od.ProjectID AND rv.OrderNo = od.OrderNo
+                                               AND rv.OrderLineItemNo = od.LineItemNo AND rv.ResultedOn IS NOT NULL)
+                             AND NOT EXISTS (SELECT 1 FROM dbo.LAB_ResultTextBased tb WITH (NOLOCK)
+                                             WHERE tb.SetupID = od.SetupID AND tb.ProjectID = od.ProjectID AND tb.OrderNo = od.OrderNo
+                                               AND tb.OrderLineItemNo = od.LineItemNo AND tb.ResultedOn IS NOT NULL))
                        THEN 1 ELSE 0 END AS bit) AS HasResult
             FROM dbo.INP_OTReservation o WITH (NOLOCK)
             JOIN dbo.LAB_OrderMain om WITH (NOLOCK)
@@ -159,4 +185,41 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
         return his.QueryAsync<PatientLabFactRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
     }
 
+
+    public Task<IReadOnlyList<PatientRecoveryRow>> RecoveryAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
+    {
+        if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<PatientRecoveryRow>>([]);
+        const string sql = """
+            SELECT x.ReservationId, MAX(x.At) AS LastAt
+            FROM (
+                SELECT a.OTReservationID AS ReservationId, a.CreatedOn AS At FROM dbo.INP_RecoveryRoomAldreteScore a WITH (NOLOCK)
+                WHERE a.SetupID = @SetupId AND a.ProjectID = @ProjectId AND a.OTReservationID IN @Ids
+                UNION ALL
+                SELECT m.OTReservationID, m.MedicationDateTime FROM dbo.INP_RecoveryRoomMedication m WITH (NOLOCK)
+                WHERE m.SetupID = @SetupId AND m.ProjectID = @ProjectId AND m.OTReservationID IN @Ids
+                UNION ALL
+                SELECT w.OTReservationID, NULL FROM dbo.INP_RecoveryRoomAirwayOxygenTherapy w WITH (NOLOCK)
+                WHERE w.SetupID = @SetupId AND w.ProjectID = @ProjectId AND w.OTReservationID IN @Ids
+                UNION ALL
+                SELECT n.OTReservationID, n.CreatedOn FROM dbo.INP_RecoveryRoomNote n WITH (NOLOCK)
+                WHERE n.SetupID = @SetupId AND n.ProjectID = @ProjectId AND n.OTReservationID IN @Ids
+            ) x
+            GROUP BY x.ReservationId;
+            """;
+        return his.QueryAsync<PatientRecoveryRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
+    }
+
+    public Task<IReadOnlyList<PatientVitalRow>> VitalsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
+    {
+        if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<PatientVitalRow>>([]);
+        const string sql = """
+            SELECT o.OTReservationID AS ReservationId, v.VitalSignDate, v.ActualTimeTaken
+            FROM dbo.INP_OTReservation o WITH (NOLOCK)
+            JOIN dbo.INP_ProgNoteVitalSign v WITH (NOLOCK)
+              ON v.SetupID = o.SetupID AND v.ProjectID = o.ProjectID AND v.AdmissionNo = o.AdmissionNo
+             AND v.VitalSignDate >= CAST(o.OperationDate AS date)
+            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID IN @Ids AND o.AdmissionNo > 0;
+            """;
+        return his.QueryAsync<PatientVitalRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
+    }
 }
