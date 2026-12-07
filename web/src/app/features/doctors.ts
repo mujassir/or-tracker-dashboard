@@ -13,6 +13,11 @@ function iso(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+/** Sunday of the week that holds the given day (local time). */
+function weekStart(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay());
+}
+
 /** Issue #2: every doctor with admission requests in the period. Pick one to view the app as that doctor. */
 @Component({
   selector: 'v-doctors',
@@ -87,8 +92,9 @@ export class DoctorsPage {
   private router = inject(Router);
   viewing = inject(Viewing);
 
-  from = iso(new Date(Date.now() - 29 * 86_400_000));
-  to = iso(new Date());
+  // Default period: the current week, Sunday to Saturday.
+  from = iso(weekStart(new Date()));
+  to = iso(new Date(weekStart(new Date()).getTime() + 6 * 86_400_000));
   query = signal('');
   busy = signal(false);
   error = signal<string | null>(null);

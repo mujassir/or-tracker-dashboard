@@ -167,7 +167,7 @@ export class PatientsPage {
     { id: 'postop-note', label: 'Post-operative note', short: 'Note' },
   ];
 
-  from = iso(new Date(Date.now() - 29 * 86_400_000));
+  from = iso(new Date(Date.now() - 6 * 86_400_000)); // default period: the last 7 days, today included
   to = iso(new Date());
   tab = signal<Tab>('all');
   theatre = signal('');

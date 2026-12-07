@@ -332,7 +332,7 @@ export class DashboardPage {
   private api = inject(Api);
   viewing = inject(Viewing);
 
-  from = iso(new Date(Date.now() - 29 * 86_400_000));
+  from = iso(new Date(Date.now() - 6 * 86_400_000)); // default period: the last 7 days, today included
   to = iso(new Date());
   busy = signal(false);
   error = signal<string | null>(null);

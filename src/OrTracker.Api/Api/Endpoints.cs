@@ -56,12 +56,13 @@ public static class Endpoints
             };
         });
 
-        // Doctors with admission request counts for a period (default: the last 30 days, today included).
+        // Doctors with admission request counts for a period (default: the current week, Sunday to Saturday).
         app_.MapGet("/doctors", async (string? from, string? to, DoctorQueries doctors, CancellationToken ct) =>
         {
             var today = DateOnly.FromDateTime(DateTime.Today);
-            var t = ParseDate(to, "to") ?? today;
-            var f = ParseDate(from, "from") ?? t.AddDays(-29);
+            var sunday = today.AddDays(-(int)today.DayOfWeek);
+            var f = ParseDate(from, "from") ?? sunday;
+            var t = ParseDate(to, "to") ?? (from is null ? sunday.AddDays(6) : f.AddDays(6));
             if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
             if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
             var rows = await doctors.ListAsync(f, t, ct);
@@ -69,14 +70,14 @@ public static class Endpoints
         });
 
         // The dashboard of one doctor (issue #1). The admin names the doctor ("view as doctor"); every view is logged, as it shows patient data.
-        // Default period: the last 30 days, today included. The period covers surgeries, cancellations and OR time; the rest is as of now.
+        // Default period: the last 7 days, today included. The period covers surgeries, cancellations and OR time; the rest is as of now.
         app_.MapGet("/dashboard", async (int? doctorId, string? from, string? to, ClaimsPrincipal user, IDashboardQueries his, DashboardService dashboard,
             ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
             var today = DateOnly.FromDateTime(DateTime.Today);
             var t = ParseDate(to, "to") ?? today;
-            var f = ParseDate(from, "from") ?? t.AddDays(-29);
+            var f = ParseDate(from, "from") ?? t.AddDays(-6);
             if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
             if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
             var doctor = await his.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
@@ -94,7 +95,7 @@ public static class Endpoints
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
             var today = DateOnly.FromDateTime(DateTime.Today);
             var t = ParseDate(to, "to") ?? today;
-            var f = ParseDate(from, "from") ?? t.AddDays(-29);
+            var f = ParseDate(from, "from") ?? t.AddDays(-6);
             if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
             if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
             var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
