@@ -91,7 +91,7 @@ public static class Endpoints
         });
 
         // The dashboard of one doctor (issue #1). The admin names the doctor ("view as doctor"); every view is logged, as it shows patient data.
-        // Default period: the last 7 days, today included. The period covers surgeries, cancellations and OR time; the rest is as of now.
+        // Default period: the last 7 days, today included. The period covers surgeries, cancellations, OR time and the lab results to review; the rest is as of now.
         // The page asks for the header first and each section on its own request, so a slow HIS query holds up only its own section.
         static async Task<(DoctorInfo Doctor, DateOnly From, DateOnly To)> DashboardArgs(int? doctorId, string? from, string? to,
             IDashboardQueries his, CancellationToken ct)
@@ -119,8 +119,11 @@ public static class Endpoints
                 GeneratedAt = DateTime.Now, dashboard.Settings,
             };
         });
-        app_.MapGet("/dashboard/attention", async (int? doctorId, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
-            await dashboard.AttentionAsync((await DashboardArgs(doctorId, null, null, his, ct)).Doctor, DateTime.Now, ct));
+        app_.MapGet("/dashboard/attention", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
+            return await dashboard.AttentionAsync(doctor, f, t, DateTime.Now, ct);
+        });
         app_.MapGet("/dashboard/recovery", async (int? doctorId, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
             await dashboard.RecoveryAsync((await DashboardArgs(doctorId, null, null, his, ct)).Doctor, DateTime.Now, ct));
         app_.MapGet("/dashboard/surgeries", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>

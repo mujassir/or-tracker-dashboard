@@ -130,7 +130,7 @@ public interface IDashboardQueries
     Task<IReadOnlyList<SurgeryRow>> SurgeryTimesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<UpcomingRow>> UpcomingAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<BookingRow>> UnconfirmedBookingsAsync(int doctorId, DateTime since, CancellationToken ct);
-    Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime since, CancellationToken ct);
+    Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<VitalRow>> VitalsAsync(IReadOnlyCollection<int> admissionNos, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<DisruptionRow>> DisruptionsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<ReservationInfoRow>> ReservationInfoAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
@@ -274,9 +274,10 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
     /// Abnormal or critical results that the doctor has not reviewed (ReviewedOn is null), on the doctor's patients: value-based results
     /// with a flag, and critical text results. A result belongs to the reservation whose surgery date is nearest to its order.
     /// </summary>
-    public Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime since, CancellationToken ct)
+    public Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
     {
-        var sql = MyPatients.Cte("o.OperationDate >= DATEADD(day, -60, @Since) AND o.OperationDate < DATEADD(day, 60, @Since)") + """
+        // The surgeries of the period, as the patient list has them (not cancelled); their lab orders from 30 days before surgery on.
+        var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive AND ISNULL(o.Status, 0) NOT IN (4, 5)") + """
             ,
             val AS (
                 SELECT o.OTReservationID AS ReservationId, o.AdmissionNo, o.PatientID AS PatientId, om.OrderNo, rv.TestID,
@@ -289,10 +290,10 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                   ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
                 JOIN dbo.LAB_OrderMain om WITH (NOLOCK)
                   ON om.SetupID = o.SetupID AND om.ProjectID = o.ProjectID AND om.PatientType = o.PatientType AND om.PatientID = o.PatientID
-                 AND ISNULL(om.AdmissionNo, 0) IN (0, o.AdmissionNo) AND om.OrderDate >= DATEADD(day, -30, @Since)
+                 AND ISNULL(om.AdmissionNo, 0) IN (0, o.AdmissionNo) AND om.OrderDate >= DATEADD(day, -30, o.OperationDate)
                 JOIN dbo.LAB_ResultValueBased rv WITH (NOLOCK)
                   ON rv.SetupID = om.SetupID AND rv.ProjectID = om.ProjectID AND rv.OrderNo = om.OrderNo
-                WHERE rv.ReviewedOn IS NULL AND rv.ResultedOn >= @Since
+                WHERE rv.ReviewedOn IS NULL AND rv.ResultedOn IS NOT NULL
                   AND (ISNULL(rv.ResultCriticalFlag, '') <> '' OR ISNULL(rv.ResultValueFlag, '') <> '')
             ),
             txt AS (
@@ -306,10 +307,10 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                   ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
                 JOIN dbo.LAB_OrderMain om WITH (NOLOCK)
                   ON om.SetupID = o.SetupID AND om.ProjectID = o.ProjectID AND om.PatientType = o.PatientType AND om.PatientID = o.PatientID
-                 AND ISNULL(om.AdmissionNo, 0) IN (0, o.AdmissionNo) AND om.OrderDate >= DATEADD(day, -30, @Since)
+                 AND ISNULL(om.AdmissionNo, 0) IN (0, o.AdmissionNo) AND om.OrderDate >= DATEADD(day, -30, o.OperationDate)
                 JOIN dbo.LAB_ResultTextBased tb WITH (NOLOCK)
                   ON tb.SetupID = om.SetupID AND tb.ProjectID = om.ProjectID AND tb.OrderNo = om.OrderNo
-                WHERE tb.ReviewedOn IS NULL AND tb.ResultedOn >= @Since AND tb.IsCritical = 1
+                WHERE tb.ReviewedOn IS NULL AND tb.ResultedOn IS NOT NULL AND tb.IsCritical = 1
             )
             SELECT TOP 500 u.ReservationId, u.AdmissionNo, u.PatientId, u.OrderNo, t.Description AS TestName,
                    u.Value, u.[Range], u.Flag, u.Critical, u.ResultedOn
@@ -317,7 +318,7 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
             LEFT JOIN dbo.LAB_TestMain t WITH (NOLOCK) ON t.SetupID = @SetupId AND t.ProjectID = @ProjectId AND t.TestID = u.TestID
             ORDER BY u.Critical DESC, u.ResultedOn DESC;
             """;
-        return his.QueryAsync<LabAlertRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, Since = since }, ct);
+        return his.QueryAsync<LabAlertRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive }, ct);
     }
 
     /// <summary>

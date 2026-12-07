@@ -21,33 +21,68 @@ public sealed class DoctorRow
 public sealed record DoctorPage(IReadOnlyList<DoctorRow> Doctors, int Total);
 
 /// <summary>
-/// Doctors with their surgical admission request counts for a period (issue #2): requests with an OR booking request or
-/// OR reservation. Medical admissions (no operation) are left out, as everywhere in the OR Tracker.
+/// Doctors with counts of their surgical patients for a period (issue #2), counted as the patient list and the dashboard count them:
+/// OR reservations (not the anaesthesia-clinic one, OTID 999) whose surgery date is in the period, where the doctor is the surgeon,
+/// the reservation's doctor, on the OR team, the requesting or admitting doctor of the request, or the admitting or performing
+/// doctor of the admission (<see cref="MyPatients"/>), less the patients the doctor is blocked from.
+/// Surgical patients and its parts leave out cancelled reservations, as the patient list does; Cancelled counts those apart.
+/// Upcoming operations: the patient list's Upcoming tab (surgery from today to 30 days on, not yet ended), whatever the period.
 /// No HIS procedure gives per-doctor counts (they work per doctor or per patient), so this is a custom query.
 /// Names come from HIS's own functions, so they read as they do in HIS.
-/// INP_AdmissionRequest.Status: 1 requested, 2 admitted, 4 cancelled (labels as HIS code reads them; others to confirm).
 /// </summary>
 public sealed class DoctorQueries(HisDb his)
 {
     private const string DoctorsSql = """
-        WITH req AS (
-            SELECT r.DoctorID,
-                   COUNT(*) AS AdmissionRequests,
-                   SUM(CASE WHEN r.Status = 1 THEN 1 ELSE 0 END) AS Requested,
-                   SUM(CASE WHEN r.Status = 2 THEN 1 ELSE 0 END) AS Admitted,
-                   SUM(CASE WHEN r.Status = 4 THEN 1 ELSE 0 END) AS Cancelled,
-                   SUM(CASE WHEN r.EmergencyAdmissionReq = 1 THEN 1 ELSE 0 END) AS Emergency
-            FROM dbo.INP_AdmissionRequest r WITH (NOLOCK)
-            WHERE r.SetupID = @SetupId AND r.ProjectID = @ProjectId
-              AND r.AdmissionRequestDate >= @From AND r.AdmissionRequestDate < @ToExclusive
-              -- Surgical requests only: the ones with an OR booking request or an OR reservation. Medical admissions
-              -- (treatment on the ward, no operation) have neither and are not the OR Tracker's.
-              AND (EXISTS (SELECT 1 FROM dbo.INP_OTBookingRequest b WITH (NOLOCK)
-                            WHERE b.SetupID = r.SetupID AND b.ProjectID = r.ProjectID AND b.AdmissionRequestNo = r.AdmissionRequestNo)
-                   OR EXISTS (SELECT 1 FROM dbo.INP_OTReservation o WITH (NOLOCK)
-                               WHERE o.SetupID = r.SetupID AND o.ProjectID = r.ProjectID AND o.AdmissionRequestNo = r.AdmissionRequestNo
-                                 AND ISNULL(o.OTID, 0) <> 999))
-            GROUP BY r.DoctorID
+        WITH res AS (
+            SELECT o.SetupID, o.ProjectID, o.OTReservationID, o.PatientType, o.PatientID,
+                   CAST(CASE WHEN o.OperationDate >= @From AND o.OperationDate < @ToExclusive THEN 1 ELSE 0 END AS bit) AS InPeriod,
+                   CAST(CASE WHEN ISNULL(o.Status, 0) IN (4, 5) THEN 1 ELSE 0 END AS bit) AS IsOff,
+                   CAST(CASE WHEN ISNULL(o.Status, 0) = 4 THEN 1 ELSE 0 END AS bit) AS IsCancelled,
+                   CAST(CASE WHEN a.AdmissionNo IS NOT NULL AND a.AdmissionDate IS NOT NULL THEN 1 ELSE 0 END AS bit) AS IsAdmitted,
+                   CAST(CASE WHEN ISNULL(r.EmergencyAdmissionReq, 0) = 1 OR b.SurgeryPriority = 1 THEN 1 ELSE 0 END AS bit) AS IsEmergency,
+                   CAST(CASE WHEN o.OperationDate >= @Today AND o.OperationDate < @UpcomingTo
+                              AND NULLIF(LTRIM(RTRIM(o.ActualSurgeryEndTime)), '') IS NULL THEN 1 ELSE 0 END AS bit) AS IsUpcoming,
+                   o.PrimaryDoctorID, o.DoctorID, r.DoctorID AS RequestDoctorID, r.AdmittingDoctorID AS RequestAdmittingID,
+                   a.AdmittingDoctorID, a.PerformingDoctorID
+            FROM dbo.INP_OTReservation o WITH (NOLOCK)
+            LEFT JOIN dbo.INP_AdmissionRequest r WITH (NOLOCK)
+              ON r.SetupID = o.SetupID AND r.ProjectID = o.ProjectID AND r.AdmissionRequestNo = o.AdmissionRequestNo
+            LEFT JOIN dbo.INP_Admission a WITH (NOLOCK)
+              ON a.SetupID = o.SetupID AND a.ProjectID = o.ProjectID AND a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0
+            LEFT JOIN dbo.INP_OTBookingRequest b WITH (NOLOCK)
+              ON b.SetupID = o.SetupID AND b.ProjectID = o.ProjectID AND b.OTBookingRequestNo = o.OTBookingRequestNo
+            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId
+              AND ISNULL(o.OTID, 0) <> 999 -- the anaesthesia-clinic booking of a surgery, not a surgery itself
+              AND ((o.OperationDate >= @From AND o.OperationDate < @ToExclusive) OR (o.OperationDate >= @Today AND o.OperationDate < @UpcomingTo))
+        ),
+        link AS (
+            -- Every doctor with a part in the reservation, once each (the MyPatients rule).
+            SELECT x.DoctorID, res.OTReservationID
+            FROM res CROSS APPLY (VALUES (res.PrimaryDoctorID), (res.DoctorID), (res.RequestDoctorID), (res.RequestAdmittingID),
+                                         (res.AdmittingDoctorID), (res.PerformingDoctorID)) x (DoctorID)
+            WHERE x.DoctorID > 0
+            UNION
+            SELECT t.MedicalStaffID, res.OTReservationID
+            FROM res JOIN dbo.INP_OTMedicalStaffDetail t WITH (NOLOCK)
+              ON t.SetupID = res.SetupID AND t.ProjectID = res.ProjectID AND t.OTReservationID = res.OTReservationID AND ISNULL(t.IsActive, 1) = 1
+            WHERE t.MedicalStaffID > 0
+        ),
+        req AS (
+            SELECT l.DoctorID,
+                   SUM(CASE WHEN res.InPeriod = 1 AND res.IsOff = 0 THEN 1 ELSE 0 END) AS AdmissionRequests,
+                   SUM(CASE WHEN res.InPeriod = 1 AND res.IsOff = 0 AND res.IsAdmitted = 0 THEN 1 ELSE 0 END) AS Requested,
+                   SUM(CASE WHEN res.InPeriod = 1 AND res.IsOff = 0 AND res.IsAdmitted = 1 THEN 1 ELSE 0 END) AS Admitted,
+                   SUM(CASE WHEN res.InPeriod = 1 AND res.IsCancelled = 1 THEN 1 ELSE 0 END) AS Cancelled,
+                   SUM(CASE WHEN res.InPeriod = 1 AND res.IsOff = 0 AND res.IsEmergency = 1 THEN 1 ELSE 0 END) AS Emergency,
+                   SUM(CASE WHEN res.IsUpcoming = 1 AND res.IsOff = 0 THEN 1 ELSE 0 END) AS UpcomingOperations
+            FROM link l
+            JOIN res ON res.OTReservationID = l.OTReservationID
+            WHERE NOT EXISTS (SELECT 1 FROM dbo.HIS_DoctorBlockedPatient bp WITH (NOLOCK)
+                              WHERE bp.SetupID = res.SetupID AND bp.ProjectID = res.ProjectID AND bp.DoctorID = l.DoctorID
+                                AND bp.PatientType = res.PatientType AND bp.PatientID = res.PatientID AND ISNULL(bp.Status, 1) = 1)
+            GROUP BY l.DoctorID
+            -- Doctors with a surgery in the period (cancelled ones included, so their Cancelled count shows).
+            HAVING SUM(CASE WHEN res.InPeriod = 1 AND (res.IsOff = 0 OR res.IsCancelled = 1) THEN 1 ELSE 0 END) > 0
         )
         SELECT d.DoctorID AS DoctorId,
                d.DoctorName,
@@ -64,12 +99,7 @@ public sealed class DoctorQueries(HisDb his)
                   FROM dbo.HIS_DoctorClinic c WITH (NOLOCK)
                  WHERE c.SetupID = d.SetupID AND c.ProjectID = d.ProjectID AND c.DoctorID = d.DoctorID AND c.IsActive = 1
                  ORDER BY c.IsDefaultClinic DESC) AS Clinic,
-               req.AdmissionRequests, req.Requested, req.Admitted, req.Cancelled, req.Emergency,
-               (SELECT COUNT(*) FROM dbo.INP_OTReservation o WITH (NOLOCK)
-                 WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId
-                   AND (o.PrimaryDoctorID = d.DoctorID OR o.DoctorID = d.DoctorID)
-                   AND o.OperationDate >= CAST(GETDATE() AS date)
-                   AND ISNULL(o.Status, 0) NOT IN (4, 5)) AS UpcomingOperations
+               req.AdmissionRequests, req.Requested, req.Admitted, req.Cancelled, req.Emergency, req.UpcomingOperations
         FROM req
         JOIN dbo.HIS_Doctor d WITH (NOLOCK)
           ON d.SetupID = @SetupId AND d.ProjectID = @ProjectId AND d.DoctorID = req.DoctorID
@@ -85,7 +115,7 @@ public sealed class DoctorQueries(HisDb his)
     };
 
     /// <summary>
-    /// One page of the doctors with surgical requests in the period. The search matches doctor, specialty or clinic name
+    /// One page of the doctors with surgical patients in the period. The search matches doctor, specialty or clinic name
     /// (contains); the sort key is one of <see cref="SortColumns"/>, ties broken by name.
     /// </summary>
     public async Task<DoctorPage> ListAsync(DateOnly from, DateOnly to, string? search, string sort, bool desc, int page, int pageSize,
@@ -99,6 +129,9 @@ public sealed class DoctorQueries(HisDb his)
             his.ProjectId,
             From = from.ToDateTime(TimeOnly.MinValue),
             ToExclusive = to.AddDays(1).ToDateTime(TimeOnly.MinValue),
+            // The patient list's Upcoming tab: from today to 30 days on.
+            Today = DateTime.Today,
+            UpcomingTo = DateTime.Today.AddDays(31),
             Search = term,
             Like = "%" + term.Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]") + "%",
             Skip = (page - 1) * pageSize,

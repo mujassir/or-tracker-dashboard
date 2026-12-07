@@ -59,7 +59,7 @@ public sealed class DashboardServiceTests
             Task.FromResult<IReadOnlyList<SurgeryRow>>(from == From.ToDateTime(TimeOnly.MinValue) ? Surgeries : Recent);
         public Task<IReadOnlyList<UpcomingRow>> UpcomingAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct) => Task.FromResult<IReadOnlyList<UpcomingRow>>(Upcoming);
         public Task<IReadOnlyList<BookingRow>> UnconfirmedBookingsAsync(int doctorId, DateTime since, CancellationToken ct) => Task.FromResult<IReadOnlyList<BookingRow>>(Bookings);
-        public Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime since, CancellationToken ct) => Task.FromResult<IReadOnlyList<LabAlertRow>>(Labs);
+        public Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct) => Task.FromResult<IReadOnlyList<LabAlertRow>>(Labs);
         public Task<IReadOnlyList<VitalRow>> VitalsAsync(IReadOnlyCollection<int> admissionNos, DateTime from, DateTime toExclusive, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<VitalRow>>(Vitals.Where(v => admissionNos.Contains(v.AdmissionNo)).ToList());
         public Task<IReadOnlyList<DisruptionRow>> DisruptionsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct) => Task.FromResult<IReadOnlyList<DisruptionRow>>(Disruptions);

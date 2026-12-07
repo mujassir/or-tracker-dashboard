@@ -23,7 +23,7 @@ public sealed class DashboardService(IDashboardQueries q, IOptions<DashboardOpti
     /// </summary>
     public async Task<DashboardDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, DateTime now, CancellationToken ct)
     {
-        var attention = AttentionAsync(doctor, now, ct);
+        var attention = AttentionAsync(doctor, from, to, now, ct);
         var recovery = RecoveryAsync(doctor, now, ct);
         var cards = SurgeryCardsAsync(doctor, from, to, ct);
         var disruptions = DisruptionsAsync(doctor, from, to, ct);
@@ -65,14 +65,15 @@ public sealed class DashboardService(IDashboardQueries q, IOptions<DashboardOpti
         return recovering.Select(r => new Recovering(r.Row, r.End, PointsFor(r.Row, r.End, vitals, now))).ToList();
     }
 
-    // ── 1. Needs my attention: as of now ──
-    public async Task<AttentionSection> AttentionAsync(DoctorInfo doctor, DateTime now, CancellationToken ct)
+    // ── 1. Needs my attention: lab results for the surgeries of the period (the patient list's); the rest as of now ──
+    public async Task<AttentionSection> AttentionAsync(DoctorInfo doctor, DateOnly from, DateOnly to, DateTime now, CancellationToken ct)
     {
+        var (f, t) = Range(from, to);
         var today = now.Date;
         var id = doctor.DoctorId;
         var upcomingT = q.UpcomingAsync(id, today, today.AddDays(2 + _o.SurgeryWindowHours / 24), ct);
         var bookingsT = q.UnconfirmedBookingsAsync(id, today.AddDays(-_o.AttentionLookbackDays), ct);
-        var labsT = q.UnreviewedLabsAsync(id, now.AddDays(-_o.AttentionLookbackDays), ct);
+        var labsT = q.UnreviewedLabsAsync(id, f, t, ct);
         var recoveringT = RecoveringAsync(id, now, ct);
         await Task.WhenAll(upcomingT, bookingsT, labsT, recoveringT);
 

@@ -108,7 +108,7 @@ const KIND_LABEL: Record<AttentionItem['kind'], string> = { labs: 'Labs', readin
               @if (attention().length > ATTENTION_SHOWN) {
                 <button type="button" class="btn more" (click)="showAll.set(!showAll())">{{ showAll() ? 'Show fewer' : 'Show all ' + attention().length }}</button>
               }
-              <p class="faint foot">Sorted by urgency. Lab results are those resulted in the last {{ hd()!.settings.attentionLookbackDays }} days with a flag and no review in HIS. HEWS threshold: {{ hd()!.settings.hewsThreshold }}.</p>
+              <p class="faint foot">Sorted by urgency. Lab results: flagged and not reviewed in HIS, for the surgeries in the period (the Patients list's). HEWS threshold: {{ hd()!.settings.hewsThreshold }}.</p>
             }
           } @else {
             <ng-container *ngTemplateOutlet="skeleton; context: { rows: [1,1,1], label: 'what needs attention' }" />
@@ -477,7 +477,7 @@ export class DashboardPage {
 
   reload(key: SectionKey): void {
     switch (key) {
-      case 'attention': void this.attn.load(() => this.get<AttentionSection>('dashboard/attention', false)); break;
+      case 'attention': void this.attn.load(() => this.get<AttentionSection>('dashboard/attention', true)); break;
       case 'recovery': void this.recovery.load(() => this.get<RecoveryPatient[]>('dashboard/recovery', false)); break;
       case 'surgeries': void this.surgeries.load(() => this.get<SurgeryCard[]>('dashboard/surgeries', true)); break;
       case 'disruptions': void this.disruptions.load(() => this.get<DisruptionSection>('dashboard/disruptions', true)); break;

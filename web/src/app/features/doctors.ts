@@ -10,7 +10,7 @@ import { Viewing } from '../core/viewing';
 
 type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 'requested' | 'admitted' | 'cancelled' | 'emergency' | 'upcomingOperations';
 
-/** Issue #2: every doctor with surgical admission requests in the period (medical admissions are left out). Pick one to view the app as that doctor. */
+/** Issue #2: every doctor with surgical patients in the period, counted as the Patients list counts them. Pick one to view the app as that doctor. */
 @Component({
   selector: 'v-doctors',
   imports: [FormsModule],
@@ -18,7 +18,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
     <div class="head">
       <div>
         <h1>Doctors</h1>
-        <p class="muted">Doctors with surgical admission requests in the period (with an OR booking), from HIS. Medical admissions are not counted. Pick a doctor to see the OR Tracker as they would.</p>
+        <p class="muted">Doctors with surgeries in the period, counted as their Patients list counts them: by surgery date, for any part in the case (surgeon, OR team, requesting or admitting doctor). Medical admissions are not counted. Pick a doctor to see the OR Tracker as they would.</p>
       </div>
     </div>
 
@@ -41,12 +41,12 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
               <th><button type="button" (click)="sortBy('doctorName')">Doctor{{ arrow('doctorName') }}</button></th>
               <th><button type="button" (click)="sortBy('specialty')">Specialty{{ arrow('specialty') }}</button></th>
               <th><button type="button" (click)="sortBy('clinic')">Main clinic{{ arrow('clinic') }}</button></th>
-              <th class="num"><button type="button" (click)="sortBy('admissionRequests')">Surgical requests{{ arrow('admissionRequests') }}</button></th>
-              <th class="num"><button type="button" (click)="sortBy('requested')">Requested{{ arrow('requested') }}</button></th>
-              <th class="num"><button type="button" (click)="sortBy('admitted')">Admitted{{ arrow('admitted') }}</button></th>
-              <th class="num"><button type="button" (click)="sortBy('cancelled')">Cancelled{{ arrow('cancelled') }}</button></th>
-              <th class="num"><button type="button" (click)="sortBy('emergency')">Emergency{{ arrow('emergency') }}</button></th>
-              <th class="num"><button type="button" (click)="sortBy('upcomingOperations')">Upcoming operations{{ arrow('upcomingOperations') }}</button></th>
+              <th class="num"><button type="button" (click)="sortBy('admissionRequests')" title="Surgeries in the period, not cancelled: the Patients list's All tab">Surgical patients{{ arrow('admissionRequests') }}</button></th>
+              <th class="num"><button type="button" (click)="sortBy('requested')" title="Of those, not yet admitted">Not yet admitted{{ arrow('requested') }}</button></th>
+              <th class="num"><button type="button" (click)="sortBy('admitted')" title="Of those, admitted">Admitted{{ arrow('admitted') }}</button></th>
+              <th class="num"><button type="button" (click)="sortBy('cancelled')" title="Surgeries in the period that were cancelled (not in Surgical patients)">Cancelled{{ arrow('cancelled') }}</button></th>
+              <th class="num"><button type="button" (click)="sortBy('emergency')" title="Of the surgical patients, emergencies">Emergency{{ arrow('emergency') }}</button></th>
+              <th class="num"><button type="button" (click)="sortBy('upcomingOperations')" title="The Patients list's Upcoming tab: surgery in the next 30 days, not yet done (whatever the period)">Upcoming operations{{ arrow('upcomingOperations') }}</button></th>
               <th></th>
             </tr>
           </thead>
@@ -66,7 +66,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
               </tr>
             } @empty {
               <tr><td colspan="10" class="muted">
-                @if (applied()) { No doctor matches “{{ applied() }}” in this period. } @else { No doctor has surgical admission requests in this period. }
+                @if (applied()) { No doctor matches “{{ applied() }}” in this period. } @else { No doctor has surgical patients in this period. }
               </td></tr>
             }
           </tbody>
