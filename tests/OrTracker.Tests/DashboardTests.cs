@@ -38,6 +38,7 @@ public sealed class DashboardServiceTests
 {
     private static readonly DateTime Now = new(2026, 12, 6, 12, 0, 0);
     private static readonly DoctorInfo Doctor = new() { DoctorId = 1001, DoctorName = "Dr. Test", IsActive = true };
+    private static readonly DateOnly From = new(2026, 11, 7);
 
     private sealed class Fake : IDashboardQueries
     {
@@ -49,12 +50,13 @@ public sealed class DashboardServiceTests
         public List<VitalRow> Vitals { get; } = [];
         public List<DisruptionRow> Disruptions { get; } = [];
         public List<ProcedureRow> Procedures { get; } = [];
-        private int _surgeryCalls;
 
         public Task<DoctorInfo?> FindDoctorAsync(int doctorId, CancellationToken ct) => Task.FromResult<DoctorInfo?>(Doctor);
-        // The service asks for the period first, then for the recent days (recovery).
-        public Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<SurgeryRow>>(Interlocked.Increment(ref _surgeryCalls) == 1 ? Surgeries : Recent);
+        // The period (cards, OR time) starts on the test's From; the recent days (recovery) start later.
+        public Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, int top, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<SurgeryRow>>(Surgeries.Take(top).ToList());
+        public Task<IReadOnlyList<SurgeryRow>> SurgeryTimesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<SurgeryRow>>(from == From.ToDateTime(TimeOnly.MinValue) ? Surgeries : Recent);
         public Task<IReadOnlyList<UpcomingRow>> UpcomingAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct) => Task.FromResult<IReadOnlyList<UpcomingRow>>(Upcoming);
         public Task<IReadOnlyList<BookingRow>> UnconfirmedBookingsAsync(int doctorId, DateTime since, CancellationToken ct) => Task.FromResult<IReadOnlyList<BookingRow>>(Bookings);
         public Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime since, CancellationToken ct) => Task.FromResult<IReadOnlyList<LabAlertRow>>(Labs);
@@ -70,7 +72,7 @@ public sealed class DashboardServiceTests
     {
         var o = new DashboardOptions();
         configure?.Invoke(o);
-        return new DashboardService(f, Options.Create(o)).BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), Now, CancellationToken.None);
+        return new DashboardService(f, Options.Create(o)).BuildAsync(Doctor, From, new DateOnly(2026, 12, 6), Now, CancellationToken.None);
     }
 
     private static SurgeryRow Done(int id, DateTime day, string start, string end, string actualStart, string actualEnd, int admission = 0, string? surgeon = "Dr. A") => new()

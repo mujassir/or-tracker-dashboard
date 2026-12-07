@@ -24,6 +24,9 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
     /// query (the calling method) and the request's reference, page and user (the request scope). Rows the app cannot map are a
     /// server error naming the query.
     /// </summary>
+    /// <summary>A HIS query that takes this long or more is logged as a warning.</summary>
+    private const long SlowQueryMs = 2000;
+
     public async Task<IReadOnlyList<T>> QueryAsync<T>(string sql, object? param, CancellationToken ct, CommandType type = CommandType.Text,
         [CallerMemberName] string query = "")
     {
@@ -31,8 +34,15 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
         try
         {
             await using var cn = new SqlConnection(ConnectionString);
-            var rows = await cn.QueryAsync<T>(new CommandDefinition(sql, param, commandType: type, commandTimeout: _o.CommandTimeoutSeconds, cancellationToken: ct));
-            return rows.AsList();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var rows = (await cn.QueryAsync<T>(new CommandDefinition(sql, param, commandType: type, commandTimeout: _o.CommandTimeoutSeconds, cancellationToken: ct))).AsList();
+            // Timing of every HIS query, so the log shows which one is slow on a given hospital's database.
+            var ms = watch.ElapsedMilliseconds;
+            if (ms >= SlowQueryMs)
+                log.LogWarning("HIS query {Query} was slow: {Elapsed} ms, {Rows} rows, {Parameters}", query, ms, rows.Count, Describe(param));
+            else
+                log.LogInformation("HIS query {Query}: {Elapsed} ms, {Rows} rows", query, ms, rows.Count);
+            return rows;
         }
         catch (SqlException e) when (!ct.IsCancellationRequested)
         {

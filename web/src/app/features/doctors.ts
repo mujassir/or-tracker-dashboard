@@ -62,7 +62,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
                 <td class="num">{{ r.cancelled }}</td>
                 <td class="num">{{ r.emergency }}</td>
                 <td class="num">{{ r.upcomingOperations }}</td>
-                <td><button class="btn" type="button" (click)="view(r)">View as doctor</button></td>
+                <td><button class="btn view-btn" type="button" (click)="view(r)" [attr.aria-label]="'View dashboard as ' + r.doctorName" title="View this doctor's dashboard"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>View</button></td>
               </tr>
             } @empty {
               <tr><td colspan="10" class="muted">
@@ -100,6 +100,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
     .pager .grow { flex: 1; }
     .pager .size { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; }
     .pager .gap { padding: 0 4px; color: var(--text-3); }
+    .view-btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .pager .num-btn { min-width: 36px; justify-content: center; }
     .pager .num-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
     .pager button:disabled { opacity: .45; cursor: default; }

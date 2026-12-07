@@ -114,17 +114,15 @@ export interface OrTimeGroup {
 
 export interface OrTimeSection { overall: OrTimeGroup; bySurgeon: OrTimeGroup[]; byProcedure: OrTimeGroup[]; }
 
-export interface Dashboard {
+export interface AttentionSection { items: AttentionItem[]; critical: number; high: number; normal: number; }
+
+/** The dashboard header; each section has its own request (dashboard/attention, /recovery, /surgeries, /disruptions, /or-time). */
+export interface DashboardHeader {
   doctor: { doctorId: number; name: string };
   from: string;
   to: string;
   generatedAt: string;
   settings: DashboardSettings;
-  attention: { items: AttentionItem[]; critical: number; high: number; normal: number };
-  recovery: RecoveryPatient[];
-  surgeries: SurgeryCard[];
-  disruptions: DisruptionSection;
-  orTime: OrTimeSection;
 }
 
 // ── Patient list (issue #3) ──

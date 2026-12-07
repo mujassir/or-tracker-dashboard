@@ -92,8 +92,9 @@ public static class Endpoints
 
         // The dashboard of one doctor (issue #1). The admin names the doctor ("view as doctor"); every view is logged, as it shows patient data.
         // Default period: the last 7 days, today included. The period covers surgeries, cancellations and OR time; the rest is as of now.
-        app_.MapGet("/dashboard", async (int? doctorId, string? from, string? to, ClaimsPrincipal user, IDashboardQueries his, DashboardService dashboard,
-            ILoggerFactory logs, CancellationToken ct) =>
+        // The page asks for the header first and each section on its own request, so a slow HIS query holds up only its own section.
+        static async Task<(DoctorInfo Doctor, DateOnly From, DateOnly To)> DashboardArgs(int? doctorId, string? from, string? to,
+            IDashboardQueries his, CancellationToken ct)
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
             var today = DateOnly.FromDateTime(DateTime.Today);
@@ -102,10 +103,40 @@ public static class Endpoints
             if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
             if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
             var doctor = await his.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
+            return (doctor, f, t);
+        }
+
+        app_.MapGet("/dashboard", async (int? doctorId, string? from, string? to, ClaimsPrincipal user, IDashboardQueries his,
+            DashboardService dashboard, ILoggerFactory logs, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
             logs.CreateLogger("OrTracker.Audit").LogInformation(
                 "AUDIT dashboard viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), period {From} to {To}",
                 user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, f, t);
-            return await dashboard.BuildAsync(doctor, f, t, ct);
+            return new
+            {
+                Doctor = new OrTracker.Api.Dashboard.DoctorRef(doctor.DoctorId, doctor.DoctorName), From = f.ToString("yyyy-MM-dd"), To = t.ToString("yyyy-MM-dd"),
+                GeneratedAt = DateTime.Now, dashboard.Settings,
+            };
+        });
+        app_.MapGet("/dashboard/attention", async (int? doctorId, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+            await dashboard.AttentionAsync((await DashboardArgs(doctorId, null, null, his, ct)).Doctor, DateTime.Now, ct));
+        app_.MapGet("/dashboard/recovery", async (int? doctorId, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+            await dashboard.RecoveryAsync((await DashboardArgs(doctorId, null, null, his, ct)).Doctor, DateTime.Now, ct));
+        app_.MapGet("/dashboard/surgeries", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
+            return await dashboard.SurgeryCardsAsync(doctor, f, t, ct);
+        });
+        app_.MapGet("/dashboard/disruptions", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
+            return await dashboard.DisruptionsAsync(doctor, f, t, ct);
+        });
+        app_.MapGet("/dashboard/or-time", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
+            return await dashboard.OrTimeAsync(doctor, f, t, ct);
         });
 
         // Patient list with stage strip (issue #3). Admin names the doctor; every view is logged.

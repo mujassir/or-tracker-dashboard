@@ -126,7 +126,8 @@ public sealed class DoctorInfo
 public interface IDashboardQueries
 {
     Task<DoctorInfo?> FindDoctorAsync(int doctorId, CancellationToken ct);
-    Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
+    Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, int top, CancellationToken ct);
+    Task<IReadOnlyList<SurgeryRow>> SurgeryTimesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<UpcomingRow>> UpcomingAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<BookingRow>> UnconfirmedBookingsAsync(int doctorId, DateTime since, CancellationToken ct);
     Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime since, CancellationToken ct);
@@ -148,12 +149,15 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
         return (await his.QueryAsync<DoctorInfo>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId }, ct)).FirstOrDefault();
     }
 
-    /// <summary>Surgeries that took place (actual start recorded, not cancelled) on the doctor's patients, with what the summary cards show.</summary>
-    public Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
+    /// <summary>
+    /// The latest <paramref name="top"/> surgeries that took place (actual start recorded, not cancelled) on the doctor's patients,
+    /// with everything the summary cards show (specimens, histopathology, operative report): only for the cards shown.
+    /// </summary>
+    public Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, int top, CancellationToken ct)
     {
         var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive") + """
 
-            SELECT TOP 2000
+            SELECT TOP (@Top)
                    o.OTReservationID AS ReservationId, o.AdmissionRequestNo, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,
                    o.OperationDate, o.TimeStart, o.TimeEnd, o.ActualSugeryStartTime AS ActualStart, o.ActualSurgeryEndTime AS ActualEnd,
                    o.AnesthesiaType, o.ASA AS Asa, o.Status, ot.Description AS Theatre,
@@ -179,6 +183,28 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                   AND om.OrderDate >= o.OperationDate AND om.OrderDate < DATEADD(day, 90, o.OperationDate)
                   AND ISNULL(tb.HistopathBarcodeNo, '') <> ''
             ) h
+            WHERE ISNULL(o.Status, 0) NOT IN (4, 5) AND ISNULL(o.ActualSugeryStartTime, '') <> ''
+            ORDER BY o.OperationDate DESC, o.OTReservationID DESC;
+            """;
+        return his.QueryAsync<SurgeryRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive, Top = top }, ct);
+    }
+
+    /// <summary>
+    /// The surgeries that took place in a period, with their planned and actual times and surgeon only: for OR time and recovery,
+    /// without the per-surgery lookups the cards need.
+    /// </summary>
+    public Task<IReadOnlyList<SurgeryRow>> SurgeryTimesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
+    {
+        var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive") + """
+
+            SELECT TOP 2000
+                   o.OTReservationID AS ReservationId, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,
+                   o.OperationDate, o.TimeStart, o.TimeEnd, o.ActualSugeryStartTime AS ActualStart, o.ActualSurgeryEndTime AS ActualEnd,
+                   o.PrimaryDoctorID AS SurgeonId, d.DoctorName AS Surgeon
+            FROM mine m
+            JOIN dbo.INP_OTReservation o WITH (NOLOCK)
+              ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
+            LEFT JOIN dbo.HIS_Doctor d WITH (NOLOCK) ON d.SetupID = o.SetupID AND d.ProjectID = o.ProjectID AND d.DoctorID = o.PrimaryDoctorID
             WHERE ISNULL(o.Status, 0) NOT IN (4, 5) AND ISNULL(o.ActualSugeryStartTime, '') <> ''
             ORDER BY o.OperationDate DESC, o.OTReservationID DESC;
             """;
@@ -231,7 +257,8 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                        b.PlannedSurgeryDateTime AS Planned, b.RequestDate, b.SurgeryPriority AS Priority, b.Status
                 FROM dbo.INP_OTBookingRequest b WITH (NOLOCK)
                 WHERE b.SetupID = @SetupId AND b.ProjectID = @ProjectId AND ISNULL(b.Status, 0) NOT IN (4, 5)
-                  AND COALESCE(b.PlannedSurgeryDateTime, b.RequestDate) >= @Since
+                  -- Not COALESCE(...) >= @Since: written out, each date can use an index.
+                  AND (b.PlannedSurgeryDateTime >= @Since OR (b.PlannedSurgeryDateTime IS NULL AND b.RequestDate >= @Since))
                   AND NOT EXISTS (SELECT 1 FROM dbo.INP_OTReservation o WITH (NOLOCK)
                                    WHERE o.SetupID = b.SetupID AND o.ProjectID = b.ProjectID AND o.OTBookingRequestNo = b.OTBookingRequestNo
                                      AND o.ConfirmedOn IS NOT NULL AND ISNULL(o.Status, 0) NOT IN (4, 5))
@@ -319,7 +346,9 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
     /// </summary>
     public Task<IReadOnlyList<DisruptionRow>> DisruptionsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
     {
-        var sql = MyPatients.Cte("(o.OperationDate >= @From AND o.OperationDate < @ToExclusive) OR (o.RescheduledOn >= @From AND o.RescheduledOn < @ToExclusive)") + $"""
+        // Both kinds bounded by the operation date (an index on it applies): a surgery rescheduled in the period is moved to a
+        // date after it, and one rescheduled to more than 60 days before the period is not looked for.
+        var sql = MyPatients.Cte("o.OperationDate >= DATEADD(day, -60, @From) AND ((o.OperationDate >= @From AND o.OperationDate < @ToExclusive) OR (o.RescheduledOn >= @From AND o.RescheduledOn < @ToExclusive))") + $"""
             ,
             res AS (
                 SELECT o.OTReservationID, o.Status, o.OperationDate, o.RescheduledOn, o.PatientType, o.PatientID,
