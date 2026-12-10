@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using OrTracker.Api.His;
 using OrTracker.Api.Journey;
+using OrTracker.Api.Planning;
 
 namespace OrTracker.Tests;
 
@@ -36,6 +37,11 @@ public sealed class JourneyServiceTests
         public List<RecoveryMedRow> Meds { get; } = [];
         public RecoveryAirwayRow? Airway { get; set; }
         public RecoveryNoteRow? RecoveryNote { get; set; }
+        public List<AldreteRoundRow> Rounds { get; } = [];
+        public ApprovalRow? Approval { get; set; }
+        public List<RadReportRow> Radiology { get; } = [];
+        public AppointmentRow? Appointment { get; set; }
+        public PreInductionRow? PreInduction { get; set; }
 
         public Task<JourneyCoreRow?> CoreAsync(int doctorId, int reservationId, CancellationToken ct) => Task.FromResult(Core);
         public Task<AdmissionRequestDetailRow?> AdmissionRequestAsync(int admissionRequestNo, CancellationToken ct) => Task.FromResult(Request);
@@ -62,6 +68,12 @@ public sealed class JourneyServiceTests
         public Task<IReadOnlyList<RecoveryMedRow>> RecoveryMedsAsync(int reservationId, CancellationToken ct) => Task.FromResult<IReadOnlyList<RecoveryMedRow>>(Meds);
         public Task<RecoveryAirwayRow?> RecoveryAirwayAsync(int reservationId, CancellationToken ct) => Task.FromResult(Airway);
         public Task<RecoveryNoteRow?> RecoveryNoteAsync(int reservationId, CancellationToken ct) => Task.FromResult(RecoveryNote);
+        public Task<IReadOnlyList<AldreteRoundRow>> AldreteRoundsAsync(int reservationId, CancellationToken ct) => Task.FromResult<IReadOnlyList<AldreteRoundRow>>(Rounds);
+        public Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, CancellationToken ct) => Task.FromResult(Approval);
+        public Task<IReadOnlyList<RadReportRow>> RadiologyAsync(byte patientType, int patientId, DateTime from, DateTime toExclusive, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<RadReportRow>>(Radiology);
+        public Task<AppointmentRow?> AppointmentAsync(int admissionRequestNo, CancellationToken ct) => Task.FromResult(Appointment);
+        public Task<PreInductionRow?> PreInductionAsync(int reservationId, CancellationToken ct) => Task.FromResult(PreInduction);
     }
 
     private static JourneyCoreRow SampleCore() => new()
@@ -80,28 +92,41 @@ public sealed class JourneyServiceTests
         return new JourneyService(f, Options.Create(new JourneyOptions
         {
             AnesthesiaTypes = new Dictionary<int, string> { [1] = "General" },
-        }), Options.Create(new DashboardOptions())).BuildAsync(1001, 1, Now, CancellationToken.None);
+            IdVerificationItemIds = [1], GeneralConsentIds = [3],
+        }), Options.Create(new DashboardOptions()), Options.Create(new PlanningOptions())).BuildAsync(1001, 1, Now, CancellationToken.None);
     }
 
     [Fact]
-    public async Task Steps_follow_the_or_flow_then_after_surgery()
+    public async Task Steps_follow_the_sme_or_flow_then_after_surgery()
     {
         var f = new Fake();
         var j = await Build(f);
-        Assert.Equal(OrFlow.Steps.Select(s => s.Id).Concat(["recovery", "postop-vitals", "postop-labs"]), j.Steps.Select(s => s.Id));
-        Assert.Equal(Enumerable.Range(1, 18), j.Steps.Select(s => s.Number));
+        Assert.Equal(OrFlow.Steps.Select(s => s.Id).Concat(OrFlow.AfterSteps.Select(s => s.Id)), j.Steps.Select(s => s.Id));
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13], j.Steps.Select(s => s.Number)); // the SME's numbers, which skip 9
+        Assert.Equal(["postop-vitals", "postop-labs"], j.Steps.Where(s => s.AfterSurgery).Select(s => s.Id));
         Assert.All(j.Steps.Where(s => s.Status == "missing"), s => Assert.False(string.IsNullOrEmpty(s.MissingMessage)));
-        Assert.Equal("done", Step(j, "or-confirmed").Status);
-        Assert.Equal("done", Step(j, "approval").Status); // no request status, but the reservation is confirmed
-        Assert.Equal("done", Step(j, "or-started").Status);
-        Assert.Equal("done", Step(j, "or-ended").Status);
-        Assert.Equal("pending", Step(j, "postop-note").Status); // surgery ended, no operative report yet
+        Assert.Equal("done", Step(j, "booking-confirmed").Status); // the reservation is confirmed
+        Assert.Equal("done", Step(j, "intra-op").Status);          // no room times in HIS: done at the end of surgery
+        Assert.Equal("pending", Step(j, "ward-handover").Status);  // surgery ended, no handover or operative report yet
         Assert.Equal("missing", Step(j, "anaesthesia-eval").Status);
         Assert.Equal("Ahmed Example", j.Header.PatientName);
     }
 
     [Fact]
-    public async Task Approval_follows_the_booking_request_status()
+    public async Task Admission_request_is_done_once_the_procedure_is_scheduled()
+    {
+        var f = new Fake { Request = new AdmissionRequestDetailRow { AdmissionRequestNo = 10, RequestDate = OpDay.AddDays(-6), Diagnosis = "Gallstones" } };
+        f.Core = new JourneyCoreRow { ReservationId = 1, AdmissionRequestNo = 10, PatientType = 1, PatientId = 1, OperationDate = OpDay };
+        Assert.Equal("pending", Step(await Build(f), "admission-request").Status); // no OT booking request yet
+
+        f.Core = SampleCore();
+        var step = Step(await Build(f), "admission-request");
+        Assert.Equal("done", step.Status);
+        Assert.Contains("OT booking 50001", step.What);
+    }
+
+    [Fact]
+    public async Task Booking_confirmation_waits_for_the_reservation_to_be_confirmed()
     {
         var core = SampleCore();
         var f = new Fake { Core = new JourneyCoreRow
@@ -110,45 +135,189 @@ public sealed class JourneyServiceTests
             OperationDate = OpDay, BookingNo = 50001, BookingRequestDate = OpDay.AddDays(-5), BookingStatus = 79,
         } };
         var j = await Build(f);
-        Assert.Equal("pending", Step(j, "approval").Status);
-        Assert.Equal("Requested", Step(j, "approval").What);
-        Assert.Equal("pending", Step(j, "or-confirmed").Status);
-        Assert.Equal("missing", Step(j, "or-started").Status);
-        Assert.Equal("missing", Step(j, "postop-note").Status);
+        Assert.Equal("pending", Step(j, "booking-confirmed").Status);
+        Assert.Contains("not yet confirmed", Step(j, "booking-confirmed").What);
+        Assert.Equal("missing", Step(j, "intra-op").Status);
+        Assert.Equal("missing", Step(j, "ward-handover").Status);
     }
 
-    [Fact]
-    public async Task Room_and_bed_are_text_codes()
+    [Theory]
+    [InlineData(9, "Approved", "done", null)]
+    [InlineData(8, "Partially approved", "done", null)]
+    [InlineData(67, "Submitted", "pending", null)]
+    [InlineData(10, "Disapproved", "pending", "Rejected by the insurer")]
+    public async Task Coordinator_follow_up_reads_the_insurers_answer(int code, string label, string approvalStatus, string? warning)
     {
-        var f = new Fake { Admission = new AdmissionDetailRow { AdmissionNo = 20, AdmissionDate = OpDay.AddDays(-1), RoomId = "STAY ROOM", BedId = "ppppp" } };
-        var admitted = Step(await Build(f), "admitted");
-        Assert.Equal("done", admitted.Status);
-        Assert.Equal("Room STAY ROOM, bed ppppp", admitted.What);
-
-        f.Admission = new AdmissionDetailRow { AdmissionNo = 20, AdmissionDate = OpDay.AddDays(-1), RoomId = "W2-201" };
-        Assert.Equal("Room W2-201", Step(await Build(f), "admitted").What);
+        var f = new Fake
+        {
+            Request = new AdmissionRequestDetailRow { AdmissionRequestNo = 10, RequestDate = OpDay.AddDays(-6), CompanyId = 301 },
+            Approval = new ApprovalRow { ApprovalNo = 1, Status = code, StatusLabel = label, SubmittedOn = OpDay.AddDays(-5) },
+            Orders = { new LabOrderRow { OrderNo = 1, OrderDate = OpDay.AddDays(-1) } },
+            Results = { new LabResultRow { OrderNo = 1, LineItemNo = 1, TestCode = "HB", Value = "13", ResultedOn = OpDay.AddDays(-1).AddHours(2) } },
+            Radiology = { new RadReportRow { Study = "Chest X-ray", StudyOn = OpDay.AddDays(-2), Reported = true, ReportedOn = OpDay.AddDays(-2).AddHours(3) } },
+            Appointment = new AppointmentRow { Date = OpDay.AddDays(-2), TimeStart = "10:00" },
+        };
+        var step = Step(await Build(f), "coordinator");
+        Assert.Equal(approvalStatus, step.Status); // labs, radiology and appointment are all done: the approval decides
+        Assert.Equal(warning, step.Warning);
     }
 
     [Fact]
-    public async Task Evaluation_is_done_with_a_result_and_pending_without()
+    public async Task Coordinator_follow_up_for_a_cash_patient_needs_no_approval_but_waits_on_radiology()
+    {
+        var f = new Fake
+        {
+            Request = new AdmissionRequestDetailRow { AdmissionRequestNo = 10, RequestDate = OpDay.AddDays(-6) },
+            Radiology = { new RadReportRow { Study = "Ultrasound abdomen", StudyOn = OpDay.AddDays(-2), Reported = false } },
+            Appointment = new AppointmentRow { Date = OpDay.AddDays(-2) },
+        };
+        var step = Step(await Build(f), "coordinator");
+        Assert.Equal("pending", step.Status);
+        Assert.Contains("radiology report(s) awaited", step.What);
+        Assert.DoesNotContain("pproval", step.What);
+    }
+
+    [Fact]
+    public async Task Evaluation_is_done_when_fit_and_flagged_when_unfit()
     {
         var f = new Fake { PreAnesthesia = new PreAnesthesiaRow { Allergies = "None" } };
         Assert.Equal("pending", Step(await Build(f), "anaesthesia-eval").Status);
 
-        f.Evaluation = new EvaluationRow { ResultCode = 1, Result = "Fit for anaesthesia", Evaluator1 = "Dr. Maya Aziz", EvaluatorDate1 = OpDay.AddDays(-2), FromClinic = true };
+        f.Evaluation = new EvaluationRow { ResultCode = 1, Result = "Fit for anaesthesia", Evaluator1 = "Dr. Maya Aziz", EvaluatorDate1 = OpDay.AddDays(-2),
+            FromClinic = true, ConsentTaken = true, NpoPerGuidelines = true };
         var eval = Step(await Build(f), "anaesthesia-eval");
         Assert.Equal("done", eval.Status);
-        Assert.Equal("Fit for anaesthesia", eval.What);
+        Assert.Equal("Fit for anaesthesia · consent taken, NPO per guidelines", eval.What);
         Assert.Equal("Dr. Maya Aziz", eval.Who);
+        Assert.Null(eval.Warning);
+
+        f.Evaluation = new EvaluationRow { ResultCode = 3, Result = "Not fit, deferred", EvaluatorDate1 = OpDay.AddDays(-2) };
+        eval = Step(await Build(f), "anaesthesia-eval");
+        Assert.Equal("pending", eval.Status);
+        Assert.Equal("Unfit for surgery: Not fit, deferred", eval.Warning);
     }
 
     [Fact]
-    public async Task Post_op_note_is_completed_with_an_operative_report()
+    public async Task Admission_waits_on_the_general_consent()
     {
-        var f = new Fake { Operative = new OperativeReportRow { Surgeon = "Dr. Sara Malik", NoteDate = OpDay.AddHours(12) } };
-        var note = Step(await Build(f), "postop-note");
-        Assert.Equal("done", note.Status);
-        Assert.Equal("Completed", note.What);
+        var f = new Fake { Admission = new AdmissionDetailRow { AdmissionNo = 20, AdmissionDate = OpDay.AddDays(-1), RoomId = "STAY ROOM", BedId = "ppppp" } };
+        var admitted = Step(await Build(f), "admitted");
+        Assert.Equal("pending", admitted.Status);
+        Assert.Equal("Room STAY ROOM, bed ppppp · general consent not signed", admitted.What);
+
+        f.Consents.Add(new ConsentRow { ConsentId = 3, ConsentName = "General consent", SignedOn = OpDay.AddDays(-1) });
+        admitted = Step(await Build(f), "admitted");
+        Assert.Equal("done", admitted.Status);
+        Assert.Equal("Room STAY ROOM, bed ppppp", admitted.What);
+
+        f.Consents.Clear();
+        f.Admission = new AdmissionDetailRow { AdmissionNo = 20, AdmissionDate = OpDay.AddDays(-1), RoomId = "W2-201", ConsentTaken = true };
+        Assert.Equal("Room W2-201", Step(await Build(f), "admitted").What);
+    }
+
+    [Fact]
+    public async Task Reception_needs_the_or_to_receive_the_ward_handover()
+    {
+        var core = SampleCore();
+        var f = new Fake
+        {
+            Core = new JourneyCoreRow { ReservationId = 1, AdmissionRequestNo = 10, PatientType = 1, PatientId = 1, OperationDate = OpDay, ConfirmedOn = OpDay.AddDays(-2) },
+            Checklist =
+            {
+                new ChecklistRow { LineItemId = 1, IsYes = false, Comments = "Wristband missing", EndorsedOn = OpDay.AddHours(-6), EndorsedBy = "Nurse A" },
+                new ChecklistRow { LineItemId = 2, IsYes = true, EndorsedOn = OpDay.AddHours(-6), EndorsedBy = "Nurse A" },
+            },
+        };
+        var step = Step(await Build(f), "or-reception");
+        Assert.Equal("pending", step.Status);
+        Assert.Equal("Pre-op checklist: 1 item(s) answered No", step.Warning);
+
+        f.Checklist[0] = new ChecklistRow { LineItemId = 1, IsYes = true, EndorsedOn = OpDay.AddHours(-6), ReceivedOn = OpDay.AddHours(7), ReceivedBy = "Nurse B" };
+        step = Step(await Build(f), "or-reception");
+        Assert.Equal("done", step.Status);
+        Assert.Equal("Nurse B", step.Who);
+        Assert.Contains(step.Sections[0].Fields, x => x.Label == "ID verification" && x.Value == "Verified");
+        _ = core;
+    }
+
+    [Fact]
+    public async Task Holding_area_is_done_when_surgeon_and_anaesthetist_confirm()
+    {
+        var f = new Fake { Safety = new SafetyChecklistRow { DoctorVerifyOn = OpDay.AddHours(8), DoctorVerifyBy = "Dr. Sara Malik" } };
+        Assert.Equal("pending", Step(await Build(f), "holding").Status);
+        f.Safety = new SafetyChecklistRow { DoctorVerifyOn = OpDay.AddHours(8), DoctorVerifyBy = "Dr. Sara Malik",
+            AnaesthetistVerifyOn = OpDay.AddHours(8.2), AnaesthetistVerifyBy = "Dr. Maya Aziz" };
+        f.PreInduction = new PreInductionRow { Npo = true, NpoSince = "Midnight", CreatedOn = OpDay.AddHours(8.3) };
+        var step = Step(await Build(f), "holding");
+        Assert.Equal("done", step.Status);
+        Assert.Null(step.Warning);
+    }
+
+    [Fact]
+    public async Task Intra_procedure_has_five_times_and_is_done_at_room_out()
+    {
+        var f = new Fake { PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(8.5) } };
+        var step = Step(await Build(f), "intra-op");
+        Assert.Equal("pending", step.Status); // surgery has ended, but with room times in HIS the step ends at room out
+        Assert.Equal("Surgery ended, still in theatre", step.What);
+        f.PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(8.5), RoomOut = OpDay.AddHours(11.75) };
+        step = Step(await Build(f), "intra-op");
+        Assert.Equal("done", step.Status);
+        Assert.Equal(OpDay.AddHours(11.75), step.When);
+        var times = step.Sections.Single(s => s.Title == "Times").Rows!;
+        Assert.Equal(["Room time in", "Anaesthesia start", "Surgery start", "Surgery end", "Anaesthesia end", "Room time out"], times.Select(r => r["Time"]));
+        Assert.Contains(step.Sections.Single(s => s.Title == "Durations").Fields, x => x.Label == "In the OR (room in to out)" && x.Value == "195 min");
+        Assert.Null(step.Warning);
+
+        f.PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(9.5), RoomOut = OpDay.AddHours(11.75) }; // in the room after anaesthesia started
+        Assert.Equal("Anaesthesia start is before room time in", Step(await Build(f), "intra-op").Warning);
+    }
+
+    [Fact]
+    public async Task Intra_procedure_is_pending_until_room_out_when_room_times_are_recorded()
+    {
+        var core = SampleCore();
+        var f = new Fake
+        {
+            Core = new JourneyCoreRow { ReservationId = 1, AdmissionRequestNo = 10, PatientType = 1, PatientId = 1, OperationDate = OpDay,
+                TimeStart = "09:00", ActualStart = "09:10", AnesthesiaStart = "08:55" },
+            PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(8.75) },
+        };
+        var step = Step(await Build(f), "intra-op");
+        Assert.Equal("pending", step.Status);
+        Assert.Equal("In surgery", step.What);
+        _ = core;
+    }
+
+    [Fact]
+    public async Task Recovery_is_done_when_the_aldrete_discharge_criteria_are_met()
+    {
+        var f = new Fake { Rounds = { new AldreteRoundRow { Round = 1, Total = 8, At = OpDay.AddHours(11.8) } } };
+        var step = Step(await Build(f), "recovery");
+        Assert.Equal("pending", step.Status);
+        Assert.Equal("Aldrete 8, below 9", step.What);
+
+        f.Rounds.Add(new AldreteRoundRow { Round = 2, Total = 10, At = OpDay.AddHours(12.5) });
+        f.RecoveryNote = new RecoveryNoteRow { DischargeScore = 10, NoteDate = OpDay.AddHours(13), Nurse = "Nurse C", AnalgesiaPlan = "Paracetamol" };
+        step = Step(await Build(f), "recovery");
+        Assert.Equal("done", step.Status);
+        Assert.Equal("Aldrete 10, discharge criteria met", step.What);
+    }
+
+    [Fact]
+    public async Task Ward_handover_needs_the_transfer_and_the_procedure_notes()
+    {
+        var f = new Fake { Operative = new OperativeReportRow { Surgeon = "Dr. Sara Malik", NoteDate = OpDay.AddHours(12), PostOpInstruction = "Routine" } };
+        var step = Step(await Build(f), "ward-handover");
+        Assert.Equal("pending", step.Status);
+        Assert.Equal("Procedure notes written, handover not recorded", step.What);
+
+        f.RecoveryNote = new RecoveryNoteRow { TransferredTo = "Ward", WardNurse = "Nurse D", NoteDate = OpDay.AddHours(13), Nurse = "Nurse C" };
+        step = Step(await Build(f), "ward-handover");
+        Assert.Equal("done", step.Status);
+        Assert.Equal("Handed over to ward", step.What);
+        Assert.Equal("Nurse D", step.Who);
+        Assert.Contains(step.Sections, s => s.Title == "Post-op instructions");
     }
 
     [Fact]
@@ -173,9 +342,10 @@ public sealed class JourneyServiceTests
             },
         };
         var j = await Build(f);
-        Assert.Equal("done", Step(j, "or-labs").Status);
+        var checks = Step(j, "coordinator").Sections.Single(s => s.Title == "Checks").Rows!;
+        Assert.Equal("Done", checks.Single(r => r["Check"] == "Labs and radiology")["Status"]);
         Assert.Equal("done", Step(j, "postop-labs").Status);
-        Assert.Contains(Step(j, "or-arrived").Sections, s => s.Title == "Pre-op vitals");
+        Assert.Contains(Step(j, "or-reception").Sections, s => s.Title == "Pre-op vitals");
         Assert.Equal("done", Step(j, "postop-vitals").Status);
 
         var hb = j.Comparison.Single(c => c.Key == "HB");
@@ -194,7 +364,7 @@ public sealed class JourneyServiceTests
     public async Task Pre_op_labs_without_results_are_pending()
     {
         var f = new Fake { Orders = { new LabOrderRow { OrderNo = 1, OrderDate = OpDay.AddDays(-1).AddHours(7), Status = 1 } } };
-        Assert.Equal("pending", Step(await Build(f), "or-labs").Status);
+        Assert.Contains("1 lab order(s) awaiting results", Step(await Build(f), "coordinator").What);
     }
 
     private static JourneyStep Step(JourneyDto j, string id) => j.Steps.Single(s => s.Id == id);

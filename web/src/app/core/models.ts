@@ -13,7 +13,8 @@ export interface DoctorRow {
   upcomingOperations: number;
 }
 
-export interface DoctorList { from: string; to: string; doctors: DoctorRow[]; }
+/** One page of doctors; total is how many match the search in all. */
+export interface DoctorList { from: string; to: string; doctors: DoctorRow[]; total: number; page: number; pageSize: number; }
 
 // ── The doctor dashboard (issue #1). Times are local date-times as HIS gives them, without a time zone. ──
 
@@ -113,17 +114,15 @@ export interface OrTimeGroup {
 
 export interface OrTimeSection { overall: OrTimeGroup; bySurgeon: OrTimeGroup[]; byProcedure: OrTimeGroup[]; }
 
-export interface Dashboard {
+export interface AttentionSection { items: AttentionItem[]; critical: number; high: number; normal: number; }
+
+/** The dashboard header; each section has its own request (dashboard/attention, /recovery, /surgeries, /disruptions, /or-time). */
+export interface DashboardHeader {
   doctor: { doctorId: number; name: string };
   from: string;
   to: string;
   generatedAt: string;
   settings: DashboardSettings;
-  attention: { items: AttentionItem[]; critical: number; high: number; normal: number };
-  recovery: RecoveryPatient[];
-  surgeries: SurgeryCard[];
-  disruptions: DisruptionSection;
-  orTime: OrTimeSection;
 }
 
 // ── Patient list (issue #3) ──
@@ -137,6 +136,8 @@ export interface StageMarker {
   when: string | null;
   who: string | null;
   detail: string | null;
+  /** Something that stops the patient going ahead as planned (unfit, rejected by the insurer). */
+  warning?: string | null;
 }
 
 export interface PatientRow {
@@ -160,6 +161,20 @@ export interface PatientRow {
   waitHours: number | null;
   waitWarning: boolean;
   currentStage: string | null;
+  /** As the journey header shows them; filled for the rows on the page. */
+  details: PatientDetails | null;
+}
+
+export interface PatientDetails {
+  diagnosis: string | null;
+  ward: string | null;
+  bed: string | null;
+  surgeon: string | null;
+  anaesthetist: string | null;
+  asa: string | null;
+  allergies: string | null;
+  surgeryStart: string | null;
+  surgeryEnd: string | null;
 }
 
 export interface PatientList {
@@ -171,6 +186,10 @@ export interface PatientList {
   settings: { waitThresholdHours: Record<string, number> };
   theatres: string[];
   patients: PatientRow[];
+  /** All patients that match, across the pages. */
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
 // ── Detailed journey (issue #4) ──
@@ -233,6 +252,10 @@ export interface JourneyStep {
   what: string | null;
   missingMessage: string | null;
   sections: JourneySection[];
+  /** Something that stops the patient going ahead as planned (unfit, rejected approval, times out of order). */
+  warning?: string | null;
+  /** A step after the OR flow (post-op vitals and labs). */
+  afterSurgery?: boolean;
 }
 
 export interface Journey {

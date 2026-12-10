@@ -47,17 +47,25 @@ public static class Endpoints
 
         app_.MapGet("/health", async (HisDb his, CancellationToken ct) =>
         {
-            var (ok, error) = await his.PingAsync(ct);
+            var c = await his.CheckAsync(ct);
             return new
             {
                 App = "OR Tracker",
                 Version = typeof(Endpoints).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev",
-                His = new { Configured = his.IsConfigured, Reachable = ok, Error = error, his.SetupId, his.ProjectId },
+                His = new
+                {
+                    Configured = his.IsConfigured, c.Reachable, c.Error, his.SetupId, his.ProjectId,
+                    // Where the connection lands: the database must be the HIS one (HisTablesFound), with SENTRY on the same server.
+                    ConnectedServer = c.Server, ConnectedDatabase = c.Database, ConnectedLogin = c.Login, c.HisTablesFound, c.SentryFound,
+                    c.MissingPermissions, // grants the login lacks (SELECT on a table, EXECUTE on a function)
+                },
             };
         });
 
         // Doctors with admission request counts for a period (default: the current week, Sunday to Saturday).
-        app_.MapGet("/doctors", async (string? from, string? to, DoctorQueries doctors, CancellationToken ct) =>
+        // Search (doctor, specialty or clinic), sort and paging are done in SQL: page 1, 10 a page, most surgical requests first by default.
+        app_.MapGet("/doctors", async (string? from, string? to, string? q, string? sort, bool? desc, int? page, int? pageSize,
+            DoctorQueries doctors, CancellationToken ct) =>
         {
             var today = DateOnly.FromDateTime(DateTime.Today);
             var sunday = today.AddDays(-(int)today.DayOfWeek);
@@ -65,14 +73,28 @@ public static class Endpoints
             var t = ParseDate(to, "to") ?? (from is null ? sunday.AddDays(6) : f.AddDays(6));
             if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
             if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
-            var rows = await doctors.ListAsync(f, t, ct);
-            return new { From = f.ToString("yyyy-MM-dd"), To = t.ToString("yyyy-MM-dd"), Doctors = rows };
+            var key = sort ?? "admissionRequests";
+            if (!DoctorQueries.SortColumns.ContainsKey(key)) throw AppError.Invalid("Unknown sort column.");
+            var size = pageSize ?? 10;
+            if (size is < 1 or > 100) throw AppError.Invalid("The page size must be between 1 and 100.");
+            var p = Math.Max(1, page ?? 1);
+            var term = q?.Trim();
+            if (term is { Length: > 100 }) throw AppError.Invalid("The search is too long.");
+            var result = await doctors.ListAsync(f, t, term, key, desc ?? true, p, size, ct);
+            if (result.Doctors.Count == 0 && p > 1) // past the last page (the list shrank): the first page instead
+                result = await doctors.ListAsync(f, t, term, key, desc ?? true, p = 1, size, ct);
+            return new
+            {
+                From = f.ToString("yyyy-MM-dd"), To = t.ToString("yyyy-MM-dd"),
+                Doctors = result.Doctors, result.Total, Page = p, PageSize = size,
+            };
         });
 
         // The dashboard of one doctor (issue #1). The admin names the doctor ("view as doctor"); every view is logged, as it shows patient data.
-        // Default period: the last 7 days, today included. The period covers surgeries, cancellations and OR time; the rest is as of now.
-        app_.MapGet("/dashboard", async (int? doctorId, string? from, string? to, ClaimsPrincipal user, IDashboardQueries his, DashboardService dashboard,
-            ILoggerFactory logs, CancellationToken ct) =>
+        // Default period: the last 7 days, today included. The period covers surgeries, cancellations, OR time and the lab results to review; the rest is as of now.
+        // The page asks for the header first and each section on its own request, so a slow HIS query holds up only its own section.
+        static async Task<(DoctorInfo Doctor, DateOnly From, DateOnly To)> DashboardArgs(int? doctorId, string? from, string? to,
+            IDashboardQueries his, CancellationToken ct)
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
             var today = DateOnly.FromDateTime(DateTime.Today);
@@ -81,18 +103,62 @@ public static class Endpoints
             if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
             if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
             var doctor = await his.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
+            return (doctor, f, t);
+        }
+
+        app_.MapGet("/dashboard", async (int? doctorId, string? from, string? to, ClaimsPrincipal user, IDashboardQueries his,
+            DashboardService dashboard, ILoggerFactory logs, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
             logs.CreateLogger("OrTracker.Audit").LogInformation(
                 "AUDIT dashboard viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), period {From} to {To}",
                 user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, f, t);
-            return await dashboard.BuildAsync(doctor, f, t, ct);
+            return new
+            {
+                Doctor = new OrTracker.Api.Dashboard.DoctorRef(doctor.DoctorId, doctor.DoctorName), From = f.ToString("yyyy-MM-dd"), To = t.ToString("yyyy-MM-dd"),
+                GeneratedAt = DateTime.Now, dashboard.Settings,
+            };
+        });
+        app_.MapGet("/dashboard/attention", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
+            return await dashboard.AttentionAsync(doctor, f, t, DateTime.Now, ct);
+        });
+        app_.MapGet("/dashboard/recovery", async (int? doctorId, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+            await dashboard.RecoveryAsync((await DashboardArgs(doctorId, null, null, his, ct)).Doctor, DateTime.Now, ct));
+        app_.MapGet("/dashboard/surgeries", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
+            return await dashboard.SurgeryCardsAsync(doctor, f, t, ct);
+        });
+        app_.MapGet("/dashboard/disruptions", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
+            return await dashboard.DisruptionsAsync(doctor, f, t, ct);
+        });
+        app_.MapGet("/dashboard/or-time", async (int? doctorId, string? from, string? to, IDashboardQueries his, DashboardService dashboard, CancellationToken ct) =>
+        {
+            var (doctor, f, t) = await DashboardArgs(doctorId, from, to, his, ct);
+            return await dashboard.OrTimeAsync(doctor, f, t, ct);
         });
 
         // Patient list with stage strip (issue #3). Admin names the doctor; every view is logged.
         app_.MapGet("/patients", async (int? doctorId, string? from, string? to, string? tab, string? stage, string? theatre,
-            bool? emergency, string? q, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
+            bool? emergency, string? q, int? page, int? pageSize, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
             ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
+            // Search: an MRN, admission request number or admission number, digits only (looked up in HIS).
+            int? number = null;
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                if (!int.TryParse(q.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n <= 0)
+                    throw AppError.Invalid("Search by MRN, admission request number or admission number (digits only).");
+                number = n;
+            }
+            var size = pageSize ?? 10;
+            if (size is < 1 or > 100) throw AppError.Invalid("Pick a page size from 1 to 100.");
+            var pageNo = Math.Max(1, page ?? 1);
             var today = DateOnly.FromDateTime(DateTime.Today);
             var t = ParseDate(to, "to") ?? today;
             var f = ParseDate(from, "from") ?? t.AddDays(-6);
@@ -103,7 +169,7 @@ public static class Endpoints
             logs.CreateLogger("OrTracker.Audit").LogInformation(
                 "AUDIT patients viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), tab {Tab}, period {From} to {To}",
                 user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, which, f, t);
-            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, q, ct);
+            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, number, pageNo, size, ct);
         });
 
         // Detailed journey of one OR reservation (issue #4). The reservation must be one of the doctor's patients; every view is logged.
@@ -117,6 +183,17 @@ public static class Endpoints
                 "AUDIT journey viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), reservation {ReservationId}",
                 user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, reservationId);
             return await journey.BuildAsync(doctorId.Value, reservationId.Value, ct);
+        });
+
+        // Surgery planning board: the doctor's open surgery requests, from the insurer's approval to ready for surgery. As of now.
+        app_.MapGet("/planning", async (int? doctorId, ClaimsPrincipal user, IDashboardQueries doctors, OrTracker.Api.Planning.PlanningService planning,
+            ILoggerFactory logs, CancellationToken ct) =>
+        {
+            if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
+            var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
+            logs.CreateLogger("OrTracker.Audit").LogInformation(
+                "AUDIT planning viewed: user {User} viewing as doctor {DoctorId} ({DoctorName})", user.Identity?.Name, doctor.DoctorId, doctor.DoctorName);
+            return await planning.BuildAsync(doctor, ct);
         });
     }
 

@@ -1,28 +1,23 @@
-import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { Component, computed, effect, ElementRef, HostListener, inject, signal, untracked, viewChild } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
-import { Journey } from '../core/models';
+import { Journey, JourneyStep, StageStatus } from '../core/models';
 import { Viewing } from '../core/viewing';
 import { fmtDate, fmtDateTime } from '../shared/format';
 import { StageStrip, StripStage } from '../shared/stage-strip';
 
+/** Where the chosen journey view (list or wizard) is kept between visits. */
+const VIEW_KEY = 'ortracker.journeyView';
+
 /** Issue #4: one patient's full timeline and pre-op vs post-op comparison. */
 @Component({
   selector: 'v-journey',
-  imports: [RouterLink, StageStrip],
+  host: { '[class.wiz-fill]': "view() === 'wizard' && !!data()" },
+  imports: [RouterLink, StageStrip, NgTemplateOutlet],
   template: `
-    <div class="head">
-      <div>
-        <h1>Journey</h1>
-        @if (viewing.doctor(); as d) {
-          <p class="muted">Detailed timeline for a patient of <strong>{{ d.name }}</strong>.</p>
-        }
-      </div>
-      <a class="btn" routerLink="/patients">Back to patients</a>
-    </div>
-
     @if (!viewing.doctor()) {
       <div class="card"><p class="notice warn">Pick a doctor on the <a routerLink="/doctors">Doctors</a> page first.</p></div>
     } @else if (!reservationId()) {
@@ -32,69 +27,124 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
       @if (busy() && !data()) { <p class="muted">Loading journey from HIS…</p> }
 
       @if (data(); as j) {
-        <section class="card graph" aria-labelledby="h-graph">
-          <div class="sec-head"><h2 id="h-graph">Patient journey</h2><span class="faint">Select a step to see it below</span></div>
-          <v-stage-strip [stages]="flowStages()" [interactive]="true" [selected]="openId()" (pick)="goTo($event)" />
-        </section>
+        @if (view() === 'wizard') {
+          <!-- Wizard: a one-line patient bar (details on demand), then one step at a time. -->
+          <header class="pt-bar" aria-labelledby="h-patient">
+            <div class="pt-line">
+              <h1 id="h-patient" class="pt-name">{{ j.header.patientName || 'Patient ' + j.header.patientId }}</h1>
+              <span class="faint">MRN {{ j.header.mrn || j.header.patientId }}@if (j.header.ageYears !== null || j.header.sex) { · {{ j.header.ageYears ?? '—' }}{{ j.header.sex ? ', ' + j.header.sex : '' }} }</span>
+              @for (p of procs(j.header.procedures); track $index) {
+                <span class="proc sm">@if (p.code) {<span class="proc-code">{{ p.code }}</span>}<strong class="proc-name">{{ p.name }}</strong></span>
+              }
+              <span class="faint">{{ j.header.theatre || 'Theatre not recorded' }} · {{ date(j.header.orDate) }}</span>
+              @if (j.header.priority) { <span class="chip" [class.bad]="j.header.priority === 'Emergency'" [class.info]="j.header.priority !== 'Emergency'">{{ j.header.priority }}</span> }
+            </div>
+            <div class="pt-actions">
+              <button type="button" class="btn sm" (click)="showFacts.set(!showFacts())" [attr.aria-expanded]="showFacts()" aria-controls="pt-facts">
+                Patient details <span aria-hidden="true">{{ showFacts() ? '▴' : '▾' }}</span></button>
+              <ng-container *ngTemplateOutlet="viewToggle" />
+            </div>
+            @if (showFacts()) { <div id="pt-facts"><ng-container *ngTemplateOutlet="facts; context: { $implicit: j }" /></div> }
+          </header>
 
-        <section class="card header" aria-labelledby="h-patient">
-          <div class="sec-head">
+          <section class="card wizard" aria-labelledby="h-wiz">
+            <v-stage-strip [stages]="wizardStages()" [interactive]="true" [selected]="wizStep()?.id ?? null" (pick)="wizGo($event)" />
+            @if (wizStep(); as w) {
+              <div class="wiz-head" [class]="w.status">
+                <span class="num" aria-hidden="true">{{ w.step?.number ?? '' }}</span>
+                <div class="body">
+                  <h2 id="h-wiz">{{ w.title }}</h2>
+                  @if (w.step; as s) {
+                    @if (s.warning) { <span class="chip bad">{{ s.warning }}</span> }
+                    <span>
+                      @if (s.status === 'missing') { <span class="chip warn">{{ s.missingMessage }}</span> }
+                      @else if (s.status === 'pending') { <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span> }
+                      @else { <span class="chip good">Done</span> <span class="muted">{{ s.what || 'Recorded in HIS' }}</span> }
+                    </span>
+                    <span class="faint small">@if (s.when) { {{ dateTime(s.when) }} } @if (s.who) { · {{ s.who }} }</span>
+                  } @else {
+                    <span class="faint small">After surgery: post-op vitals, labs and pre-op vs post-op</span>
+                  }
+                </div>
+              </div>
+              <div class="wiz-body">
+                @if (w.step; as s) {
+                  @if (s.sections.length) { <ng-container *ngTemplateOutlet="stepDetail; context: { $implicit: s }" /> }
+                  @else { <p class="empty">{{ s.missingMessage || 'No details recorded in HIS for this step.' }}</p> }
+                } @else {
+                  <!-- Post-Op: every step after surgery, then the comparison, on one page. -->
+                  @for (s of postOpSteps(); track s.id) {
+                    <section class="po" [class]="s.status" [attr.aria-labelledby]="'po-' + s.id">
+                      <div class="po-head">
+                        <span class="po-dot" aria-hidden="true"></span>
+                        <div class="body">
+                          <h3 [id]="'po-' + s.id">{{ s.title }}</h3>
+                          <span>
+                            @if (s.status === 'missing') { <span class="chip warn">{{ s.missingMessage }}</span> }
+                            @else if (s.status === 'pending') { <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span> }
+                            @else { <span class="chip good">Done</span> <span class="muted">{{ s.what || 'Recorded in HIS' }}</span> }
+                          </span>
+                          <span class="faint small">@if (s.when) { {{ dateTime(s.when) }} } @if (s.who) { · {{ s.who }} }</span>
+                        </div>
+                      </div>
+                      @if (s.sections.length) { <div class="po-detail"><ng-container *ngTemplateOutlet="stepDetail; context: { $implicit: s }" /></div> }
+                    </section>
+                  }
+                  <section class="po" aria-labelledby="po-compare">
+                    <div class="po-head"><span class="po-dot" aria-hidden="true"></span>
+                      <div class="body"><h3 id="po-compare">Pre-op vs post-op</h3><span class="faint small">Latest value on each side of surgery</span></div></div>
+                    <ng-container *ngTemplateOutlet="comparison; context: { $implicit: j }" />
+                  </section>
+                }
+              </div>
+              <footer class="wiz-nav">
+                <button type="button" class="btn" (click)="wizMove(-1)" [disabled]="wizIndex() === 0">
+                  ‹ Previous<span class="nav-name">{{ navName(-1) }}</span></button>
+                <span class="faint small hint">← → keys move between steps</span>
+                <button type="button" class="btn primary" (click)="wizMove(1)" [disabled]="wizIndex() >= wizardStages().length - 1">
+                  Next<span class="nav-name">{{ navName(1) }}</span>&nbsp;›</button>
+              </footer>
+            }
+          </section>
+        } @else {
+        <header class="patient-top" aria-labelledby="h-patient">
+          <div class="pt-head">
             <div>
-              <h2 id="h-patient">{{ j.header.patientName || 'Patient ' + j.header.patientId }}</h2>
-              <p class="faint">MRN {{ j.header.mrn || j.header.patientId }}
+              <h1 id="h-patient">{{ j.header.patientName || 'Patient ' + j.header.patientId }}</h1>
+              <p class="faint pt-meta">MRN {{ j.header.mrn || j.header.patientId }}
                 @if (j.header.ageYears !== null || j.header.sex) { · {{ j.header.ageYears ?? '—' }}{{ j.header.sex ? ', ' + j.header.sex : '' }} }
                 @if (j.header.admissionNumber) { · Adm {{ j.header.admissionNumber }} }
               </p>
             </div>
-            @if (j.header.priority) { <span class="chip" [class.bad]="j.header.priority === 'Emergency'" [class.info]="j.header.priority !== 'Emergency'">{{ j.header.priority }}</span> }
+            <div class="pt-actions">
+              @if (j.header.priority) { <span class="chip" [class.bad]="j.header.priority === 'Emergency'" [class.info]="j.header.priority !== 'Emergency'">{{ j.header.priority }}</span> }
+              <ng-container *ngTemplateOutlet="viewToggle" />
+            </div>
           </div>
-          <dl class="kv">
-            <dt>Diagnosis</dt><dd>{{ j.header.diagnosis || 'Not recorded' }}</dd>
-            <dt>Procedure(s)</dt><dd>{{ j.header.procedures || 'Not recorded' }}</dd>
-            <dt>Theatre</dt><dd>{{ j.header.theatre || 'Not recorded' }} · {{ date(j.header.orDate) }}</dd>
-            <dt>Ward / bed</dt><dd>{{ wardBed(j.header.ward, j.header.bed) }}</dd>
-            <dt>Surgeon</dt><dd>{{ j.header.primarySurgeon || 'Not recorded' }}</dd>
-            <dt>Anaesthetist</dt><dd>{{ j.header.anaesthetist || 'Not recorded' }} · ASA {{ j.header.asa || '—' }}</dd>
-            <dt>Allergies</dt><dd>{{ j.header.allergies || 'Not recorded in pre-anaesthesia' }}</dd>
-            <dt>Surgery</dt><dd>{{ dateTime(j.header.surgeryStart) }} – {{ dateTime(j.header.surgeryEnd) }}</dd>
-          </dl>
+          <ng-container *ngTemplateOutlet="facts; context: { $implicit: j }" />
+        </header>
+
+        <!-- Pinned below the top bar while the steps scroll, so any step is one click away. -->
+        <section class="card graph" #graph aria-labelledby="h-graph">
+          <div class="sec-head"><h2 id="h-graph">Patient journey</h2><span class="faint">{{ j.header.patientName || 'Patient ' + j.header.patientId }} · select a step to see it below</span></div>
+          <v-stage-strip [stages]="flowStages()" [interactive]="true" [selected]="openId()" (pick)="goTo($event)" />
         </section>
 
         <section class="card" aria-labelledby="h-cmp">
           <div class="sec-head"><h2 id="h-cmp">Pre-op vs post-op</h2><span class="faint">Latest value on each side of surgery</span></div>
-          <div class="table-wrap">
-            <table class="data cmp">
-              <thead><tr><th>Measure</th><th>Pre-op</th><th></th><th>Post-op</th><th>Change</th></tr></thead>
-              <tbody>
-                @for (c of j.comparison; track c.key) {
-                  <tr [class.hi]="c.highlight">
-                    <td>{{ c.label }} @if (c.unit) { <span class="faint">{{ c.unit }}</span> }</td>
-                    <td>{{ c.preValue ?? '—' }}
-                      @if (c.preAt) { <div class="faint small">{{ dateTime(c.preAt) }}</div> }
-                    </td>
-                    <td class="arrow" aria-hidden="true">→</td>
-                    <td>{{ c.postValue ?? '—' }}
-                      @if (c.postAt) { <div class="faint small">{{ dateTime(c.postAt) }}</div> }
-                    </td>
-                    <td [class.up]="c.direction === 'up'" [class.down]="c.direction === 'down'">
-                      {{ c.change || c.detail || '—' }}
-                    </td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
+          <ng-container *ngTemplateOutlet="comparison; context: { $implicit: j }" />
         </section>
 
         <section class="timeline" aria-label="Journey steps">
           <h2 class="flow-head">OR flow</h2>
           @for (s of j.steps; track s.id) {
-            @if (s.number === afterSurgeryFrom) { <h2 class="flow-head">After surgery</h2> }
+            @if (s.id === firstAfterId()) { <h2 class="flow-head" id="step-postop">After surgery</h2> }
             <article class="card step" [id]="'step-' + s.id" [class]="s.status" [class.open]="openId() === s.id">
               <button type="button" class="step-head" (click)="toggle(s.id)" [attr.aria-expanded]="openId() === s.id">
                 <span class="num">{{ s.number }}</span>
                 <span class="body">
                   <strong>{{ s.title }}</strong>
+                  @if (s.warning) { <span class="chip bad">{{ s.warning }}</span> }
                   @if (s.status === 'missing') {
                     <span class="chip warn">{{ s.missingMessage }}</span>
                   } @else if (s.status === 'pending') {
@@ -107,47 +157,159 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
                 <span class="chev" aria-hidden="true">{{ openId() === s.id ? '▾' : '▸' }}</span>
               </button>
               @if (openId() === s.id && s.sections.length) {
-                <div class="detail">
-                  @for (sec of s.sections; track sec.title) {
-                    <div class="block">
-                      <h3>{{ sec.title }}</h3>
-                      @if (sec.fields.length) {
-                        <dl class="kv small">
-                          @for (f of sec.fields; track f.label) {
-                            @if (f.value) { <dt>{{ f.label }}</dt><dd>{{ f.value }}</dd> }
-                          }
-                        </dl>
-                      }
-                      @if (sec.rows?.length) {
-                        <div class="table-wrap">
-                          <table class="data">
-                            <thead><tr>@for (k of keys(sec.rows![0]); track k) { <th>{{ k }}</th> }</tr></thead>
-                            <tbody>
-                              @for (row of sec.rows!; track $index) {
-                                <tr>@for (k of keys(row); track k) { <td>{{ row[k] || '—' }}</td> }</tr>
-                              }
-                            </tbody>
-                          </table>
-                        </div>
-                      }
-                    </div>
-                  }
-                </div>
+                <div class="detail"><ng-container *ngTemplateOutlet="stepDetail; context: { $implicit: s }" /></div>
               }
             </article>
           }
         </section>
+        }
       }
     }
+
+    <ng-template #viewToggle>
+      <div class="seg" role="group" aria-label="Journey view">
+        <button type="button" [class.on]="view() === 'list'" [attr.aria-pressed]="view() === 'list'" (click)="setView('list')" title="All steps in one list">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>List</button>
+        <button type="button" [class.on]="view() === 'wizard'" [attr.aria-pressed]="view() === 'wizard'" (click)="setView('wizard')" title="One step at a time">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.5 12h9M13 8.5l3.5 3.5-3.5 3.5"/></svg>Wizard</button>
+      </div>
+    </ng-template>
+
+    <ng-template #facts let-j>
+      <dl class="facts">
+        <div class="wide"><dt>Procedure(s)</dt>
+        <dd>
+          @for (p of procs(j.header.procedures); track $index) {
+            <span class="proc">@if (p.code) {<span class="proc-code">{{ p.code }}</span>}<strong class="proc-name">{{ p.name }}</strong></span>
+          } @empty { Not recorded }
+        </dd></div>
+        <div><dt>Diagnosis</dt><dd>{{ j.header.diagnosis || 'Not recorded' }}</dd></div>
+        <div><dt>Theatre</dt><dd>{{ j.header.theatre || 'Not recorded' }} · {{ date(j.header.orDate) }}</dd></div>
+        <div><dt>Ward / bed</dt><dd>{{ wardBed(j.header.ward, j.header.bed) }}</dd></div>
+        <div><dt>Surgeon</dt><dd>{{ j.header.primarySurgeon || 'Not recorded' }}</dd></div>
+        <div><dt>Anaesthetist</dt><dd>{{ j.header.anaesthetist || 'Not recorded' }} · ASA {{ j.header.asa || '—' }}</dd></div>
+        <div><dt>Allergies</dt><dd>{{ j.header.allergies || 'Not recorded in pre-anaesthesia' }}</dd></div>
+        <div><dt>Surgery</dt><dd>{{ dateTime(j.header.surgeryStart) }} – {{ dateTime(j.header.surgeryEnd) }}</dd></div>
+        @if (j.header.admissionNumber) { <div><dt>Admission</dt><dd>{{ j.header.admissionNumber }}</dd></div> }
+      </dl>
+    </ng-template>
+
+    <ng-template #comparison let-j>
+      <div class="table-wrap">
+        <table class="data cmp">
+          <thead><tr><th>Measure</th><th>Pre-op</th><th></th><th>Post-op</th><th>Change</th></tr></thead>
+          <tbody>
+            @for (c of j.comparison; track c.key) {
+              <tr [class.hi]="c.highlight">
+                <td>{{ c.label }} @if (c.unit) { <span class="faint">{{ c.unit }}</span> }</td>
+                <td>{{ c.preValue ?? '—' }}
+                  @if (c.preAt) { <div class="faint small">{{ dateTime(c.preAt) }}</div> }
+                </td>
+                <td class="arrow" aria-hidden="true">→</td>
+                <td>{{ c.postValue ?? '—' }}
+                  @if (c.postAt) { <div class="faint small">{{ dateTime(c.postAt) }}</div> }
+                </td>
+                <td [class.up]="c.direction === 'up'" [class.down]="c.direction === 'down'">
+                  {{ c.change || c.detail || '—' }}
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </ng-template>
+
+    <ng-template #stepDetail let-s>
+      @for (sec of s.sections; track sec.title) {
+        <div class="block">
+          <h3>{{ sec.title }}</h3>
+          @if (sec.fields.length) {
+            <dl class="kv small">
+              @for (f of sec.fields; track f.label) {
+                @if (f.value) { <dt>{{ f.label }}</dt><dd>{{ f.value }}</dd> }
+              }
+            </dl>
+          }
+          @if (sec.rows?.length) {
+            <div class="table-wrap">
+              <table class="data">
+                <thead><tr>@for (k of keys(sec.rows[0]); track k) { <th>{{ k }}</th> }</tr></thead>
+                <tbody>
+                  @for (row of sec.rows; track $index) {
+                    <tr>@for (k of keys(row); track k) { <td>{{ row[k] || '—' }}</td> }</tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        </div>
+      }
+    </ng-template>
   `,
   styles: `
-    h1 { margin: 0 0 4px; }
-    .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+    .patient-top { margin: 0 0 16px; }
+    .pt-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .pt-head h1 { margin: 0 0 2px; }
+    .pt-meta { margin: 0; }
+    .pt-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    /* List / wizard switch */
+    .seg button { display: inline-flex; align-items: center; gap: 6px; }
+    .btn.sm { padding: 4px 10px; font-size: 12.5px; }
+    /* Wizard: a compact patient bar */
+    .pt-bar { display: grid; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-solid);
+              grid-template-columns: 1fr auto; align-items: center; }
+    .pt-bar > #pt-facts { grid-column: 1 / -1; border-top: 1px solid var(--border); }
+    .pt-line { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; min-width: 0; font-size: 13px; }
+    .pt-name { margin: 0; font-size: 17px; }
+    .proc.sm { margin: 0; padding: 1px 8px; font-size: 12.5px; }
+    .wizard { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+    .wiz-head { display: grid; grid-template-columns: 36px 1fr; gap: 12px; align-items: start; padding-top: 12px; border-top: 1px solid var(--border); }
+    .wiz-head h2 { margin: 0; }
+    .wiz-head.missing .num { background: var(--surface-2); color: var(--text-3); }
+    .wiz-head.done .num { background: var(--good); color: var(--on-good); }
+    .wiz-head.pending .num { background: var(--warn); color: var(--on-warn); }
+    .wiz-body { display: grid; gap: 14px; min-height: 120px; padding-left: 48px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+    .wiz-body .block h3 { margin-top: 0; }
+    /* The buttons stay in view at the bottom of the window while a long step scrolls under them. */
+    .wiz-nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+               position: sticky; bottom: 0; z-index: 2; margin: 0 -20px -18px; padding: 12px 20px;
+               border-top: 1px solid var(--border); border-radius: 0 0 var(--radius) var(--radius);
+               background: var(--surface-solid); box-shadow: 0 -6px 16px -10px rgba(0, 0, 0, .25); }
+    /* A short step still has its buttons at the bottom of the window: the wizard card fills the page down to it. */
+    :host(.wiz-fill) { flex: 1; margin-bottom: calc(-1 * var(--main-pad-b, 0px)); }
+    :host(.wiz-fill) .wizard { flex: 1; margin-bottom: 0; display: flex; flex-direction: column; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+    :host(.wiz-fill) .wizard > * { min-width: 0; }
+    :host(.wiz-fill) .wiz-body { flex: 1; align-content: start; }
+    :host(.wiz-fill) .wiz-nav { margin-top: auto; border-radius: 0; }
+    .wiz-nav button:disabled { opacity: .45; cursor: default; }
+    .wiz-nav .btn { gap: 0; }
+    .po { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding-bottom: 14px; border-bottom: 1px dashed var(--border); }
+    .po:last-child { border-bottom: 0; padding-bottom: 0; }
+    .po-head { display: grid; grid-template-columns: 36px 1fr; gap: 12px; align-items: start; margin-left: -48px; }
+    .po-dot { justify-self: center; margin-top: 5px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface-2); }
+    .po.done .po-dot { background: var(--good); border-color: var(--good); }
+    .po.pending .po-dot { background: var(--warn); border-color: var(--warn); }
+    .po.missing .po-dot { border-style: dashed; }
+    .po-head h3 { margin: 0; }
+    .po-detail { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+    .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
+    dl.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 10px 20px; margin: 12px 0 0; }
+    dl.facts > div { min-width: 0; }
+    dl.facts > div.wide { grid-column: 1 / -1; }
+    dl.facts dt { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--text-3); margin-bottom: 2px; }
+    dl.facts dd { margin: 0; font-size: 13.5px; overflow-wrap: anywhere; }
     .sec-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
     .sec-head h2 { margin: 0; }
-    .graph .sec-head { margin-bottom: 8px; }
-    .header .kv { margin-top: 8px; }
-    .step { scroll-margin-top: 72px; }
+    .graph .sec-head { margin-bottom: 4px; }
+    /* Pinned just below the shell's top bar (--ctx-h, set by the shell) while the page scrolls. */
+    .graph { position: sticky; top: var(--ctx-h, 63px); z-index: 5; background: var(--surface-solid); box-shadow: 0 8px 18px -10px rgba(15, 23, 42, .35); padding-top: 12px; padding-bottom: 8px; }
+    .graph .sec-head h2 { font-size: 15px; }
+    /* The procedure is what the journey is about: its name stands out, the HIS code stays small beside it. */
+    .proc { display: inline-flex; align-items: baseline; gap: 6px; margin: 0 6px 4px 0; padding: 3px 10px; border-radius: 6px;
+            background: var(--accent-soft); color: var(--accent-strong); }
+    .proc-name { font-size: 1.05em; font-weight: 700; }
+    .proc-code { font-size: .8em; opacity: .75; font-variant-numeric: tabular-nums; }
+
     .small { font-size: 12.5px; }
     .cmp tr.hi td { background: var(--warn-soft); }
     .cmp .arrow { color: var(--text-3); width: 2rem; text-align: center; }
@@ -162,8 +324,8 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
     .num { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 12px;
            background: var(--accent-soft); color: var(--accent-strong); }
     .step.missing .num { background: var(--surface-2); color: var(--text-3); }
-    .step.done .num { background: var(--good); color: #fff; }
-    .step.pending .num { background: var(--warn); color: #fff; }
+    .step.done .num { background: var(--good); color: var(--on-good); }
+    .step.pending .num { background: var(--warn); color: var(--on-warn); }
     .flow-head { margin: 10px 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); }
     .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .chev { color: var(--text-3); padding-top: 4px; }
@@ -171,14 +333,16 @@ import { StageStrip, StripStage } from '../shared/stage-strip';
     .block h3 { margin: 12px 0 8px; }
     @media (max-width: 640px) {
       .detail { padding-left: 16px; }
+      .pt-bar { grid-template-columns: 1fr; }
+      .wiz-body { padding-left: 0; }
+      .po-head { margin-left: 0; }
+      .wiz-nav .nav-name, .wiz-nav .hint { display: none; }
       .step-head { grid-template-columns: 28px 1fr auto; gap: 8px; }
       .cmp { font-size: 13px; }
     }
   `,
 })
 export class JourneyPage {
-  /** Steps 1–15 are the OR flow; from here on, what happens after surgery. */
-  readonly afterSurgeryFrom = 16;
   private api = inject(Api);
   private route = inject(ActivatedRoute);
   viewing = inject(Viewing);
@@ -189,10 +353,34 @@ export class JourneyPage {
   data = signal<Journey | null>(null);
   openId = signal<string | null>(null);
 
-  /** The OR flow steps as the graph's dots (the steps after surgery are listed below, not drawn). */
-  flowStages = computed<StripStage[]>(() =>
-    (this.data()?.steps ?? []).filter(s => s.number < this.afterSurgeryFrom)
-      .map(s => ({ id: s.id, label: s.title, status: s.status, when: s.when, who: s.who, detail: s.what ?? s.missingMessage })));
+  /** List: every step on one page. Wizard: one step at a time. The choice is kept for the next visit. */
+  view = signal<'list' | 'wizard'>(localStorage.getItem(VIEW_KEY) === 'wizard' ? 'wizard' : 'list');
+  /** Wizard: the full patient details under the one-line bar. */
+  showFacts = signal(false);
+  wizIndex = signal(0);
+
+  /** The steps after surgery (recovery, post-op vitals and labs). */
+  postOpSteps = computed(() => (this.data()?.steps ?? []).filter(s => s.afterSurgery));
+  /** The first step after the OR flow, where the list puts its "After surgery" heading. */
+  firstAfterId = computed(() => this.postOpSteps()[0]?.id ?? null);
+
+  /** The OR flow steps, then one "Post-Op" step for everything after surgery; the same dots in the list graph and the wizard. */
+  wizardStages = computed<(StripStage & { title: string; step: JourneyStep | null })[]>(() => {
+    const j = this.data();
+    if (!j) return [];
+    const flow = j.steps.filter(s => !s.afterSurgery).map(s => ({ id: s.id, label: s.title, title: s.title, status: s.status,
+      when: s.when, who: s.who, detail: s.what ?? s.missingMessage, warning: s.warning ?? null, step: s as JourneyStep | null }));
+    const post = this.postOpSteps();
+    const status: StageStatus = post.every(s => s.status === 'missing') ? 'missing' : post.some(s => s.status === 'pending') ? 'pending' : 'done';
+    const latest = post.filter(s => s.when).sort((a, b) => (a.when! < b.when! ? 1 : -1))[0];
+    const recorded = post.filter(s => s.status !== 'missing').map(s => s.title);
+    return [...flow, { id: 'postop', label: 'Post-Op', title: 'Post-Op', status, when: latest?.when ?? null, who: latest?.who ?? null,
+      detail: recorded.length ? recorded.join(', ') : 'Nothing recorded in HIS after surgery yet', step: null }];
+  });
+  wizStep = computed(() => this.wizardStages()[this.wizIndex()] ?? null);
+
+  /** The graph's dots: the same as the wizard's (Post-Op leads to the steps after surgery in the list). */
+  flowStages = computed<StripStage[]>(() => this.wizardStages());
 
   constructor() {
     this.route.queryParamMap.subscribe(p => {
@@ -222,10 +410,11 @@ export class JourneyPage {
       if (this.viewing.doctor()?.doctorId === doctor.doctorId && this.reservationId() === id) {
         this.data.set(j);
         // Open the step the patient is waiting on, else the last one done.
-        const flow = j.steps.filter(s => s.number < this.afterSurgeryFrom);
+        const flow = j.steps.filter(s => !s.afterSurgery);
         const lastDone = [...flow].reverse().find(s => s.status === 'done');
         const first = flow.find(s => s.status === 'pending' && s.sections.length) ?? lastDone;
         this.openId.set(first?.id ?? null);
+        this.wizIndex.set(0); // the wizard always starts on step 1
       }
     } catch (e) { this.error.set(toApiError(e).message); }
     finally { this.busy.set(false); }
@@ -233,8 +422,55 @@ export class JourneyPage {
 
   /** A dot of the graph: open that step and bring it into view. */
   goTo(id: string): void {
-    this.openId.set(id);
-    setTimeout(() => document.getElementById('step-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    if (id !== 'postop') this.openId.set(id);
+    // Bring the step to just below the pinned top bar and graph, not under them.
+    setTimeout(() => {
+      const el = document.getElementById('step-' + id);
+      if (!el) return;
+      // Where the graph sits once pinned: below the top bar (--ctx-h), its own height tall.
+      const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ctx-h')) || 63;
+      const top = bar + (this.graph()?.nativeElement.offsetHeight ?? 0);
+      window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - top - 12, behavior: 'smooth' });
+    });
+  }
+  private graph = viewChild<ElementRef<HTMLElement>>('graph');
+
+  setView(v: 'list' | 'wizard'): void {
+    if (v === this.view()) return;
+    // The wizard always starts on step 1; back in the list, the wizard's step is the open one.
+    if (v === 'wizard') {
+      this.wizIndex.set(0);
+    } else {
+      const id = this.wizStep()?.id;
+      if (id && id !== 'postop') this.openId.set(id);
+    }
+    this.view.set(v);
+    localStorage.setItem(VIEW_KEY, v);
+  }
+
+  wizGo(id: string): void {
+    const i = this.wizardStages().findIndex(s => s.id === id);
+    if (i >= 0) this.wizIndex.set(i);
+  }
+
+  /** ": OT booking request", the step a nav button leads to. */
+  navName(by: number): string {
+    const s = this.wizardStages()[this.wizIndex() + by];
+    return s ? `: ${s.title}` : '';
+  }
+
+  wizMove(by: number): void {
+    this.wizIndex.set(Math.min(Math.max(0, this.wizIndex() + by), this.wizardStages().length - 1));
+  }
+
+  /** Wizard: the arrow keys move between steps (not while typing or with a modifier). */
+  @HostListener('document:keydown', ['$event'])
+  onKey(e: KeyboardEvent): void {
+    if (this.view() !== 'wizard' || !this.data() || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+    if (e.key === 'ArrowRight') { this.wizMove(1); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft') { this.wizMove(-1); e.preventDefault(); }
   }
 
   toggle(id: string): void {
@@ -244,5 +480,10 @@ export class JourneyPage {
   keys = (row: Record<string, string | null>) => Object.keys(row);
   date = (v: string | null) => fmtDate(v, true);
   dateTime = fmtDateTime;
+  /** "030202 - Arthroscopic meniscectomy; ..." (code - name, as HIS lists them) into code and name. */
+  procs = (s: string | null) => (s ?? '').split(';').map(p => p.trim()).filter(p => !!p).map(p => {
+    const i = p.indexOf(' - ');
+    return i > 0 ? { code: p.slice(0, i).trim(), name: p.slice(i + 3).trim() } : { code: '', name: p };
+  });
   wardBed = (ward: string | null, bed: string | null) => [ward, bed].filter(v => !!v).join(', ') || 'Not recorded';
 }

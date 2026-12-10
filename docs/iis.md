@@ -35,10 +35,16 @@ Create `appsettings.Production.json` in the site folder (it is never in the pack
 }
 ```
 
+- The login needs SELECT on the HIS tables and EXECUTE on the HIS functions the app reads. After signing in, `/api/health` lists
+  any it lacks under `missingPermissions`.
 - Use a **read-only** SQL login. The app only reads HIS (queries with `NOLOCK`, and later calls to read-only HIS procedures and functions). It never writes to HIS.
 - `SetupId` and `ProjectId` pick the organisation and the hospital branch; every query is filtered by them.
+- Procedure lists show **surgical procedures only**. By default a procedure is surgical when its category description
+  (`HIS_ProcedureCategory`) has "surg" or "operat" in it. If the hospital names its categories otherwise, list the surgical
+  `HIS_Procedure.CategoryID` codes instead: `"His": { ..., "SurgicalProcedureCategories": [ "07" ] }`.
+  A reservation with no surgical procedure by this rule shows all of its procedures.
 - **Change the admin password.** `admin` / `123` is the default for local use only.
-- After signing in, `/api/health` shows whether HIS is reachable.
+- After signing in, `/api/health` shows whether HIS is reachable, and which server, database and login the app is connected with.
 
 ## Deploy or update
 
@@ -61,5 +67,20 @@ System.InvalidOperationException: ...
 - **To collect the logs**, zip the `logs` folder (or the days in question) and send it. The files can be copied while the site runs.
 - To keep them elsewhere, set `LogFolder` (in `web.config` or `appsettings.Production.json`); the pool identity needs Modify rights on it. `Logging:File:RetainDays` changes how long files are kept, `Logging:LogLevel` how much is written.
 - If the logs folder is not writable the app still runs, but writes no log: check the folder rights first when the folder stays empty.
+- **HTTP 500.19, error code `0x8007000d`, empty Config Source**: IIS does not know the `<aspNetCore>` section, so the
+  **ASP.NET Core 8 Hosting Bundle** is missing (or was installed before IIS). Install it, or run it again and choose **Repair**,
+  then `iisreset`. Only the Hosting Bundle adds the IIS module, not the plain .NET runtime. Check: IIS Manager → server → Modules
+  lists **AspNetCoreModuleV2**, and `C:\Program Files\IIS\Asp.Net Core Module\V2\aspnetcorev2.dll` exists. The app's own
+  log stays empty here, since the app never starts.
+- HTTP 500.19 with other codes: `0x80070021` is a section locked at the server level (unlock the section the page names with
+  `appcmd unlock config -section:system.webServer/<section>`); `0x80070005` is folder rights (give `IIS_IUSRS` and
+  `IIS AppPool\<pool name>` Read on the site folder; search the local machine, not the domain, when adding them).
 - A 500.30 or 502.5 error on start: set `stdoutLogEnabled="true"` in `web.config`, reload, and read `logs\stdout_*.log`. Turn it off again afterwards.
+- "HIS could not be read" with **SQL error 229** (permission denied on a HIS table or function): the login lacks a grant.
+  `/api/health` lists every missing one under `missingPermissions`, for the DBA to grant.
+- "HIS could not be read" with **SQL error 208** (invalid object name, e.g. `dbo.INP_AdmissionRequest`) while the table is there in
+  SSMS: the app is connected to another database. Open `/api/health`: `connectedDatabase` must be the HIS database and
+  `hisTablesFound` true. Set `Database=` in the connection string to the name `SELECT DB_NAME()` gives in the SSMS window where the
+  table is found (without `Database=`, SQL Server uses the login's default database, usually `master`). The app also reads `SENTRY`
+  on the same server (`sentryFound`).
 - "HIS could not be read": check the connection string, that the server reaches the HIS SQL Server, and that the login can read the HIS tables.

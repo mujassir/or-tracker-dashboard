@@ -10,31 +10,29 @@ export interface StripStage {
   when: string | null;
   who: string | null;
   detail: string | null;
+  /** Shown in red: something that stops the patient going ahead as planned. */
+  warning?: string | null;
 }
 
 /** Short names under the dots, by step id (the API's OrFlow.Steps). */
 const SHORT: Record<string, string> = {
-  'request-doctor': 'Req Dr',
   'admission-request': 'Request',
-  procedure: 'Proc',
-  'booking-request': 'Book',
-  approval: 'Apprv',
-  admitted: 'Admit',
-  'or-scheduled': 'Sched',
-  'or-doctor': 'OR Dr',
-  'or-confirmed': 'Conf',
+  coordinator: 'Coord',
   'anaesthesia-eval': 'Anaes',
-  'or-labs': 'Labs',
-  'or-arrived': 'Arrive',
-  'or-started': 'Start',
-  'or-ended': 'End',
-  'postop-note': 'Note',
+  admitted: 'Admit',
+  'booking-confirmed': 'Confirm',
+  'or-reception': 'Reception',
+  holding: 'Holding',
+  'intra-op': 'Theatre',
+  recovery: 'Recovery',
+  'ward-handover': 'Ward',
+  postop: 'Post-Op',
 };
 
 const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiting', missing: 'Nothing in HIS yet' };
 
 /**
- * The patient journey graph: the 15 steps of the OR flow as a row of dots (green done, amber waiting, dashed nothing in HIS yet).
+ * The patient journey graph: the 10 steps of the SME's OR flow as a row of dots (green done, amber waiting, dashed nothing in HIS yet).
  * Shown on each patient of the list and on top of the journey screen. Hovering a step bolds its name, rings its dot and shows
  * the step's full name in a tooltip. With `interactive` a dot is a button that emits `pick`.
  */
@@ -44,14 +42,14 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
     <div class="strip" role="list" aria-label="Journey stages" [style.--n]="stages().length">
       @for (s of stages(); track s.id) {
         @if (interactive()) {
-          <button type="button" class="mark" role="listitem" [class]="s.status" [class.sel]="selected() === s.id"
+          <button type="button" class="mark" role="listitem" [class]="s.status" [class.alert]="!!s.warning" [class.sel]="selected() === s.id"
                   [attr.aria-label]="s.label + ': ' + statusText(s)" (click)="pick.emit(s.id)"
                   (mouseenter)="show($event, s)" (focus)="show($event, s)" (mouseleave)="hide()" (blur)="hide()">
             <span class="dot" aria-hidden="true"></span>
             <span class="lbl">{{ short(s) }}</span>
           </button>
         } @else {
-          <div class="mark" role="listitem" [class]="s.status" [attr.aria-label]="s.label + ': ' + statusText(s)"
+          <div class="mark" role="listitem" [class]="s.status" [class.alert]="!!s.warning" [attr.aria-label]="s.label + ': ' + statusText(s)"
                (mouseenter)="show($event, s)" (mouseleave)="hide()">
             <span class="dot" aria-hidden="true"></span>
             <span class="lbl">{{ short(s) }}</span>
@@ -64,6 +62,7 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
       @if (tipStage(); as t) {
         <strong>{{ t.label }}</strong>
         <span class="st" [class]="t.status">{{ statusText(t) }}</span>
+        @if (t.warning) { <span class="alert-text">{{ t.warning }}</span> }
         @if (more(t); as m) { <span class="more">{{ m }}</span> }
       }
     </div>
@@ -71,8 +70,8 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
   styles: `
     :host { display: block; }
     /* An even grid with a line behind the dots, so the steps fit a card without scrolling. */
-    .strip { display: grid; grid-template-columns: repeat(var(--n, 15), minmax(0, 1fr)); padding: 7px 0 4px; position: relative; }
-    .strip::before { content: ''; position: absolute; left: calc(50% / var(--n, 15)); right: calc(50% / var(--n, 15)); top: 13px; height: 2px; background: var(--border); }
+    .strip { display: grid; grid-template-columns: repeat(var(--n, 11), minmax(0, 1fr)); padding: 7px 0 4px; position: relative; }
+    .strip::before { content: ''; position: absolute; left: calc(50% / var(--n, 11)); right: calc(50% / var(--n, 11)); top: 13px; height: 2px; background: var(--border); }
     .mark { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; position: relative; cursor: default; }
     button.mark { all: unset; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; position: relative; cursor: pointer; border-radius: 8px; padding: 0 0 2px; }
     button.mark:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -81,6 +80,7 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
     .mark.done .dot { background: var(--good); border-color: var(--good); --ring: var(--good); }
     .mark.pending .dot { background: var(--warn); border-color: var(--warn); --ring: var(--warn); }
     .mark.missing .dot { background: var(--surface-2); border-style: dashed; }
+    .mark.alert .dot { background: var(--bad); border-color: var(--bad); --ring: var(--bad); }
     .lbl { font-size: 9.5px; color: var(--text-3); text-transform: uppercase; text-align: center; line-height: 1.15; overflow-wrap: anywhere; }
     /* Hover, focus and the open step: the name in bold, the dot in a gap and an outer ring that shows against any background. */
     .mark:hover .lbl, .mark:focus-visible .lbl, .mark.sel .lbl { color: var(--text); font-weight: 700; }
@@ -96,11 +96,12 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
     .tip .st.pending { color: var(--warn); }
     .tip .st.missing { color: var(--text-3); }
     .tip .more { color: var(--text-2); }
+    .tip .alert-text { color: var(--bad); font-weight: 600; }
     .tip::after { content: ''; position: absolute; left: var(--ax, 50%); bottom: -6px; width: 9px; height: 9px; margin-left: -5px; transform: rotate(45deg);
                   background: var(--surface-solid); border-right: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); }
     .tip.below::after { bottom: auto; top: -6px; border: 0; border-left: 1px solid var(--border-strong); border-top: 1px solid var(--border-strong); }
     @media (max-width: 640px) {
-      .strip { overflow-x: auto; grid-template-columns: repeat(var(--n, 15), 40px); }
+      .strip { overflow-x: auto; grid-template-columns: repeat(var(--n, 11), 40px); }
       .strip::before { left: 20px; right: 20px; }
       .lbl { font-size: 9px; }
     }
@@ -118,7 +119,7 @@ export class StageStrip {
   tipStage = signal<StripStage | null>(null);
 
   short = (s: StripStage) => SHORT[s.id] ?? s.label;
-  statusText = (s: StripStage) => STATUS_TEXT[s.status];
+  statusText = (s: StripStage) => STATUS_TEXT[s.status] + (s.warning ? `: ${s.warning}` : '');
   /** When, who and what, as one line under the status. */
   more = (s: StripStage) => [s.when ? fmtDateTime(s.when) : null, s.who, s.detail].filter(Boolean).join(' · ');
 

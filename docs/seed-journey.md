@@ -38,6 +38,13 @@ For every completed surgery (`ActualSugeryStartTime` set):
 
 `try_add(...)` only inserts columns that exist on the table copied from the HIS DDL, so a vendor rename does not break the whole seed: that form is simply skipped until the column map is updated.
 
+## SME OR flow data (#7)
+
+Also seeded for the SME's steps: pre-op radiology (`HIS_RadReport`, some still unreported), the anaesthetist's pre-induction record with
+room in/out times and NPO (`HIS_AnesthesiaPreInduction`, left out for a few surgeries to show the fallback), NPO on the evaluation,
+an unfit evaluation for some coming surgeries and one planned patient, general consents (form 3) with some admitted patients unsigned,
+checklists handed over but not yet received in OR, a missing wristband, and the ward nurse on older surgeries.
+
 ## Rebuild (after you have `HISGENX_script.sql`)
 
 ```bash
@@ -60,7 +67,7 @@ Sign in at http://localhost:5250 as `admin` / `123`, view as **Dr. Sara Malik** 
 
 1. `GET /api/patients?doctorId=1001&tab=in-hospital` — stage strip shows done/pending/missing.
 2. Pick a `reservationId`, `GET /api/journey?doctorId=1001&reservationId=…`.
-3. Expect all 11 steps; missing ones say **Not recorded in HIS**.
+3. Expect the 10 SME OR flow steps (numbered 1–8, 10, 11) and Post-Op; missing ones say **Not recorded in HIS**.
 4. Comparison panel: latest pre-op vs post-op for the configured lab codes and vitals (Hb drop is typical in the seed).
 
 ## Column map to confirm on the next HIS upgrade

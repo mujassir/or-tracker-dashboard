@@ -38,6 +38,9 @@ public sealed class UpcomingRow
     public bool ChecklistSigned { get; init; }
     public bool LabsOrdered { get; init; }
     public bool LabsResulted { get; init; }
+    /// <summary>The anaesthesia evaluation's result and its HIS label (to see an unfit patient).</summary>
+    public int? EvalResultCode { get; init; }
+    public string? EvalResult { get; init; }
 }
 
 public sealed class BookingRow
@@ -126,10 +129,11 @@ public sealed class DoctorInfo
 public interface IDashboardQueries
 {
     Task<DoctorInfo?> FindDoctorAsync(int doctorId, CancellationToken ct);
-    Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
+    Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, int top, CancellationToken ct);
+    Task<IReadOnlyList<SurgeryRow>> SurgeryTimesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<UpcomingRow>> UpcomingAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<BookingRow>> UnconfirmedBookingsAsync(int doctorId, DateTime since, CancellationToken ct);
-    Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime since, CancellationToken ct);
+    Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<VitalRow>> VitalsAsync(IReadOnlyCollection<int> admissionNos, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<DisruptionRow>> DisruptionsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<ReservationInfoRow>> ReservationInfoAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
@@ -148,12 +152,15 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
         return (await his.QueryAsync<DoctorInfo>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId }, ct)).FirstOrDefault();
     }
 
-    /// <summary>Surgeries that took place (actual start recorded, not cancelled) on the doctor's patients, with what the summary cards show.</summary>
-    public Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
+    /// <summary>
+    /// The latest <paramref name="top"/> surgeries that took place (actual start recorded, not cancelled) on the doctor's patients,
+    /// with everything the summary cards show (specimens, histopathology, operative report): only for the cards shown.
+    /// </summary>
+    public Task<IReadOnlyList<SurgeryRow>> SurgeriesAsync(int doctorId, DateTime from, DateTime toExclusive, int top, CancellationToken ct)
     {
         var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive") + """
 
-            SELECT TOP 2000
+            SELECT TOP (@Top)
                    o.OTReservationID AS ReservationId, o.AdmissionRequestNo, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,
                    o.OperationDate, o.TimeStart, o.TimeEnd, o.ActualSugeryStartTime AS ActualStart, o.ActualSurgeryEndTime AS ActualEnd,
                    o.AnesthesiaType, o.ASA AS Asa, o.Status, ot.Description AS Theatre,
@@ -179,6 +186,28 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                   AND om.OrderDate >= o.OperationDate AND om.OrderDate < DATEADD(day, 90, o.OperationDate)
                   AND ISNULL(tb.HistopathBarcodeNo, '') <> ''
             ) h
+            WHERE ISNULL(o.Status, 0) NOT IN (4, 5) AND ISNULL(o.ActualSugeryStartTime, '') <> ''
+            ORDER BY o.OperationDate DESC, o.OTReservationID DESC;
+            """;
+        return his.QueryAsync<SurgeryRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive, Top = top }, ct);
+    }
+
+    /// <summary>
+    /// The surgeries that took place in a period, with their planned and actual times and surgeon only: for OR time and recovery,
+    /// without the per-surgery lookups the cards need.
+    /// </summary>
+    public Task<IReadOnlyList<SurgeryRow>> SurgeryTimesAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
+    {
+        var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive") + """
+
+            SELECT TOP 2000
+                   o.OTReservationID AS ReservationId, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,
+                   o.OperationDate, o.TimeStart, o.TimeEnd, o.ActualSugeryStartTime AS ActualStart, o.ActualSurgeryEndTime AS ActualEnd,
+                   o.PrimaryDoctorID AS SurgeonId, d.DoctorName AS Surgeon
+            FROM mine m
+            JOIN dbo.INP_OTReservation o WITH (NOLOCK)
+              ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
+            LEFT JOIN dbo.HIS_Doctor d WITH (NOLOCK) ON d.SetupID = o.SetupID AND d.ProjectID = o.ProjectID AND d.DoctorID = o.PrimaryDoctorID
             WHERE ISNULL(o.Status, 0) NOT IN (4, 5) AND ISNULL(o.ActualSugeryStartTime, '') <> ''
             ORDER BY o.OperationDate DESC, o.OTReservationID DESC;
             """;
@@ -211,10 +240,23 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                                                              AND rv.ResultedOn IS NOT NULL)
                                                   OR EXISTS (SELECT 1 FROM dbo.LAB_ResultTextBased tb WITH (NOLOCK)
                                                               WHERE tb.SetupID = om.SetupID AND tb.ProjectID = om.ProjectID AND tb.OrderNo = om.OrderNo
-                                                                AND tb.ResultedOn IS NOT NULL))) THEN 1 ELSE 0 END AS bit) AS LabsResulted
+                                                                AND tb.ResultedOn IS NOT NULL))) THEN 1 ELSE 0 END AS bit) AS LabsResulted,
+                   ev.ResultCode AS EvalResultCode, ev.Result AS EvalResult
             FROM mine m
             JOIN dbo.INP_OTReservation o WITH (NOLOCK)
               ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
+            -- The anaesthesia evaluation: on the anaesthesia-clinic reservation (OTID 999) of the same request first, else on the surgery's own.
+            OUTER APPLY (
+                SELECT TOP 1 e.EvaluationResult AS ResultCode,
+                       NULLIF(dbo.fn_GetParameterDescription(@SetupId, 1, 143, e.EvaluationResult, 0, 1), '') AS Result
+                FROM dbo.INP_OTReservation o2 WITH (NOLOCK)
+                JOIN dbo.His_PreAnesthesiaII e WITH (NOLOCK)
+                  ON e.SetupID = o2.SetupID AND e.ProjectID = o2.ProjectID AND e.OTReservationID = o2.OTReservationID
+                WHERE o2.SetupID = o.SetupID AND o2.ProjectID = o.ProjectID
+                  AND (o2.OTReservationID = o.OTReservationID OR (o2.OTID = 999 AND o2.AdmissionRequestNo = o.AdmissionRequestNo AND o.AdmissionRequestNo > 0))
+                  AND ISNULL(o2.Status, 0) NOT IN (4, 5) AND ISNULL(e.IsActive, 1) = 1
+                ORDER BY CASE WHEN o2.OTID = 999 THEN 0 ELSE 1 END, e.CreatedOn DESC
+            ) ev
             WHERE ISNULL(o.Status, 0) NOT IN (4, 5) AND ISNULL(o.ActualSugeryStartTime, '') = ''
             ORDER BY o.OperationDate, o.TimeStart;
             """;
@@ -231,7 +273,8 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                        b.PlannedSurgeryDateTime AS Planned, b.RequestDate, b.SurgeryPriority AS Priority, b.Status
                 FROM dbo.INP_OTBookingRequest b WITH (NOLOCK)
                 WHERE b.SetupID = @SetupId AND b.ProjectID = @ProjectId AND ISNULL(b.Status, 0) NOT IN (4, 5)
-                  AND COALESCE(b.PlannedSurgeryDateTime, b.RequestDate) >= @Since
+                  -- Not COALESCE(...) >= @Since: written out, each date can use an index.
+                  AND (b.PlannedSurgeryDateTime >= @Since OR (b.PlannedSurgeryDateTime IS NULL AND b.RequestDate >= @Since))
                   AND NOT EXISTS (SELECT 1 FROM dbo.INP_OTReservation o WITH (NOLOCK)
                                    WHERE o.SetupID = b.SetupID AND o.ProjectID = b.ProjectID AND o.OTBookingRequestNo = b.OTBookingRequestNo
                                      AND o.ConfirmedOn IS NOT NULL AND ISNULL(o.Status, 0) NOT IN (4, 5))
@@ -247,9 +290,10 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
     /// Abnormal or critical results that the doctor has not reviewed (ReviewedOn is null), on the doctor's patients: value-based results
     /// with a flag, and critical text results. A result belongs to the reservation whose surgery date is nearest to its order.
     /// </summary>
-    public Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime since, CancellationToken ct)
+    public Task<IReadOnlyList<LabAlertRow>> UnreviewedLabsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
     {
-        var sql = MyPatients.Cte("o.OperationDate >= DATEADD(day, -60, @Since) AND o.OperationDate < DATEADD(day, 60, @Since)") + """
+        // The surgeries of the period, as the patient list has them (not cancelled); their lab orders from 30 days before surgery on.
+        var sql = MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @ToExclusive AND ISNULL(o.Status, 0) NOT IN (4, 5)") + """
             ,
             val AS (
                 SELECT o.OTReservationID AS ReservationId, o.AdmissionNo, o.PatientID AS PatientId, om.OrderNo, rv.TestID,
@@ -262,10 +306,10 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                   ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
                 JOIN dbo.LAB_OrderMain om WITH (NOLOCK)
                   ON om.SetupID = o.SetupID AND om.ProjectID = o.ProjectID AND om.PatientType = o.PatientType AND om.PatientID = o.PatientID
-                 AND ISNULL(om.AdmissionNo, 0) IN (0, o.AdmissionNo) AND om.OrderDate >= DATEADD(day, -30, @Since)
+                 AND ISNULL(om.AdmissionNo, 0) IN (0, o.AdmissionNo) AND om.OrderDate >= DATEADD(day, -30, o.OperationDate)
                 JOIN dbo.LAB_ResultValueBased rv WITH (NOLOCK)
                   ON rv.SetupID = om.SetupID AND rv.ProjectID = om.ProjectID AND rv.OrderNo = om.OrderNo
-                WHERE rv.ReviewedOn IS NULL AND rv.ResultedOn >= @Since
+                WHERE rv.ReviewedOn IS NULL AND rv.ResultedOn IS NOT NULL
                   AND (ISNULL(rv.ResultCriticalFlag, '') <> '' OR ISNULL(rv.ResultValueFlag, '') <> '')
             ),
             txt AS (
@@ -279,10 +323,10 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                   ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
                 JOIN dbo.LAB_OrderMain om WITH (NOLOCK)
                   ON om.SetupID = o.SetupID AND om.ProjectID = o.ProjectID AND om.PatientType = o.PatientType AND om.PatientID = o.PatientID
-                 AND ISNULL(om.AdmissionNo, 0) IN (0, o.AdmissionNo) AND om.OrderDate >= DATEADD(day, -30, @Since)
+                 AND ISNULL(om.AdmissionNo, 0) IN (0, o.AdmissionNo) AND om.OrderDate >= DATEADD(day, -30, o.OperationDate)
                 JOIN dbo.LAB_ResultTextBased tb WITH (NOLOCK)
                   ON tb.SetupID = om.SetupID AND tb.ProjectID = om.ProjectID AND tb.OrderNo = om.OrderNo
-                WHERE tb.ReviewedOn IS NULL AND tb.ResultedOn >= @Since AND tb.IsCritical = 1
+                WHERE tb.ReviewedOn IS NULL AND tb.ResultedOn IS NOT NULL AND tb.IsCritical = 1
             )
             SELECT TOP 500 u.ReservationId, u.AdmissionNo, u.PatientId, u.OrderNo, t.Description AS TestName,
                    u.Value, u.[Range], u.Flag, u.Critical, u.ResultedOn
@@ -290,7 +334,7 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
             LEFT JOIN dbo.LAB_TestMain t WITH (NOLOCK) ON t.SetupID = @SetupId AND t.ProjectID = @ProjectId AND t.TestID = u.TestID
             ORDER BY u.Critical DESC, u.ResultedOn DESC;
             """;
-        return his.QueryAsync<LabAlertRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, Since = since }, ct);
+        return his.QueryAsync<LabAlertRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive }, ct);
     }
 
     /// <summary>
@@ -319,7 +363,9 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
     /// </summary>
     public Task<IReadOnlyList<DisruptionRow>> DisruptionsAsync(int doctorId, DateTime from, DateTime toExclusive, CancellationToken ct)
     {
-        var sql = MyPatients.Cte("(o.OperationDate >= @From AND o.OperationDate < @ToExclusive) OR (o.RescheduledOn >= @From AND o.RescheduledOn < @ToExclusive)") + $"""
+        // Both kinds bounded by the operation date (an index on it applies): a surgery rescheduled in the period is moved to a
+        // date after it, and one rescheduled to more than 60 days before the period is not looked for.
+        var sql = MyPatients.Cte("o.OperationDate >= DATEADD(day, -60, @From) AND ((o.OperationDate >= @From AND o.OperationDate < @ToExclusive) OR (o.RescheduledOn >= @From AND o.RescheduledOn < @ToExclusive))") + $"""
             ,
             res AS (
                 SELECT o.OTReservationID, o.Status, o.OperationDate, o.RescheduledOn, o.PatientType, o.PatientID,
@@ -364,29 +410,31 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
         return his.QueryAsync<DisruptionRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive }, ct);
     }
 
-    /// <summary>Patient name (HIS function) and procedures (HIS function) of the reservations that are shown.</summary>
+    /// <summary>Patient name (HIS function) and surgical procedures of the reservations that are shown.</summary>
     public Task<IReadOnlyList<ReservationInfoRow>> ReservationInfoAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
     {
         if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<ReservationInfoRow>>([]);
-        const string sql = """
+        var sql = $$"""
             SELECT o.OTReservationID AS ReservationId, o.PatientID AS PatientId,
                    dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, o.PatientType, o.PatientID, 0, 0) AS PatientName,
-                   dbo.fn_INP_GetOTProceduresDescription(@SetupId, @ProjectId, o.OTReservationID) AS Procedures
+                   {{SurgicalProcedures.Lines(his.Options, "o.OTReservationID")}} AS Procedures
             FROM dbo.INP_OTReservation o WITH (NOLOCK)
             WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID IN @Ids;
             """;
         return his.QueryAsync<ReservationInfoRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
     }
 
-    /// <summary>The procedures of reservations, in booking order: the first is the main one.</summary>
+    /// <summary>The surgical procedures of reservations, in booking order: the first is the main one.</summary>
     public Task<IReadOnlyList<ProcedureRow>> ProceduresAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
     {
         if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<ProcedureRow>>([]);
-        const string sql = """
+        var sql = $$"""
             SELECT m.OTReservationID AS ReservationId, m.LineItemNo, m.ProcedureID AS ProcedureId, p.ProcedureName
             FROM dbo.INP_OTProcedureMapping m WITH (NOLOCK)
             LEFT JOIN dbo.HIS_Procedure p WITH (NOLOCK) ON p.SetupID = m.SetupID AND p.ProjectID = m.ProjectID AND p.ProcedureID = m.ProcedureID
+            LEFT JOIN dbo.HIS_ProcedureCategory c WITH (NOLOCK) ON c.SetupID = p.SetupID AND c.ProjectID = p.ProjectID AND c.CategoryID = p.CategoryID
             WHERE m.SetupID = @SetupId AND m.ProjectID = @ProjectId AND m.OTReservationID IN @Ids AND ISNULL(m.IsActive, 1) = 1
+              AND {{SurgicalProcedures.Show(his.Options, "m", "p", "c", "m.OTReservationID")}}
             ORDER BY m.OTReservationID, m.LineItemNo;
             """;
         return his.QueryAsync<ProcedureRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);

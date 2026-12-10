@@ -41,6 +41,7 @@ FUNCTIONS = [
     "fn_GetMemberName",
     "fn_GetDoctorIDByMemberID",
     "fn_GetParameterDescription",
+    "fn_HIS_GetCompanyName",
     "fn_INP_GetAllImplants",
     "fn_INP_GetMedicationsUsedInOR",
     "fn_IsOTReservationDone",
@@ -53,7 +54,7 @@ TABLES = [
     "INP_AdmissionRequest", "INP_Admission", "HIS_Patient",
     "HIS_Doctor", "HIS_DoctorSpeciality", "HIS_DoctorClinic", "HIS_DoctorBlockedPatient", "HIS_Clinic", "STP_Parameter", "HIS_Employee",
     "INP_OTBookingRequest", "INP_OTReservation", "INP_OTProcedureMapping", "INP_OTMedicalStaffDetail", "INP_OTMain",
-    "INP_OTSpecimen", "INP_ImplantDetail", "INP_OTReservationReason", "INP_OTReservationReasonLog", "HIS_Procedure",
+    "INP_OTSpecimen", "INP_ImplantDetail", "INP_OTReservationReason", "INP_OTReservationReasonLog", "HIS_Procedure", "HIS_ProcedureCategory",
     "His_PreAnesthesiaI", "His_PreAnesthesiaII", "His_PreAnesthesiaIII", "INP_AnesthesiaCarePlan", "HIS_AnestheticTechnique",
     "INP_IntraOpAnesthesia", "His_POSTOPAnestethologistNotes",
     "HIS_PreOperativeCheckList", "INP_SurgicalSafetyCheckList", "EMR_ConsentFormLog",
@@ -61,4 +62,7 @@ TABLES = [
     "INP_RecoveryRoomAldreteScore", "INP_RecoveryRoomMedication", "INP_RecoveryRoomAirwayOxygenTherapy", "INP_RecoveryRoomNote",
     "INP_ProgNoteVitalSign", "HIS_ProgNoteVitalSign",
     "LAB_OrderMain", "LAB_OrderDetail", "LAB_ResultValueBased", "LAB_ResultTextBased", "LAB_TestMain",
+    "HIS_Company", "HIS_ApprovalMain", "HIS_ApprovalProcedure",
+    # SME OR flow (#7): room times, NPO and pre-induction checks; pre-op radiology
+    "HIS_AnesthesiaPreInduction", "HIS_RadReport",
 ]
