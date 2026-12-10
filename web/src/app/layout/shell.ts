@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { afterNextRender, Component, computed, DestroyRef, effect, ElementRef, inject, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
@@ -45,7 +45,7 @@ const NAV: NavItem[] = [
       <div class="scrim" (click)="menuOpen.set(false)" aria-hidden="true"></div>
 
       <div class="main-col">
-        <header class="ctx">
+        <header class="ctx" #ctx>
           <button class="icon-btn menu" type="button" (click)="menuOpen.set(!menuOpen())" [attr.aria-expanded]="menuOpen()" aria-label="Menu"><v-icon name="menu" /></button>
           <div class="scope">
             @if (viewing.doctor(); as d) {
@@ -130,6 +130,21 @@ export class Shell {
   private router = inject(Router);
   menuOpen = signal(false);
   nav = NAV;
+  private ctx = viewChild<ElementRef<HTMLElement>>('ctx');
+
+  constructor() {
+    // The top bar's height as --ctx-h, so a page can pin something just below it (the journey graph). It grows when the bar wraps.
+    afterNextRender(() => {
+      const el = this.ctx()?.nativeElement;
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const set = () => document.documentElement.style.setProperty('--ctx-h', `${el.offsetHeight}px`);
+      const ro = new ResizeObserver(set);
+      ro.observe(el);
+      set();
+      this.destroyRef.onDestroy(() => ro.disconnect());
+    });
+  }
+  private destroyRef = inject(DestroyRef);
   initials = computed(() => (this.auth.user()?.displayName ?? '?').split(' ').map(p => p[0]).slice(0, 2).join('').toUpperCase());
 
   /** The period applies to the Doctors, Dashboard and Patients screens; a journey is one patient's whole story. */

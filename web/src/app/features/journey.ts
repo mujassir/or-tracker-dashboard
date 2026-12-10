@@ -1,4 +1,4 @@
-import { Component, computed, effect, HostListener, inject, signal, untracked } from '@angular/core';
+import { Component, computed, effect, ElementRef, HostListener, inject, signal, untracked, viewChild } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
@@ -124,8 +124,9 @@ const VIEW_KEY = 'ortracker.journeyView';
           <ng-container *ngTemplateOutlet="facts; context: { $implicit: j }" />
         </header>
 
-        <section class="card graph" aria-labelledby="h-graph">
-          <div class="sec-head"><h2 id="h-graph">Patient journey</h2><span class="faint">Select a step to see it below</span></div>
+        <!-- Pinned below the top bar while the steps scroll, so any step is one click away. -->
+        <section class="card graph" #graph aria-labelledby="h-graph">
+          <div class="sec-head"><h2 id="h-graph">Patient journey</h2><span class="faint">{{ j.header.patientName || 'Patient ' + j.header.patientId }} · select a step to see it below</span></div>
           <v-stage-strip [stages]="flowStages()" [interactive]="true" [selected]="openId()" (pick)="goTo($event)" />
         </section>
 
@@ -303,13 +304,16 @@ const VIEW_KEY = 'ortracker.journeyView';
     dl.facts dd { margin: 0; font-size: 13.5px; overflow-wrap: anywhere; }
     .sec-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
     .sec-head h2 { margin: 0; }
-    .graph .sec-head { margin-bottom: 8px; }
+    .graph .sec-head { margin-bottom: 4px; }
+    /* Pinned just below the shell's top bar (--ctx-h, set by the shell) while the page scrolls. */
+    .graph { position: sticky; top: var(--ctx-h, 63px); z-index: 5; background: var(--surface-solid); box-shadow: 0 8px 18px -10px rgba(15, 23, 42, .35); padding-top: 12px; padding-bottom: 8px; }
+    .graph .sec-head h2 { font-size: 15px; }
     /* The procedure is what the journey is about: its name stands out, the HIS code stays small beside it. */
     .proc { display: inline-flex; align-items: baseline; gap: 6px; margin: 0 6px 4px 0; padding: 3px 10px; border-radius: 6px;
             background: var(--accent-soft); color: var(--accent-strong); }
     .proc-name { font-size: 1.05em; font-weight: 700; }
     .proc-code { font-size: .8em; opacity: .75; font-variant-numeric: tabular-nums; }
-    .step { scroll-margin-top: 72px; }
+
     .small { font-size: 12.5px; }
     .cmp tr.hi td { background: var(--warn-soft); }
     .cmp .arrow { color: var(--text-3); width: 2rem; text-align: center; }
@@ -423,8 +427,17 @@ export class JourneyPage {
   /** A dot of the graph: open that step and bring it into view. */
   goTo(id: string): void {
     if (id !== 'postop') this.openId.set(id);
-    setTimeout(() => document.getElementById('step-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    // Bring the step to just below the pinned top bar and graph, not under them.
+    setTimeout(() => {
+      const el = document.getElementById('step-' + id);
+      if (!el) return;
+      // Where the graph sits once pinned: below the top bar (--ctx-h), its own height tall.
+      const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ctx-h')) || 63;
+      const top = bar + (this.graph()?.nativeElement.offsetHeight ?? 0);
+      window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - top - 12, behavior: 'smooth' });
+    });
   }
+  private graph = viewChild<ElementRef<HTMLElement>>('graph');
 
   setView(v: 'list' | 'wizard'): void {
     if (v === this.view()) return;
