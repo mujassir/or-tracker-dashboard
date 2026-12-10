@@ -253,11 +253,7 @@ const VIEW_KEY = 'ortracker.journeyView';
     .pt-meta { margin: 0; }
     .pt-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     /* List / wizard switch */
-    .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; background: var(--surface-solid); }
-    .seg button { all: unset; display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--text-2); }
-    .seg button + button { border-left: 1px solid var(--border-strong); }
-    .seg button.on { background: var(--accent); color: #fff; }
-    .seg button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+    .seg button { display: inline-flex; align-items: center; gap: 6px; }
     .btn.sm { padding: 4px 10px; font-size: 12.5px; }
     /* Wizard: a compact patient bar */
     .pt-bar { display: grid; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-solid);
@@ -270,8 +266,8 @@ const VIEW_KEY = 'ortracker.journeyView';
     .wiz-head { display: grid; grid-template-columns: 36px 1fr; gap: 12px; align-items: start; padding-top: 12px; border-top: 1px solid var(--border); }
     .wiz-head h2 { margin: 0; }
     .wiz-head.missing .num { background: var(--surface-2); color: var(--text-3); }
-    .wiz-head.done .num { background: var(--good); color: #fff; }
-    .wiz-head.pending .num { background: var(--warn); color: #fff; }
+    .wiz-head.done .num { background: var(--good); color: var(--on-good); }
+    .wiz-head.pending .num { background: var(--warn); color: var(--on-warn); }
     .wiz-body { display: grid; gap: 14px; min-height: 120px; padding-left: 48px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
     .wiz-body .block h3 { margin-top: 0; }
     /* The buttons stay in view at the bottom of the window while a long step scrolls under them. */
@@ -328,8 +324,8 @@ const VIEW_KEY = 'ortracker.journeyView';
     .num { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 12px;
            background: var(--accent-soft); color: var(--accent-strong); }
     .step.missing .num { background: var(--surface-2); color: var(--text-3); }
-    .step.done .num { background: var(--good); color: #fff; }
-    .step.pending .num { background: var(--warn); color: #fff; }
+    .step.done .num { background: var(--good); color: var(--on-good); }
+    .step.pending .num { background: var(--warn); color: var(--on-warn); }
     .flow-head { margin: 10px 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); }
     .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .chev { color: var(--text-3); padding-top: 4px; }
