@@ -165,7 +165,7 @@ const TABS: { id: Tab; label: string }[] = [
     .pager .size { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; }
     .pager .gap { padding: 0 4px; color: var(--text-3); }
     .pager .num-btn { min-width: 36px; justify-content: center; }
-    .pager .num-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .pager .num-btn.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
     .pager button:disabled { opacity: .45; cursor: default; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
   `,

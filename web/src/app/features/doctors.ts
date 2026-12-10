@@ -53,7 +53,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
           <tbody>
             @for (r of d.doctors; track r.doctorId) {
               <tr [class.selected]="viewing.doctor()?.doctorId === r.doctorId">
-                <td><strong>{{ r.doctorName }}</strong></td>
+                <td class="doc"><strong>{{ r.doctorName }}</strong></td>
                 <td>{{ r.specialty || '—' }}</td>
                 <td>{{ r.clinic || '—' }}</td>
                 <td class="num"><strong>{{ r.admissionRequests }}</strong></td>
@@ -96,13 +96,14 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
     .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 16px; }
     .filters .grow { flex: 1; min-width: 200px; }
     tr.selected td { background: var(--accent-soft); }
+    td.doc { white-space: nowrap; }
     .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
     .pager .grow { flex: 1; }
     .pager .size { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; }
     .pager .gap { padding: 0 4px; color: var(--text-3); }
     .view-btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .pager .num-btn { min-width: 36px; justify-content: center; }
-    .pager .num-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .pager .num-btn.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
     .pager button:disabled { opacity: .45; cursor: default; }
   `,
 })

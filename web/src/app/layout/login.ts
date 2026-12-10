@@ -7,21 +7,34 @@ import { Auth, toApiError } from '../core/auth';
   selector: 'v-login',
   imports: [FormsModule],
   template: `
+    <div class="wrap">
+    <div class="brand"><span class="mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span><span>OR Tracker<small>Patient journey</small></span></div>
     <form class="card box" (submit)="submit($event)">
-      <h1>OR Tracker</h1>
-      <p class="muted">Sign in to follow each surgical patient's journey.</p>
+      <h1>Sign in</h1>
+      <p class="muted lead">Sign in to follow each surgical patient's journey.</p>
       <label>User name <input name="u" [(ngModel)]="userName" autocomplete="username" required /></label>
       <label>Password <input name="p" type="password" [(ngModel)]="password" autocomplete="current-password" required /></label>
       @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
       <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Signing in…' : 'Sign in' }}</button>
     </form>
+    </div>
   `,
   styles: `
-    :host { display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; }
-    .box { width: min(400px, 100%); display: grid; gap: 14px; padding: 28px; }
+    :host { position: relative; display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; overflow: hidden; }
+    :host::before { content: ""; position: absolute; inset: -20% -10% auto; height: 70%; pointer-events: none;
+                    background: radial-gradient(600px 320px at 30% 40%, var(--accent-soft), transparent 70%), radial-gradient(520px 300px at 75% 30%, var(--bg-grad-2), transparent 70%); }
+    .wrap { position: relative; width: min(420px, 100%); display: grid; gap: 18px; }
+    .brand { display: flex; align-items: center; gap: 12px; justify-content: center; font-weight: 750; font-size: 16px; letter-spacing: -0.01em; }
+    .brand small { display: block; font-size: 12px; font-weight: 550; color: var(--text-3); letter-spacing: .01em; }
+    .mark { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; color: #fff; background: var(--mark-grad);
+            box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 8px 20px -8px rgba(220, 38, 38, .6); }
+    .box { display: grid; gap: 16px; padding: 30px 30px 26px; margin: 0; border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); }
     h1 { font-size: 22px; margin: 0; }
     p { margin: 0; }
-    label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+    .lead { margin-top: -10px; }
+    label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+    input { width: 100%; min-height: 40px; }
+    .btn.primary { min-height: 40px; width: 100%; font-size: 14.5px; }
   `,
 })
 export class Login {
