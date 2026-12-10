@@ -34,7 +34,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
         @if (d.total) { {{ first() }}–{{ last() }} of {{ d.total }} doctors } @else { No doctors }
         @if (applied()) { matching “{{ applied() }}” } · {{ d.from }} to {{ d.to }}
       </p>
-      <div class="card table-wrap">
+      <div class="table-wrap">
         <table class="data">
           <thead>
             <tr>
@@ -62,7 +62,7 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
                 <td class="num">{{ r.cancelled }}</td>
                 <td class="num">{{ r.emergency }}</td>
                 <td class="num">{{ r.upcomingOperations }}</td>
-                <td><button class="btn view-btn" type="button" (click)="view(r)" [attr.aria-label]="'View dashboard as ' + r.doctorName" title="View this doctor's dashboard"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>View</button></td>
+                <td class="act"><button class="btn view-btn" type="button" (click)="view(r)" [attr.aria-label]="'View dashboard as ' + r.doctorName" title="View this doctor's dashboard"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>View</button></td>
               </tr>
             } @empty {
               <tr><td colspan="10" class="muted">
@@ -97,6 +97,13 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
     .filters .grow { flex: 1; min-width: 200px; }
     tr.selected td { background: var(--accent-soft); }
     td.doc { white-space: nowrap; }
+    /* Ten columns fit the content area: the count headings wrap onto two short lines instead of widening the table. */
+    table.data th { vertical-align: bottom; }
+    table.data th, table.data td { padding-left: 10px; padding-right: 10px; }
+    table.data th.num { white-space: normal; min-width: 64px; max-width: 104px; line-height: 1.35; font-size: 11.5px; letter-spacing: .03em; }
+    table.data th.num, table.data td.num { padding-left: 8px; padding-right: 8px; }
+    td.act { width: 1%; padding-left: 8px; }
+    .view-btn { padding: 6px 10px; }
     .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
     .pager .grow { flex: 1; }
     .pager .size { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; }
