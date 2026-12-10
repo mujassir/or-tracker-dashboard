@@ -38,6 +38,9 @@ public sealed class UpcomingRow
     public bool ChecklistSigned { get; init; }
     public bool LabsOrdered { get; init; }
     public bool LabsResulted { get; init; }
+    /// <summary>The anaesthesia evaluation's result and its HIS label (to see an unfit patient).</summary>
+    public int? EvalResultCode { get; init; }
+    public string? EvalResult { get; init; }
 }
 
 public sealed class BookingRow
@@ -237,10 +240,23 @@ public sealed class DashboardQueries(HisDb his) : IDashboardQueries
                                                              AND rv.ResultedOn IS NOT NULL)
                                                   OR EXISTS (SELECT 1 FROM dbo.LAB_ResultTextBased tb WITH (NOLOCK)
                                                               WHERE tb.SetupID = om.SetupID AND tb.ProjectID = om.ProjectID AND tb.OrderNo = om.OrderNo
-                                                                AND tb.ResultedOn IS NOT NULL))) THEN 1 ELSE 0 END AS bit) AS LabsResulted
+                                                                AND tb.ResultedOn IS NOT NULL))) THEN 1 ELSE 0 END AS bit) AS LabsResulted,
+                   ev.ResultCode AS EvalResultCode, ev.Result AS EvalResult
             FROM mine m
             JOIN dbo.INP_OTReservation o WITH (NOLOCK)
               ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
+            -- The anaesthesia evaluation: on the anaesthesia-clinic reservation (OTID 999) of the same request first, else on the surgery's own.
+            OUTER APPLY (
+                SELECT TOP 1 e.EvaluationResult AS ResultCode,
+                       NULLIF(dbo.fn_GetParameterDescription(@SetupId, 1, 143, e.EvaluationResult, 0, 1), '') AS Result
+                FROM dbo.INP_OTReservation o2 WITH (NOLOCK)
+                JOIN dbo.His_PreAnesthesiaII e WITH (NOLOCK)
+                  ON e.SetupID = o2.SetupID AND e.ProjectID = o2.ProjectID AND e.OTReservationID = o2.OTReservationID
+                WHERE o2.SetupID = o.SetupID AND o2.ProjectID = o.ProjectID
+                  AND (o2.OTReservationID = o.OTReservationID OR (o2.OTID = 999 AND o2.AdmissionRequestNo = o.AdmissionRequestNo AND o.AdmissionRequestNo > 0))
+                  AND ISNULL(o2.Status, 0) NOT IN (4, 5) AND ISNULL(e.IsActive, 1) = 1
+                ORDER BY CASE WHEN o2.OTID = 999 THEN 0 ELSE 1 END, e.CreatedOn DESC
+            ) ev
             WHERE ISNULL(o.Status, 0) NOT IN (4, 5) AND ISNULL(o.ActualSugeryStartTime, '') = ''
             ORDER BY o.OperationDate, o.TimeStart;
             """;

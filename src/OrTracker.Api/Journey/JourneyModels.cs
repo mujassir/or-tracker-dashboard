@@ -23,10 +23,17 @@ public sealed record ComparisonRow(
     string? PreValue, DateTime? PreAt, string? PostValue, DateTime? PostAt,
     string? Change, string? Direction, bool Highlight, string? Detail);
 
-/// <summary>Status: recorded or missing. Detail is free-form sections the UI expands.</summary>
+/// <summary>
+/// Status: done, pending or missing. Detail is free-form sections the UI expands. Warning: something that stops the patient going
+/// ahead as planned (an unfit evaluation, a rejected approval, times out of order). AfterSurgery: a step after the OR flow.
+/// </summary>
 public sealed record JourneyStep(
     string Id, int Number, string Title, string Status, DateTime? When, string? Who, string? What,
-    string? MissingMessage, IReadOnlyList<JourneySection> Sections);
+    string? MissingMessage, IReadOnlyList<JourneySection> Sections)
+{
+    public string? Warning { get; init; }
+    public bool AfterSurgery { get; init; }
+}
 
 public sealed record JourneySection(string Title, IReadOnlyList<JourneyField> Fields, IReadOnlyList<IReadOnlyDictionary<string, string?>>? Rows = null);
 

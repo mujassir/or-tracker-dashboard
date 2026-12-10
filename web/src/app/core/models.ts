@@ -136,6 +136,8 @@ export interface StageMarker {
   when: string | null;
   who: string | null;
   detail: string | null;
+  /** Something that stops the patient going ahead as planned (unfit, rejected by the insurer). */
+  warning?: string | null;
 }
 
 export interface PatientRow {
@@ -250,6 +252,10 @@ export interface JourneyStep {
   what: string | null;
   missingMessage: string | null;
   sections: JourneySection[];
+  /** Something that stops the patient going ahead as planned (unfit, rejected approval, times out of order). */
+  warning?: string | null;
+  /** A step after the OR flow (post-op vitals and labs). */
+  afterSurgery?: boolean;
 }
 
 export interface Journey {

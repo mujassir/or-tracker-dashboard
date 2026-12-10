@@ -2,15 +2,19 @@ using System.Globalization;
 using Microsoft.Extensions.Options;
 using OrTracker.Api.His;
 using OrTracker.Api.Journey;
+using OrTracker.Api.Planning;
 
 namespace OrTracker.Api.Patients;
 
 /// <summary>
 /// Builds the doctor's patient list with a stage strip and time since the last step (issue #3).
 /// </summary>
-public sealed class PatientListService(IPatientListQueries q, IOptions<PatientListOptions> options)
+public sealed class PatientListService(IPatientListQueries q, IOptions<PatientListOptions> options, IOptions<JourneyOptions> journey,
+    IOptions<PlanningOptions> planning)
 {
     private readonly PatientListOptions _o = options.Value;
+    private readonly JourneyOptions _journey = journey.Value;
+    private readonly PlanningOptions _plan = planning.Value;
 
     public Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
         bool? emergencyOnly, int? number, int page, int pageSize, CancellationToken ct) =>
@@ -101,7 +105,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 BookingDoctor = d.BookingDoctor, EvalResultCode = d.EvalResultCode, EvalResult = d.EvalResult, EvalOn = d.EvalOn,
                 HasEvalForm = d.HasEvalForm, OpReportOn = d.OpReportOn,
             };
-            var row = BuildRow(full, labsByRes.GetValueOrDefault(r.ReservationId) ?? [], now);
+            var row = BuildRow(full, d, labsByRes.GetValueOrDefault(r.ReservationId) ?? [], now);
             var (start, end) = HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd);
             return row with
             {
@@ -124,50 +128,62 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         };
     }
 
-    private PatientRow BuildRow(PatientListRow r, List<PatientLabFactRow> labs, DateTime now)
+    private PatientRow BuildRow(PatientListRow r, PatientDetailRow? d, List<PatientLabFactRow> labs, DateTime now)
     {
+        d ??= new PatientDetailRow { ReservationId = r.ReservationId };
         var surgeryStart = HisTime.At(r.OperationDate, r.ActualStart);
         var surgeryEnd = HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd).End;
-        var anesthesiaStart = HisTime.At(r.OperationDate, r.AnesthesiaStart);
+        var anaesthesia = HisTime.Span(r.OperationDate, r.AnesthesiaStart, r.AnesthesiaEnd);
         var planned = HisTime.At(r.OperationDate, r.TimeStart);
         var preLabs = labs.Where(l => surgeryStart is null || (l.OrderDate ?? l.ResultedOn) is not { } at || at < surgeryStart).ToList();
 
-        StageMarker M(string id, string status, DateTime? when, string? who, string? detail) =>
-            new(id, OrFlow.Label(id), status, when, Tidy(who), detail);
-        string Has(bool yes) => yes ? "done" : "missing";
+        StageMarker M(string id, (string Status, string Text) s, DateTime? when, string? who = null, string? warning = null) =>
+            new(id, OrFlow.Label(id), s.Status, when, Tidy(who), s.Text) { Warning = warning };
 
-        var (booking, bookingText) = OrFlow.Booking(r.BookingNo, r.BookingRequestDate, r.BookingStatus, r.ConfirmedOn);
-        var evalStatus = OrFlow.Evaluation(r.EvalResultCode, r.HasEvalForm);
-        var labStatus = preLabs.Count == 0 ? "missing" : preLabs.All(l => l.HasResult) ? "done" : "pending";
+        // The SME OR flow, in OrFlow.Steps order, with the rules the journey uses.
+        var kind = d.ApprovalStatus is null && d.ApprovalLabel is null && d.ApprovalOn is null ? (ApprovalKind?)null
+            : InsuranceApproval.Classify(d.ApprovalStatus, d.ApprovalLabel, _plan);
+        var approval = OrFlow.Approval(d.CompanyId is > 0 || kind is not null, kind, d.ApprovalLabel);
+        var investigations = OrFlow.Investigations(preLabs.Count, preLabs.Count(l => l.HasResult), d.RadStudies, d.RadReported);
+        var appointment = OrFlow.Appointment(d.AppointmentDate, d.AppointmentTime, r.EvalResultCode is > 0);
+        var coordinator = OrFlow.Combine(approval.Status, investigations.Status, appointment.Status);
+        var coordinatorText = coordinator == OrFlow.Done ? "Approval, investigations and appointment in place"
+            : string.Join("; ", new[] { approval, investigations, appointment }.Where(x => x.Status != OrFlow.Done).Select(x => x.Text));
+        var unfit = OrFlow.IsUnfit(r.EvalResultCode, r.EvalResult);
+        var evalStatus = OrFlow.Evaluation(r.EvalResultCode, r.HasEvalForm, unfit);
+        var intraOp = OrFlow.IntraOp(d.RoomIn, anaesthesia.Start, surgeryStart, surgeryEnd, anaesthesia.End, d.RoomOut);
+        var surgeryDone = surgeryEnd is not null || d.RoomOut is not null;
+        var booking = OrFlow.BookingConfirmation(true, r.ConfirmedOn, r.BookingStatus);
 
-        // The OR flow, in OrFlow.Steps order.
         var stages = new List<StageMarker>
         {
-            M("admission-request", Has(r.RequestDate is not null), r.RequestDate, r.RequestingDoctor, r.RequestDate is null ? "Not recorded" : "Requested"),
-            M("booking-request", booking, booking == "done" ? r.ConfirmedOn ?? r.BookingRequestDate : r.BookingRequestDate,
-                booking == "done" ? r.ConfirmedByName ?? r.BookingDoctor : r.BookingDoctor, bookingText),
-            M("admitted", Has(r.AdmissionDate is not null), r.AdmissionDate, null, r.AdmissionDate is null ? "Not admitted" : "Admitted"),
-            M("or-scheduled", r.ConfirmedOn is not null ? "done" : "pending", r.ConfirmedOn ?? r.BookedOn ?? planned ?? r.OperationDate,
-                Tidy(r.Surgeon) ?? r.ConfirmedByName ?? r.BookedByName,
-                $"{Tidy(r.Theatre) ?? "OR"} {r.OperationDate:d MMM} {r.TimeStart}" + (r.ConfirmedOn is not null ? "" : ", not yet confirmed")),
-            M("anaesthesia-eval", evalStatus, r.EvalOn, null,
-                evalStatus == "done" ? r.EvalResult ?? $"Result code {r.EvalResultCode}" : evalStatus == "pending" ? "Result not recorded" : "Not evaluated"),
-            M("or-labs", labStatus, preLabs.MaxBy(l => l.ResultedOn ?? l.OrderDate)?.ResultedOn ?? preLabs.MaxBy(l => l.OrderDate)?.OrderDate, null,
-                preLabs.Count == 0 ? "No labs ordered" : labStatus == "done" ? "All resulted" : "Awaiting results"),
-            M("or-arrived", Has(r.ArrivedOn is not null), r.ArrivedOn, null, r.ArrivedOn is null ? "Not arrived" : "Arrived"),
-            M("or-started", surgeryStart is not null ? "done" : anesthesiaStart is not null ? "pending" : "missing", surgeryStart ?? anesthesiaStart, null,
-                surgeryStart is not null ? "Surgery started" : anesthesiaStart is not null ? "Anaesthesia started" : "Not started"),
-            M("or-ended", surgeryEnd is not null ? "done" : surgeryStart is not null ? "pending" : "missing", surgeryEnd ?? surgeryStart, null,
-                surgeryEnd is not null ? "Surgery ended" : surgeryStart is not null ? "In surgery" : "Not started"),
-            M("postop-note", r.OpReportOn is not null ? "done" : surgeryEnd is not null ? "pending" : "missing", r.OpReportOn, null,
-                r.OpReportOn is not null ? "Completed" : surgeryEnd is not null ? "Pending" : "Surgery not finished"),
+            M("admission-request", OrFlow.Request(r.RequestDate, r.BookingNo, r.BookingRequestDate, r.BookingStatus), r.RequestDate, r.RequestingDoctor),
+            M("coordinator", (coordinator, coordinatorText),
+                new[] { d.ApprovalOn, d.AppointmentBookedOn, preLabs.Max(l => l.ResultedOn), d.RadOn }.Max(), null,
+                kind is ApprovalKind.Rejected ? "Rejected by the insurer" : null),
+            M("anaesthesia-eval", (evalStatus, evalStatus == OrFlow.Done ? r.EvalResult ?? $"Result code {r.EvalResultCode}"
+                : unfit ? $"Unfit: {r.EvalResult}" : evalStatus == OrFlow.Pending ? "Result not recorded" : "Not evaluated"),
+                r.EvalOn, null, unfit ? $"Unfit for surgery: {r.EvalResult}" : null),
+            M("admitted", OrFlow.Admission(r.AdmissionDate, d.GeneralConsent), r.AdmissionDate),
+            M("booking-confirmed", booking.Status == OrFlow.Done ? (booking.Status, $"{Tidy(r.Theatre) ?? "OR"} {r.OperationDate:d MMM} {r.TimeStart}".Trim()) : booking,
+                r.ConfirmedOn ?? r.BookedOn ?? planned ?? r.OperationDate, Tidy(r.Surgeon) ?? r.ConfirmedByName ?? r.BookedByName),
+            M("or-reception", OrFlow.Reception(r.ArrivedOn, d.HandedOverOn, d.ReceivedOn), r.ArrivedOn ?? d.ReceivedOn ?? d.HandedOverOn),
+            M("holding", OrFlow.Holding(d.SurgeonConfirmedOn is not null, d.AnaesthetistConfirmedOn is not null, d.HasPreInduction),
+                new[] { d.SurgeonConfirmedOn, d.AnaesthetistConfirmedOn }.Max() ?? d.PreInductionOn),
+            M("intra-op", intraOp, intraOp.Status == OrFlow.Done ? d.RoomOut ?? surgeryEnd : surgeryStart ?? anaesthesia.Start ?? d.RoomIn, r.Surgeon),
+            M("recovery", OrFlow.Recovery(d.RecoveryScore, _journey.AldreteDischargeMin, d.HasRecovery), d.RecoveryOn),
+            M("ward-handover", OrFlow.WardHandover(d.TransferredTo, d.HasWardNurse ? "ward nurse" : null, r.OpReportOn is not null, surgeryDone),
+                d.RecoveryOn ?? r.OpReportOn),
         };
 
-        // Waiting step: the first pending step (started, held up), else the first missing step after the last done one.
-        // Wait clock: from the latest step done before it (not a time in the future).
+        // Waiting step: a step held up by a warning (unfit, rejected) wins; else the first pending step (started, held up) after the
+        // last done one, else the first missing one after it. A step left pending before a later step was done does not hold the
+        // patient (the flow moved on). Wait clock: from the latest step done before it (not a time in the future).
         var lastDoneAny = stages.LastOrDefault(s => s.Status == "done");
-        var waiting = stages.FirstOrDefault(s => s.Status == "pending")
-            ?? stages.FirstOrDefault(s => s.Status == "missing" && stages.IndexOf(s) > (lastDoneAny is null ? -1 : stages.IndexOf(lastDoneAny)));
+        var after = stages.Skip(lastDoneAny is null ? 0 : stages.IndexOf(lastDoneAny) + 1).ToList();
+        var waiting = stages.FirstOrDefault(s => s.Status == "pending" && s.Warning is not null)
+            ?? after.FirstOrDefault(s => s.Status == "pending")
+            ?? after.FirstOrDefault(s => s.Status == "missing");
         var before = waiting is null ? stages : stages.Take(stages.IndexOf(waiting)).ToList();
         var lastDone = before.Where(s => s.Status == "done" && s.When is { } at && at <= now).MaxBy(s => s.When)
             ?? before.LastOrDefault(s => s.Status == "done");
@@ -203,13 +219,16 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
 
     private static string WaitingPhrase(StageMarker waiting) => waiting.Id switch
     {
-        "booking-request" => "booking not yet approved",
-        "or-scheduled" => "OR not yet confirmed",
-        "anaesthesia-eval" => "anaesthesia evaluation result awaited",
-        "or-labs" => "lab results awaited",
-        "or-started" => "surgery not started",
-        "or-ended" => "surgery not finished",
-        "postop-note" => "post-operative note pending",
+        "admission-request" => "procedure not yet scheduled",
+        "coordinator" => (waiting.Detail ?? "coordinator follow-up pending").ToLowerInvariant(),
+        "anaesthesia-eval" => waiting.Warning is not null ? "patient found unfit for surgery" : "anaesthesia evaluation result awaited",
+        "admitted" => "general consent not signed",
+        "booking-confirmed" => "OR not yet confirmed",
+        "or-reception" => "not yet received in OR",
+        "holding" => "final confirmation awaited",
+        "intra-op" => (waiting.Detail ?? "in theatre").ToLowerInvariant(),
+        "recovery" => "discharge criteria not yet met",
+        "ward-handover" => (waiting.Detail ?? "handover pending").ToLowerInvariant(),
         _ => $"{waiting.Label.ToLowerInvariant()} pending",
     };
 

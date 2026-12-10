@@ -2,6 +2,7 @@ using Microsoft.Extensions.Options;
 using OrTracker.Api.His;
 using OrTracker.Api.Journey;
 using OrTracker.Api.Patients;
+using OrTracker.Api.Planning;
 
 namespace OrTracker.Tests;
 
@@ -25,12 +26,15 @@ public sealed class PatientListServiceTests
             Task.FromResult<IReadOnlyList<PatientLabFactRow>>(Labs.Where(l => reservationIds.Contains(l.ReservationId)).ToList());
     }
 
+    private static PatientListService Service(Fake f) =>
+        new(f, Options.Create(new PatientListOptions()), Options.Create(new JourneyOptions()), Options.Create(new PlanningOptions()));
+
     private static Task<PatientListDto> Build(Fake f, string tab = "all") =>
-        new PatientListService(f, Options.Create(new PatientListOptions())).BuildAsync(
+        Service(f).BuildAsync(
             Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), tab, null, null, null, null, 1, 10, Now, CancellationToken.None);
 
     [Fact]
-    public async Task Stage_strip_follows_the_or_flow_and_waits_on_booking_approval()
+    public async Task Stage_strip_follows_the_sme_or_flow_and_waits_on_the_coordinator()
     {
         var op = Now.Date.AddDays(1);
         var f = new Fake();
@@ -45,18 +49,18 @@ public sealed class PatientListServiceTests
         var list = await Build(f, "upcoming");
         var p = Assert.Single(list.Patients);
         Assert.Equal(OrFlow.Steps.Select(s => s.Id), p.Stages.Select(s => s.Id));
-        Assert.Equal("pending", Stage(p, "booking-request").Status);
-        Assert.Equal("pending", Stage(p, "or-labs").Status);
-        Assert.Equal("pending", Stage(p, "or-scheduled").Status); // not yet confirmed
+        Assert.Equal("done", Stage(p, "admission-request").Status);   // procedure scheduled
+        Assert.Equal("pending", Stage(p, "coordinator").Status);       // labs awaiting results, no anaesthesia appointment
+        Assert.Equal("pending", Stage(p, "booking-confirmed").Status); // not yet confirmed
         Assert.Equal("missing", Stage(p, "anaesthesia-eval").Status);
-        Assert.Equal("missing", Stage(p, "or-ended").Status);
-        Assert.Equal("booking-request", p.WaitingStep); // the first step held up, not the next one due
-        Assert.Contains("booking not yet approved", p.WaitText);
+        Assert.Equal("missing", Stage(p, "intra-op").Status);
+        Assert.Equal("coordinator", p.WaitingStep); // the first step held up, not the next one due
+        Assert.Contains("1 lab order(s) awaiting results", p.WaitText);
         Assert.Equal("Fatima Sample", p.PatientName);
     }
 
     [Fact]
-    public async Task After_surgery_waits_on_the_post_operative_note()
+    public async Task After_surgery_waits_on_recovery_then_the_ward_handover()
     {
         var op = Now.Date.AddDays(-1);
         var f = new Fake();
@@ -70,12 +74,18 @@ public sealed class PatientListServiceTests
         });
         var list = await Build(f, "in-hospital");
         var p = Assert.Single(list.Patients);
-        Assert.Equal("done", Stage(p, "or-ended").Status);
+        Assert.Equal("done", Stage(p, "intra-op").Status);
         Assert.Equal("done", Stage(p, "anaesthesia-eval").Status);
-        Assert.Equal("pending", Stage(p, "postop-note").Status);
-        Assert.Equal("postop-note", p.WaitingStep);
-        Assert.Contains("post-operative note pending", p.WaitText);
+        Assert.Equal("missing", Stage(p, "recovery").Status);
+        Assert.Equal("pending", Stage(p, "ward-handover").Status);
+        Assert.Equal("ward-handover", p.WaitingStep);
         Assert.True(p.WaitHours > 0);
+
+        f.Details.Add(new PatientDetailRow { ReservationId = 2, HasRecovery = true, RecoveryScore = 8, RecoveryOn = op.AddHours(10.5) });
+        p = Assert.Single((await Build(f, "in-hospital")).Patients);
+        Assert.Equal("pending", Stage(p, "recovery").Status);
+        Assert.Equal("recovery", p.WaitingStep);
+        Assert.Contains("discharge criteria not yet met", p.WaitText);
     }
 
     private static StageMarker Stage(PatientRow p, string id) => p.Stages.Single(s => s.Id == id);
@@ -86,7 +96,7 @@ public sealed class PatientListServiceTests
         var f = new Fake();
         for (var i = 0; i < 12; i++)
             f.Rows.Add(new PatientListRow { ReservationId = 100 + i, AdmissionRequestNo = 500 + i, PatientId = 300 + i, AdmissionNo = 700 + i, PatientType = 1, OperationDate = new DateTime(2026, 11, 10).AddDays(i) });
-        var svc = new PatientListService(f, Options.Create(new PatientListOptions()));
+        var svc = Service(f);
         Task<PatientListDto> Run(int? number, int page) =>
             svc.BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), "all", null, null, null, number, page, 10, Now, CancellationToken.None);
 
@@ -110,11 +120,26 @@ public sealed class PatientListServiceTests
             ActualStart = "09:00", ActualEnd = "10:30", Surgeon = "Dr. Sara  Malik" });
         f.Details.Add(new PatientDetailRow { ReservationId = 1, Diagnosis = "Gallstones", RoomId = "W2-201", BedId = "B1",
             Anaesthetist = "Dr. Maya Aziz", Asa = "2", Allergies = "Penicillin" });
-        var list = await new PatientListService(f, Options.Create(new PatientListOptions())).BuildAsync(
+        var list = await Service(f).BuildAsync(
             Doctor, DateOnly.FromDateTime(op), DateOnly.FromDateTime(op), "all", null, null, null, null, 1, 10, Now, CancellationToken.None);
 
         var d = Assert.Single(list.Patients).Details!;
         Assert.Equal(new PatientDetails("Gallstones", "Room W2-201", "Bed B1", "Dr. Sara Malik", "Dr. Maya Aziz", "2", "Penicillin",
             op.AddHours(9), op.AddHours(10.5)), d);
+    }
+
+    [Fact]
+    public async Task An_unfit_patient_is_flagged_on_the_strip()
+    {
+        var op = Now.Date.AddDays(2);
+        var f = new Fake();
+        f.Rows.Add(new PatientListRow { ReservationId = 3, AdmissionRequestNo = 12, PatientId = 3, PatientType = 1, OperationDate = op,
+            RequestDate = op.AddDays(-6), BookingNo = 1, BookingRequestDate = op.AddDays(-5), BookingStatus = 42, ConfirmedOn = op.AddDays(-4) });
+        f.Details.Add(new PatientDetailRow { ReservationId = 3, EvalResultCode = 3, EvalResult = "Not fit, deferred", EvalOn = op.AddDays(-3), HasEvalForm = true,
+            AppointmentDate = op.AddDays(-3) });
+        var p = Assert.Single((await Build(f, "upcoming")).Patients);
+        var eval = Stage(p, "anaesthesia-eval");
+        Assert.Equal("pending", eval.Status);
+        Assert.Equal("Unfit for surgery: Not fit, deferred", eval.Warning);
     }
 }

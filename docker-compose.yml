@@ -62,6 +62,10 @@ services:
       Dashboard__AnesthesiaTypes__2: Spinal
       Journey__AnesthesiaTypes__1: General
       Journey__AnesthesiaTypes__2: Spinal
+      # Dev data (made up): pre-op checklist item 1 is the patient ID check; consent form 3 is the general consent.
+      # Against a real HIS, set the ids the HIS team confirms (see README, "SME OR flow").
+      Journey__IdVerificationItemIds__0: "1"
+      Journey__GeneralConsentIds__0: "3"
     volumes:
       - ./data:/data
     restart: unless-stopped

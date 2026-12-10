@@ -42,6 +42,9 @@ builder.Services.AddScoped<IJourneyQueries, JourneyQueries>();
 builder.Services.AddScoped<JourneyService>();
 builder.Services.AddScoped<IPatientListQueries, PatientListQueries>();
 builder.Services.AddScoped<PatientListService>();
+builder.Services.Configure<OrTracker.Api.Planning.PlanningOptions>(builder.Configuration.GetSection("Planning"));
+builder.Services.AddScoped<IPlanningQueries, PlanningQueries>();
+builder.Services.AddScoped<OrTracker.Api.Planning.PlanningService>();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase);
 
 // Sign-in: a cookie that ends after 60 idle minutes or 8 hours after sign-in. The API answers 401/403, never a redirect.

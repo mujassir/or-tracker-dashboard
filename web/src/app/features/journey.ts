@@ -51,10 +51,11 @@ const VIEW_KEY = 'ortracker.journeyView';
             <v-stage-strip [stages]="wizardStages()" [interactive]="true" [selected]="wizStep()?.id ?? null" (pick)="wizGo($event)" />
             @if (wizStep(); as w) {
               <div class="wiz-head" [class]="w.status">
-                <span class="num" aria-hidden="true">{{ wizIndex() + 1 }}</span>
+                <span class="num" aria-hidden="true">{{ w.step?.number ?? '' }}</span>
                 <div class="body">
                   <h2 id="h-wiz">{{ w.title }}</h2>
                   @if (w.step; as s) {
+                    @if (s.warning) { <span class="chip bad">{{ s.warning }}</span> }
                     <span>
                       @if (s.status === 'missing') { <span class="chip warn">{{ s.missingMessage }}</span> }
                       @else if (s.status === 'pending') { <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span> }
@@ -62,7 +63,7 @@ const VIEW_KEY = 'ortracker.journeyView';
                     </span>
                     <span class="faint small">@if (s.when) { {{ dateTime(s.when) }} } @if (s.who) { · {{ s.who }} }</span>
                   } @else {
-                    <span class="faint small">After surgery: recovery, vitals, labs and pre-op vs post-op</span>
+                    <span class="faint small">After surgery: post-op vitals, labs and pre-op vs post-op</span>
                   }
                 </div>
               </div>
@@ -136,12 +137,13 @@ const VIEW_KEY = 'ortracker.journeyView';
         <section class="timeline" aria-label="Journey steps">
           <h2 class="flow-head">OR flow</h2>
           @for (s of j.steps; track s.id) {
-            @if (s.number === afterSurgeryFrom) { <h2 class="flow-head" id="step-postop">After surgery</h2> }
+            @if (s.id === firstAfterId()) { <h2 class="flow-head" id="step-postop">After surgery</h2> }
             <article class="card step" [id]="'step-' + s.id" [class]="s.status" [class.open]="openId() === s.id">
               <button type="button" class="step-head" (click)="toggle(s.id)" [attr.aria-expanded]="openId() === s.id">
                 <span class="num">{{ s.number }}</span>
                 <span class="body">
                   <strong>{{ s.title }}</strong>
+                  @if (s.warning) { <span class="chip bad">{{ s.warning }}</span> }
                   @if (s.status === 'missing') {
                     <span class="chip warn">{{ s.missingMessage }}</span>
                   } @else if (s.status === 'pending') {
@@ -341,8 +343,6 @@ const VIEW_KEY = 'ortracker.journeyView';
   `,
 })
 export class JourneyPage {
-  /** The number of the first step after the OR flow (the 10 OrFlow steps, then recovery). */
-  readonly afterSurgeryFrom = 11;
   private api = inject(Api);
   private route = inject(ActivatedRoute);
   viewing = inject(Viewing);
@@ -360,14 +360,16 @@ export class JourneyPage {
   wizIndex = signal(0);
 
   /** The steps after surgery (recovery, post-op vitals and labs). */
-  postOpSteps = computed(() => (this.data()?.steps ?? []).filter(s => s.number >= this.afterSurgeryFrom));
+  postOpSteps = computed(() => (this.data()?.steps ?? []).filter(s => s.afterSurgery));
+  /** The first step after the OR flow, where the list puts its "After surgery" heading. */
+  firstAfterId = computed(() => this.postOpSteps()[0]?.id ?? null);
 
   /** The OR flow steps, then one "Post-Op" step for everything after surgery; the same dots in the list graph and the wizard. */
   wizardStages = computed<(StripStage & { title: string; step: JourneyStep | null })[]>(() => {
     const j = this.data();
     if (!j) return [];
-    const flow = j.steps.filter(s => s.number < this.afterSurgeryFrom).map(s => ({ id: s.id, label: s.title, title: s.title, status: s.status,
-      when: s.when, who: s.who, detail: s.what ?? s.missingMessage, step: s as JourneyStep | null }));
+    const flow = j.steps.filter(s => !s.afterSurgery).map(s => ({ id: s.id, label: s.title, title: s.title, status: s.status,
+      when: s.when, who: s.who, detail: s.what ?? s.missingMessage, warning: s.warning ?? null, step: s as JourneyStep | null }));
     const post = this.postOpSteps();
     const status: StageStatus = post.every(s => s.status === 'missing') ? 'missing' : post.some(s => s.status === 'pending') ? 'pending' : 'done';
     const latest = post.filter(s => s.when).sort((a, b) => (a.when! < b.when! ? 1 : -1))[0];
@@ -408,7 +410,7 @@ export class JourneyPage {
       if (this.viewing.doctor()?.doctorId === doctor.doctorId && this.reservationId() === id) {
         this.data.set(j);
         // Open the step the patient is waiting on, else the last one done.
-        const flow = j.steps.filter(s => s.number < this.afterSurgeryFrom);
+        const flow = j.steps.filter(s => !s.afterSurgery);
         const lastDone = [...flow].reverse().find(s => s.status === 'done');
         const first = flow.find(s => s.status === 'pending' && s.sections.length) ?? lastDone;
         this.openId.set(first?.id ?? null);

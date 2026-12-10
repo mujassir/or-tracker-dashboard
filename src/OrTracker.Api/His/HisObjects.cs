@@ -11,6 +11,7 @@ public static class HisObjects
         "fn_GetMemberName",
         "fn_GetParameterDescription",
         "fn_HIS_GetClinicName",
+        "fn_HIS_GetCompanyName",
         "fn_HIS_GetDoctorName",
         "fn_HIS_GetPatientName",
     ];
@@ -20,6 +21,9 @@ public static class HisObjects
     [
         "EMR_ConsentFormLog",
         "HIS_AnestheticTechnique",
+        "HIS_AnesthesiaPreInduction",
+        "HIS_ApprovalMain",
+        "HIS_ApprovalProcedure",
         "HIS_Doctor",
         "HIS_DoctorBlockedPatient",
         "HIS_DoctorClinic",
@@ -28,6 +32,7 @@ public static class HisObjects
         "HIS_Patient",
         "HIS_PreOperativeCheckList",
         "HIS_Procedure",
+        "HIS_RadReport",
         "HIS_ProcedureCategory",
         "His_POSTOPAnestethologistNotes",
         "His_PreAnesthesiaI",

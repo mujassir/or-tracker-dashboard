@@ -184,6 +184,17 @@ public static class Endpoints
                 user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, reservationId);
             return await journey.BuildAsync(doctorId.Value, reservationId.Value, ct);
         });
+
+        // Surgery planning board: the doctor's open surgery requests, from the insurer's approval to ready for surgery. As of now.
+        app_.MapGet("/planning", async (int? doctorId, ClaimsPrincipal user, IDashboardQueries doctors, OrTracker.Api.Planning.PlanningService planning,
+            ILoggerFactory logs, CancellationToken ct) =>
+        {
+            if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
+            var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
+            logs.CreateLogger("OrTracker.Audit").LogInformation(
+                "AUDIT planning viewed: user {User} viewing as doctor {DoctorId} ({DoctorName})", user.Identity?.Name, doctor.DoctorId, doctor.DoctorName);
+            return await planning.BuildAsync(doctor, ct);
+        });
     }
 
     private static Me MeOf(ClaimsPrincipal u) =>

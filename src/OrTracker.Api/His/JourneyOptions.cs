@@ -39,4 +39,19 @@ public sealed class JourneyOptions
 
     /// <summary>Labels of INP_OTReservation.AnesthesiaType (shared with the dashboard when configured there).</summary>
     public Dictionary<int, string> AnesthesiaTypes { get; set; } = [];
+
+    /// <summary>The Aldrete score at or above which the patient meets the discharge criteria from recovery (step 10).</summary>
+    public int AldreteDischargeMin { get; set; } = 9;
+
+    /// <summary>
+    /// HIS_PreOperativeCheckList.LineItemID of the patient identity check (wristband / ID verified) at OR reception (step 6).
+    /// Empty: the step shows the checklist without naming an ID check.
+    /// </summary>
+    public int[] IdVerificationItemIds { get; set; } = [];
+
+    /// <summary>EMR_ConsentFormLog.ConsentID of the general (admission) consent (step 4). The admission's consent flag is used as well.</summary>
+    public int[] GeneralConsentIds { get; set; } = [];
+
+    /// <summary>How many days before the admission request radiology counts as pre-op (step 2).</summary>
+    public int RadiologyLookbackDays { get; set; } = 30;
 }

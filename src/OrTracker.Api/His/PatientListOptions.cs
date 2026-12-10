@@ -9,15 +9,15 @@ public sealed class PatientListOptions
     /// <summary>Wait thresholds in hours, keyed by OR flow step id (Journey/OrFlow): how long a patient may wait on that step.</summary>
     public Dictionary<string, double> WaitThresholdHours { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["admission-request"] = 72,
-        ["booking-request"] = 48,
-        ["admitted"] = 48,
-        ["or-scheduled"] = 48,
+        ["admission-request"] = 72,  // to schedule the procedure (OT booking request)
+        ["coordinator"] = 72,        // insurer, labs and radiology, anaesthesia appointment
         ["anaesthesia-eval"] = 48,
-        ["or-labs"] = 24,
-        ["or-arrived"] = 4,
-        ["or-started"] = 2,
-        ["or-ended"] = 6,
-        ["postop-note"] = 24,
+        ["admitted"] = 24,           // general consent
+        ["booking-confirmed"] = 48,
+        ["or-reception"] = 4,
+        ["holding"] = 2,
+        ["intra-op"] = 6,
+        ["recovery"] = 3,
+        ["ward-handover"] = 24,
     };
 }

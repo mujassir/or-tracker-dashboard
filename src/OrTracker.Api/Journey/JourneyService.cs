@@ -1,18 +1,22 @@
 using System.Globalization;
 using Microsoft.Extensions.Options;
 using OrTracker.Api.His;
+using OrTracker.Api.Planning;
 
 namespace OrTracker.Api.Journey;
 
 /// <summary>
 /// Builds the detailed journey of one surgical patient from what HIS holds (issue #4).
-/// Labs and vitals are split into pre-op and post-op by the actual surgery start and end.
+/// The steps follow the SME's Surgical and OR workflow (<see cref="OrFlow"/>). Labs and vitals are split into pre-op and post-op by the
+/// actual surgery start and end.
 /// A step HIS has no data for is returned as missing with "Not recorded in HIS", never blank.
 /// </summary>
-public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> options, IOptions<DashboardOptions> dashboard)
+public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> options, IOptions<DashboardOptions> dashboard,
+    IOptions<PlanningOptions> planning)
 {
     private readonly JourneyOptions _o = options.Value;
     private readonly DashboardOptions _dash = dashboard.Value;
+    private readonly PlanningOptions _plan = planning.Value;
 
     public Task<JourneyDto> BuildAsync(int doctorId, int reservationId, CancellationToken ct) =>
         BuildAsync(doctorId, reservationId, DateTime.Now, ct);
@@ -36,10 +40,12 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var implantT = q.ImplantsAsync(reservationId, rt);
         var teamT = q.TeamAsync(reservationId, rt);
         var aldreteT = q.AldreteAsync(reservationId, rt);
+        var roundsT = q.AldreteRoundsAsync(reservationId, rt);
         var medsT = q.RecoveryMedsAsync(reservationId, rt);
         var airwayT = q.RecoveryAirwayAsync(reservationId, rt);
         var noteT = q.RecoveryNoteAsync(reservationId, rt);
-        Task[] early = [checkT, safetyT, careT, techT, intraT, postAnT, opT, nurseT, specT, implantT, teamT, aldreteT, medsT, airwayT, noteT];
+        var inductionT = q.PreInductionAsync(reservationId, rt);
+        Task[] early = [checkT, safetyT, careT, techT, intraT, postAnT, opT, nurseT, specT, implantT, teamT, aldreteT, roundsT, medsT, airwayT, noteT, inductionT];
 
         JourneyCoreRow? core;
         try { core = await coreT; }
@@ -56,12 +62,6 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             try { await Task.WhenAll(early); } catch { /* cancelled or failed: not used */ }
         }
 
-        var surgeryStart = core.OperationDate is { } od ? HisTime.At(od, core.ActualStart) : null;
-        var surgeryEnd = core.OperationDate is { } od2 ? HisTime.Span(od2, core.ActualStart, core.ActualEnd).End : null;
-        var anesthesiaSpan = core.OperationDate is { } od3
-            ? HisTime.Span(od3, core.AnesthesiaStart, core.AnesthesiaEnd)
-            : ((DateTime?)null, (DateTime?)null);
-
         var reqT = q.AdmissionRequestAsync(core.AdmissionRequestNo, ct);
         var admT = q.AdmissionAsync(core.AdmissionNo, ct);
         // Lab results follow their orders straight away, alongside the other reads.
@@ -71,7 +71,9 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var consentT = q.ConsentsAsync(core.PatientId, core.OperationDate?.Date.AddDays(-60), core.OperationDate?.Date.AddDays(2), ct);
         var preAnT = q.PreAnesthesiaAsync(core.AdmissionRequestNo, core.ReservationId, ct);
         var evalT = q.EvaluationAsync(core.AdmissionRequestNo, core.ReservationId, ct);
-        await Task.WhenAll([reqT, admT, labsT, vitalsT, consentT, preAnT, evalT, .. early]);
+        var approvalT = q.ApprovalAsync(core.AdmissionRequestNo, ct);
+        var apptT = q.AppointmentAsync(core.AdmissionRequestNo, ct);
+        await Task.WhenAll([reqT, admT, labsT, vitalsT, consentT, preAnT, evalT, approvalT, apptT, .. early]);
 
         async Task<(IReadOnlyList<LabOrderRow> Orders, IReadOnlyList<LabResultRow> Results)> LabsAsync(byte patientType, int patientId, int admissionNo)
         {
@@ -79,40 +81,55 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             return (o, await q.LabResultsAsync(o.Select(x => x.OrderNo).ToList(), ct));
         }
 
+        var induction = inductionT.Result;
+        var surgery = core.OperationDate is { } od ? HisTime.Span(od, core.ActualStart, core.ActualEnd) : ((DateTime?)null, (DateTime?)null);
+        var surgeryStart = surgery.Item1 ?? induction?.SurgeryStart;
+        var surgeryEnd = surgery.Item2 ?? induction?.SurgeryEnd;
+        var anaes = core.OperationDate is { } od3 ? HisTime.Span(od3, core.AnesthesiaStart, core.AnesthesiaEnd) : ((DateTime?)null, (DateTime?)null);
+        var times = new OrTimes(induction?.RoomIn, anaes.Item1 ?? induction?.AnaesthesiaStart, surgeryStart, surgeryEnd,
+            anaes.Item2 ?? induction?.AnaesthesiaEnd, induction?.RoomOut);
+
         var (orders, results) = labsT.Result;
         var resultsByOrder = results.GroupBy(r => r.OrderNo).ToDictionary(g => g.Key, g => (IReadOnlyList<LabResultRow>)g.ToList());
+        var req = reqT.Result;
+
+        // Radiology before surgery: from the lookback before the request up to the surgery (or now).
+        var radFrom = (req?.RequestDate ?? core.OperationDate ?? now).Date.AddDays(-_o.RadiologyLookbackDays);
+        var radTo = surgeryStart ?? core.OperationDate?.Date.AddDays(1) ?? now;
+        var rad = await q.RadiologyAsync(core.PatientType, core.PatientId, radFrom, radTo > radFrom ? radTo : now, ct);
 
         var (preLabs, postLabs) = SplitLabs(orders, resultsByOrder, surgeryStart);
         var (preVitals, postVitals) = SplitVitals(vitalsT.Result, surgeryStart, surgeryEnd);
         var preAn = preAnT.Result;
-        var req = reqT.Result;
         var typeLabel = core.AnesthesiaType is { } t
             ? (_o.AnesthesiaTypes.TryGetValue(t, out var l) ? l : _dash.AnesthesiaTypes.TryGetValue(t, out var l2) ? l2 : $"Type {t}")
             : null;
 
         var header = BuildHeader(core, req, admT.Result, surgeryStart, surgeryEnd, preAn?.Allergies);
         var comparison = BuildComparison(preLabs, postLabs, preVitals, postVitals);
-        // The OR flow (OrFlow.Steps), then what happens after surgery.
+        // The OR flow (OrFlow.Steps), then the steps after it (OrFlow.AfterSteps).
         var steps = new List<JourneyStep>
         {
-            StepAdmissionRequest(req),
-            StepBookingRequest(core),
-            StepAdmitted(admT.Result),
-            StepScheduled(core, teamT.Result, opT.Result),
+            StepAdmissionRequest(req, core),
+            StepCoordinator(req, approvalT.Result, preLabs, rad, apptT.Result, evalT.Result),
             StepEvaluation(evalT.Result, preAn, careT.Result),
-            StepLabs(OrFlow.Number("or-labs"), "or-labs", OrFlow.Label("or-labs"), preLabs),
-            StepArrived(core, checkT.Result, safetyT.Result, consentT.Result, preVitals),
-            StepStarted(core, surgeryStart, anesthesiaSpan, typeLabel, techT.Result, intraT.Result),
-            StepEnded(core, surgeryStart, surgeryEnd, anesthesiaSpan, nurseT.Result, specT.Result, implantT.Result, postAnT.Result),
-            StepPostOpNote(opT.Result, surgeryEnd),
-            StepRecovery(AfterSurgery, aldreteT.Result, medsT.Result, airwayT.Result, noteT.Result),
-            StepVitals(AfterSurgery + 1, "postop-vitals", "Post-op vitals", postVitals),
-            StepLabs(AfterSurgery + 2, "postop-labs", "Post-op labs", postLabs),
+            StepAdmitted(admT.Result, consentT.Result),
+            StepBookingConfirmed(core, teamT.Result, opT.Result),
+            StepReception(core, checkT.Result, consentT.Result, preVitals),
+            StepHolding(safetyT.Result, induction, careT.Result),
+            StepIntraOp(core, times, typeLabel, techT.Result, intraT.Result, nurseT.Result, specT.Result, implantT.Result, postAnT.Result, admT.Result, noteT.Result),
+            StepRecovery(times, aldreteT.Result, roundsT.Result, medsT.Result, airwayT.Result, noteT.Result, postVitals),
+            StepWardHandover(noteT.Result, opT.Result, medsT.Result, postAnT.Result, times),
+            StepVitals("postop-vitals", postVitals) with { AfterSurgery = true },
+            StepLabs("postop-labs", postLabs) with { AfterSurgery = true },
         };
 
-        _ = now; // available for future "as of" stamping if callers pin a clock in tests
         return new JourneyDto(header, comparison, steps, now, new JourneySettings(_o.ComparisonLabCodes.ToList()));
     }
+
+    /// <summary>The five times of the procedure, in the SME's order.</summary>
+    private sealed record OrTimes(DateTime? RoomIn, DateTime? AnaesthesiaStart, DateTime? SurgeryStart, DateTime? SurgeryEnd,
+        DateTime? AnaesthesiaEnd, DateTime? RoomOut);
 
     private static JourneyHeader BuildHeader(JourneyCoreRow core, AdmissionRequestDetailRow? req, AdmissionDetailRow? adm,
         DateTime? start, DateTime? end, string? allergies)
@@ -251,13 +268,12 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
     // ── The OR flow ────────────────────────────────────────────────────────────────────────────────────────────
 
-    /// <summary>The number of the first step after the OR flow (recovery).</summary>
-    private static readonly int AfterSurgery = OrFlow.Steps.Count + 1;
-
-    private static JourneyStep StepAdmissionRequest(AdmissionRequestDetailRow? r)
+    /// <summary>1. The admission request: clinical details, and the procedure scheduled (the OT booking request).</summary>
+    private static JourneyStep StepAdmissionRequest(AdmissionRequestDetailRow? r, JourneyCoreRow core)
     {
         const string id = "admission-request";
         if (r is null) return Missing(id);
+        var (status, text) = OrFlow.Request(r.RequestDate, core.BookingNo, core.BookingRequestDate, core.BookingStatus);
         var fields = new List<JourneyField>
         {
             F("Request no.", r.AdmissionRequestNo.ToString(CultureInfo.InvariantCulture)),
@@ -268,104 +284,95 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             F("Estimated cost", r.EstimatedCost?.ToString("0.##", CultureInfo.InvariantCulture)),
             F("Type of admission", r.TypeOfAdmission), F("Emergency", r.Emergency ? "Yes" : "No"),
         };
-        return Done(id, r.RequestDate, r.RequestingDoctor, Tidy(r.Diagnosis) ?? "Admission requested",
-        [
-            new JourneySection("Doctors", [F("Requesting doctor", r.RequestingDoctor), F("Admitting doctor", r.AdmittingDoctor), F("Referring doctor", r.ReferringDoctor)]),
-            new JourneySection("Admission request", fields),
-        ]);
-    }
-
-    private static JourneyStep StepBookingRequest(JourneyCoreRow core)
-    {
-        const string id = "booking-request";
-        var (status, text) = OrFlow.Booking(core.BookingNo, core.BookingRequestDate, core.BookingStatus, core.ConfirmedOn);
-        var hasRequest = core.BookingNo is > 0 || core.BookingRequestDate is not null;
-        if (!hasRequest && status == "missing") return Missing(id);
-        var (_, approvalText) = OrFlow.Approval(core.BookingStatus, core.ConfirmedOn);
-        List<JourneySection> sections =
-        [
-            new("OT booking request",
+        var sections = new List<JourneySection>
+        {
+            new("Doctors", [F("Requesting doctor", r.RequestingDoctor), F("Admitting doctor", r.AdmittingDoctor), F("Referring doctor", r.ReferringDoctor)]),
+            new("Clinical details", fields),
+            new("Procedure scheduled (OT booking request)",
             [
                 F("Request no.", core.BookingNo?.ToString(CultureInfo.InvariantCulture)), F("Request date", Dt(core.BookingRequestDate)),
                 F("Requested by", core.BookingDoctor), F("Planned surgery", Dt(core.PlannedSurgery)),
                 F("Priority", core.Priority switch { 1 => "Emergency", 2 => "Elective", null => null, var p => p.ToString() }),
-                F("Assistants", core.AssistantDoctors),
+                F("Procedures", Lines(core.Procedures)), F("Assistants", core.AssistantDoctors),
             ]),
-            new("Approval",
-            [
-                F("Status", approvalText ?? (status == "done" ? "Confirmed" : "Awaiting approval")),
-                F("Confirmed", Join(Dt(core.ConfirmedOn), core.ConfirmedByName)), F("Cancel reason", core.CancelReason),
-            ]),
-        ];
-        return status switch
-        {
-            "done" => Done(id, core.ConfirmedOn ?? core.BookingRequestDate, core.ConfirmedByName ?? core.BookingDoctor, text, sections),
-            "pending" => Pending(id, core.BookingRequestDate, core.BookingDoctor, text, sections),
-            _ => Missing(id, "Booking request cancelled", sections),
         };
+        var what = Join(Tidy(r.Diagnosis), text);
+        return status == OrFlow.Done
+            ? Done(id, r.RequestDate, r.RequestingDoctor, what, sections)
+            : Pending(id, r.RequestDate, r.RequestingDoctor, what, sections);
     }
 
-    private static JourneyStep StepAdmitted(AdmissionDetailRow? a)
+    /// <summary>2. The OR coordinator's follow-up: the insurer's approval, labs and radiology resulted, the anaesthesia appointment.</summary>
+    private JourneyStep StepCoordinator(AdmissionRequestDetailRow? req, ApprovalRow? approval, List<LabBundle> labs, IReadOnlyList<RadReportRow> rad,
+        AppointmentRow? appt, EvaluationRow? ev)
     {
-        const string id = "admitted";
-        if (a is null) return Missing(id);
-        var fields = new List<JourneyField>
-        {
-            F("Admission no.", a.AdmissionNo.ToString(CultureInfo.InvariantCulture)),
-            F("Admitted", Dt(a.AdmissionDate)), F("Discharged", Dt(a.DischargeDate)),
-            F("Admitting doctor", a.AdmittingDoctor), F("Performing doctor", a.PerformingDoctor),
-            F("Room", a.RoomId), F("Bed", a.BedId),
-            F("Consent taken", a.ConsentTaken ? "Yes" : "No"), F("From ER", a.FromEr ? "Yes" : "No"), F("ICU", a.InIcu ? "Yes" : "No"),
-        };
-        return Done(id, a.AdmissionDate, a.AdmittingDoctor, a.RoomId is { } r ? (a.BedId is { } bed ? $"Room {r}, bed {bed}" : $"Room {r}") : "Admitted", [new JourneySection("Admission", fields)]);
-    }
+        const string id = "coordinator";
+        var kind = approval is null ? (ApprovalKind?)null : InsuranceApproval.Classify(approval.Status, approval.StatusLabel, _plan);
+        var insured = req?.CompanyId is > 0 || approval is not null;
+        var (apStatus, apText) = OrFlow.Approval(insured, kind, approval?.StatusLabel);
+        var labsResulted = labs.Count(b => b.Results.Count > 0 && b.Results.All(r => r.ResultedOn is not null));
+        var (invStatus, invText) = OrFlow.Investigations(labs.Count, labsResulted, rad.Count, rad.Count(x => x.Reported));
+        var (apptStatus, apptText) = OrFlow.Appointment(appt?.Date, appt?.TimeStart, ev?.ResultCode is > 0);
+        var status = OrFlow.Combine(apStatus, invStatus, apptStatus);
 
-    /// <summary>
-    /// The OR reservation: theatre and slot, the OR doctors and team, and its confirmation. Done once confirmed;
-    /// scheduled but not confirmed is pending.
-    /// </summary>
-    private static JourneyStep StepScheduled(JourneyCoreRow core, IReadOnlyList<TeamMemberRow> team, OperativeReportRow? op)
-    {
-        const string id = "or-scheduled";
-        if (core.OperationDate is null) return Missing(id);
-        var slot = $"{core.OperationDate:ddd d MMM} {core.TimeStart ?? "—"}–{core.TimeEnd ?? "—"}";
-        var surgeon = Tidy(core.Surgeon) ?? Tidy(op?.Surgeon);
         var sections = new List<JourneySection>
         {
-            new("OR schedule",
-            [
-                F("Theatre", core.Theatre), F("Surgery date", core.OperationDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
-                F("Planned start", core.TimeStart), F("Planned end", core.TimeEnd),
-                F("Scheduled", Join(Dt(core.BookedOn), core.BookedByName)),
-                F("Confirmed", core.ConfirmedOn is null ? "Not yet confirmed" : Join(Dt(core.ConfirmedOn), core.ConfirmedByName)),
-                F("Rescheduled", Join(Dt(core.RescheduledOn), core.RescheduledByName)), F("Reschedule reason", core.RescheduleReason),
-                F("Cancel reason", core.CancelReason),
+            new("Checks", [], [
+                Row(("Check", "Insurance approval"), ("Status", StatusWord(apStatus)), ("Detail", apText)),
+                Row(("Check", "Labs and radiology"), ("Status", StatusWord(invStatus)), ("Detail", invText)),
+                Row(("Check", "Anaesthesia appointment"), ("Status", StatusWord(apptStatus)), ("Detail", apptText)),
             ]),
-            new("OR doctors", [F("Surgeon", surgeon), F("Assistants", op?.Assistant ?? core.AssistantDoctors), F("Anaesthetist", core.Anaesthetist ?? op?.Anaesthetist)]),
         };
-        if (team.Count > 0)
+        if (approval is not null)
+            sections.Add(new JourneySection("Insurance approval",
+            [
+                F("Insurer", approval.Insurer ?? req?.Insurer), F("Status", apText), F("Approval no.", approval.ApprovalNo.ToString(CultureInfo.InvariantCulture)),
+                F("Insurer reference", approval.InsurerApprovalNo), F("Submitted", Dt(approval.SubmittedOn)), F("Decided", Dt(approval.DecidedOn)),
+                F("Valid to", approval.ValidTo?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+                F("Requested", approval.RequestedAmount?.ToString("0.##", CultureInfo.InvariantCulture)),
+                F("Approved", approval.ApprovedAmount?.ToString("0.##", CultureInfo.InvariantCulture)), F("Remarks", approval.Remarks),
+            ]));
+        else sections.Add(new JourneySection("Insurance approval", [F("Insurer", req?.Insurer ?? (insured ? null : "None (cash)")), F("Status", apText)]));
+        if (labs.Count > 0)
+            sections.Add(new JourneySection("Pre-op labs", [], labs.Select(b => Row(
+                ("Order", b.Order.OrderNo.ToString(CultureInfo.InvariantCulture)), ("Ordered", Dt(b.Order.OrderDate)), ("Tests", b.Results.Count.ToString(CultureInfo.InvariantCulture)),
+                ("Resulted", b.Results.Count > 0 && b.Results.All(r => r.ResultedOn is not null) ? Dt(b.Results.Max(r => r.ResultedOn)) : "Awaiting"))).ToList()));
+        if (rad.Count > 0)
+            sections.Add(new JourneySection("Radiology", [], rad.Select(x => Row(
+                ("Study", x.Study), ("Done", Dt(x.StudyOn)), ("Reported", x.Reported ? Dt(x.ReportedOn) ?? "Yes" : "Awaiting report"), ("Findings", x.Findings))).ToList()));
+        sections.Add(new JourneySection("Anaesthesia appointment", appt is null
+            ? [F("Appointment", apptText)]
+            : [F("Date", appt.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)), F("Time", appt.TimeStart), F("Anaesthetist", appt.Anaesthetist),
+               F("Booked", Join(Dt(appt.BookedOn), appt.BookedBy))]));
+
+        var when = new[] { approval?.DecidedOn ?? approval?.SubmittedOn, appt?.BookedOn,
+            labs.SelectMany(b => b.Results).Max(r => r.ResultedOn), rad.Max(x => x.ReportedOn) }.Max();
+        var warning = kind is ApprovalKind.Rejected ? "Rejected by the insurer" : null;
+        var what = status == OrFlow.Done ? "Approval, investigations and anaesthesia appointment in place"
+            : string.Join("; ", new[] { (apStatus, apText), (invStatus, invText), (apptStatus, apptText) }.Where(x => x.Item1 != OrFlow.Done).Select(x => x.Item2));
+        var step = status switch
         {
-            sections.Add(new JourneySection("OR team", [],
-                team.Select(t => Row(
-                    ("Role", t.MedicalStaffType switch { 1 => "Surgeon", 2 => "Anaesthetist", 3 => "Scrub nurse", 4 => "Circulating nurse", _ => $"Type {t.MedicalStaffType}" }),
-                    ("Name", t.Name))).ToList()));
-        }
-        var what = Join(Tidy(core.Theatre), slot);
-        return core.ConfirmedOn is not null
-            ? Done(id, core.ConfirmedOn, surgeon ?? core.ConfirmedByName, what, sections)
-            : Pending(id, core.BookedOn, surgeon ?? core.BookedByName, $"{what}, not yet confirmed", sections);
+            OrFlow.Done => Done(id, when, appt?.BookedBy, what, sections),
+            OrFlow.Pending => Pending(id, when, appt?.BookedBy, what, sections),
+            _ => Missing(id, "Not recorded in HIS", sections),
+        };
+        return step with { Warning = warning };
     }
 
+    /// <summary>3. Anaesthesia evaluation: fit or unfit, consent, NPO instruction.</summary>
     private static JourneyStep StepEvaluation(EvaluationRow? ev, PreAnesthesiaRow? pre, AnesthesiaCarePlanRow? care)
     {
         const string id = "anaesthesia-eval";
+        var unfit = OrFlow.IsUnfit(ev?.ResultCode, ev?.Result);
         var sections = new List<JourneySection>();
         if (ev is not null)
         {
             sections.Add(new JourneySection("Evaluation",
             [
-                F("Result", ev.Result ?? (ev.ResultCode is { } c ? $"Code {c}" : null)), F("ASA physical status", ev.Asa),
+                F("Assessment", ev.Result ?? (ev.ResultCode is { } c ? $"Code {c}" : null)), F("Fit for surgery", ev.ResultCode is > 0 ? (unfit ? "Unfit" : "Fit") : null),
+                F("ASA physical status", ev.Asa),
                 F("Anaesthesia consent taken", YesNo(ev.ConsentTaken)), F("High-risk consent taken", YesNo(ev.HighRiskConsentTaken)),
+                F("NPO guidelines given", YesNo(ev.NpoPerGuidelines)),
                 F("Booked in", ev.FromClinic ? "Anaesthesia clinic" : "Surgery reservation"),
             ],
             new[] { (ev.Evaluator1, ev.EvaluatorDate1, ev.Comment1), (ev.Evaluator2, ev.EvaluatorDate2, ev.Comment2), (ev.Evaluator3, ev.EvaluatorDate3, ev.Comment3) }
@@ -384,76 +391,211 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
         var when = ev?.EvaluatorDate1 ?? ev?.CreatedOn ?? care?.PlanDate;
         var who = Tidy(ev?.Evaluator1) ?? care?.CreatedBy;
-        return OrFlow.Evaluation(ev?.ResultCode, sections.Count > 0) switch
+        var extras = ev is null ? null : string.Join(", ", new[]
         {
-            "done" => Done(id, when, who, ev!.Result ?? $"Result code {ev.ResultCode}", sections),
-            "pending" => Pending(id, when, who, "Evaluation result not recorded", sections),
+            ev.ConsentTaken is true ? "consent taken" : ev.ConsentTaken is false ? "consent not taken" : null,
+            ev.NpoPerGuidelines is true ? "NPO per guidelines" : ev.NpoPerGuidelines is false ? "NPO not given" : null,
+        }.Where(x => x is not null));
+        var result = ev?.Result ?? (ev?.ResultCode is { } rc ? $"Result code {rc}" : null);
+        var step = OrFlow.Evaluation(ev?.ResultCode, sections.Count > 0, unfit) switch
+        {
+            OrFlow.Done => Done(id, when, who, Join(result, extras), sections),
+            OrFlow.Pending => Pending(id, when, who, unfit ? Join($"Unfit: {result}", extras) : "Evaluation result not recorded", sections),
             _ => Missing(id),
+        };
+        return step with { Warning = unfit ? $"Unfit for surgery: {result}" : null };
+    }
+
+    /// <summary>4. Admission as inpatient: admission details and the general consent.</summary>
+    private JourneyStep StepAdmitted(AdmissionDetailRow? a, IReadOnlyList<ConsentRow> consents)
+    {
+        const string id = "admitted";
+        if (a is null) return Missing(id);
+        var general = consents.Where(c => _o.GeneralConsentIds.Contains(c.ConsentId)).ToList();
+        var consented = a.ConsentTaken || general.Any(c => c.SignedOn is not null);
+        var (status, text) = OrFlow.Admission(a.AdmissionDate, consented);
+        var sections = new List<JourneySection>
+        {
+            new("Admission",
+            [
+                F("Admission no.", a.AdmissionNo.ToString(CultureInfo.InvariantCulture)),
+                F("Admitted", Dt(a.AdmissionDate)), F("Discharged", Dt(a.DischargeDate)),
+                F("Admitting doctor", a.AdmittingDoctor), F("Performing doctor", a.PerformingDoctor),
+                F("Room", a.RoomId), F("Bed", a.BedId), F("From ER", a.FromEr ? "Yes" : "No"), F("ICU", a.InIcu ? "Yes" : "No"),
+            ]),
+            new("General consent", [F("Signed", consented ? "Yes" : "No")],
+                general.Count == 0 ? null : general.Select(c => Row(("Form", c.ConsentName), ("Signed", Dt(c.SignedOn) ?? "Not signed"), ("By", c.SignedBy))).ToList()),
+        };
+        var where = a.RoomId is { } r ? (a.BedId is { } bed ? $"Room {r}, bed {bed}" : $"Room {r}") : "Admitted";
+        return status == OrFlow.Done
+            ? Done(id, a.AdmissionDate, a.AdmittingDoctor, where, sections)
+            : Pending(id, a.AdmissionDate, a.AdmittingDoctor, $"{where} · general consent not signed", sections);
+    }
+
+    /// <summary>
+    /// 5. Booking confirmation: the OT booking request's approval and the OR reservation, with the OR doctors and team.
+    /// Done once the reservation is confirmed.
+    /// </summary>
+    private static JourneyStep StepBookingConfirmed(JourneyCoreRow core, IReadOnlyList<TeamMemberRow> team, OperativeReportRow? op)
+    {
+        const string id = "booking-confirmed";
+        var (status, text) = OrFlow.BookingConfirmation(core.OperationDate is not null, core.ConfirmedOn, core.BookingStatus);
+        var (_, bookingText) = OrFlow.Booking(core.BookingNo, core.BookingRequestDate, core.BookingStatus, core.ConfirmedOn);
+        var slot = core.OperationDate is null ? null : $"{core.OperationDate:ddd d MMM} {core.TimeStart ?? "—"}–{core.TimeEnd ?? "—"}";
+        var surgeon = Tidy(core.Surgeon) ?? Tidy(op?.Surgeon);
+        var sections = new List<JourneySection>
+        {
+            new("OT booking request", [F("Request", bookingText), F("Cancel reason", core.CancelReason)]),
+            new("OR reservation",
+            [
+                F("Theatre", core.Theatre), F("Surgery date", core.OperationDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+                F("Planned start", core.TimeStart), F("Planned end", core.TimeEnd),
+                F("Booked", Join(Dt(core.BookedOn), core.BookedByName)),
+                F("Confirmed", core.ConfirmedOn is null ? "Not yet confirmed" : Join(Dt(core.ConfirmedOn), core.ConfirmedByName)),
+                F("Rescheduled", Join(Dt(core.RescheduledOn), core.RescheduledByName)), F("Reschedule reason", core.RescheduleReason),
+            ]),
+            new("OR doctors", [F("Surgeon", surgeon), F("Assistants", op?.Assistant ?? core.AssistantDoctors), F("Anaesthetist", core.Anaesthetist ?? op?.Anaesthetist)]),
+        };
+        if (team.Count > 0)
+        {
+            sections.Add(new JourneySection("OR team", [],
+                team.Select(t => Row(
+                    ("Role", t.MedicalStaffType switch { 1 => "Surgeon", 2 => "Anaesthetist", 3 => "Scrub nurse", 4 => "Circulating nurse", _ => $"Type {t.MedicalStaffType}" }),
+                    ("Name", t.Name))).ToList()));
+        }
+        var what = Join(Tidy(core.Theatre), slot);
+        return status switch
+        {
+            OrFlow.Done => Done(id, core.ConfirmedOn, core.ConfirmedByName ?? surgeon, what, sections),
+            OrFlow.Pending => Pending(id, core.BookedOn ?? core.BookingRequestDate, core.BookedByName ?? core.BookingDoctor, Join(what, text), sections),
+            _ => core.OperationDate is null && core.BookingNo is not > 0 ? Missing(id) : Missing(id, text, sections),
         };
     }
 
-    private static JourneyStep StepArrived(JourneyCoreRow core, IReadOnlyList<ChecklistRow> check, SafetyChecklistRow? safety,
-        IReadOnlyList<ConsentRow> consents, List<(JourneyVitalRow Row, DateTime At)> preVitals)
+    /// <summary>6. Handover from the ward and arrival at OR reception: ID check, the final pre-op checklist, who handed over and received.</summary>
+    private JourneyStep StepReception(JourneyCoreRow core, IReadOnlyList<ChecklistRow> check, IReadOnlyList<ConsentRow> consents,
+        List<(JourneyVitalRow Row, DateTime At)> preVitals)
     {
-        const string id = "or-arrived";
-        var sections = new List<JourneySection> { new("Arrival", [F("Arrived in OR", Dt(core.ArrivedOn)), F("Theatre", core.Theatre)]) };
+        const string id = "or-reception";
+        var endorsed = check.Where(c => c.EndorsedOn is not null).MinBy(c => c.EndorsedOn);
+        var received = check.Where(c => c.ReceivedOn is not null).MaxBy(c => c.ReceivedOn);
+        var (status, text) = OrFlow.Reception(core.ArrivedOn, endorsed?.EndorsedOn, received?.ReceivedOn);
+        var idItems = check.Where(c => _o.IdVerificationItemIds.Contains(c.LineItemId)).ToList();
+        var idText = _o.IdVerificationItemIds.Length == 0 ? null
+            : idItems.Count == 0 ? "Not recorded" : idItems.All(c => c.IsYes is true) ? "Verified" : "Not verified";
+        var no = check.Where(c => c.IsYes is false).ToList();
+        var checklistText = check.Count == 0 ? "Not recorded" : no.Count == 0 ? $"Complete ({check.Count} items)" : $"{no.Count} of {check.Count} items answered No";
+
+        var sections = new List<JourneySection>
+        {
+            new("Handover",
+            [
+                F("Handed over by ward", Join(Dt(endorsed?.EndorsedOn), endorsed?.EndorsedBy)),
+                F("Received at OR reception", Join(Dt(received?.ReceivedOn), received?.ReceivedBy)),
+                F("Arrived in OR", Dt(core.ArrivedOn)), F("Theatre", core.Theatre),
+                F("ID verification", idText), F("Pre-op checklist", checklistText),
+            ]),
+        };
         if (check.Count > 0)
-        {
-            sections.Add(new JourneySection("Pre-op checklist",
-                [F("Items", check.Count.ToString(CultureInfo.InvariantCulture)), F("Endorsed", Join(Dt(check[0].EndorsedOn), check[0].EndorsedBy)),
-                 F("Received", Join(Dt(check[0].ReceivedOn), check[0].ReceivedBy))],
-                check.Select(c => Row(("Item", c.LineItemId.ToString(CultureInfo.InvariantCulture)), ("Yes", c.IsYes is true ? "Yes" : c.IsYes is false ? "No" : null), ("Comments", c.Comments))).ToList()));
-        }
-        if (safety is not null)
-        {
-            sections.Add(new JourneySection("WHO surgical safety checklist",
-                [F("Doctor verified", Join(Dt(safety.DoctorVerifyOn), safety.DoctorVerifyBy)), F("Anaesthetist verified", Join(Dt(safety.AnaesthetistVerifyOn), safety.AnaesthetistVerifyBy))]));
-        }
+            sections.Add(new JourneySection("Pre-op checklist", [],
+                check.Select(c => Row(("Item", c.LineItemId.ToString(CultureInfo.InvariantCulture) + (_o.IdVerificationItemIds.Contains(c.LineItemId) ? " (ID check)" : "")),
+                    ("Yes", c.IsYes is true ? "Yes" : c.IsYes is false ? "No" : null), ("Comments", c.Comments))).ToList()));
         if (consents.Count > 0)
             sections.Add(new JourneySection("Consent forms", [], consents.Select(c => Row(("Form", c.ConsentName), ("Signed", Dt(c.SignedOn)), ("By", c.SignedBy))).ToList()));
         if (preVitals.Count > 0) sections.Add(VitalsSection("Pre-op vitals", preVitals));
 
-        if (core.ArrivedOn is not null) return Done(id, core.ArrivedOn, null, Tidy(core.Theatre) ?? "Arrived", sections);
-        return sections.Count > 1 ? Missing(id, "Arrival not recorded in HIS", sections) : Missing(id);
+        var warning = no.Count > 0 ? $"Pre-op checklist: {no.Count} item(s) answered No"
+            : idText == "Not verified" ? "Patient ID not verified" : null;
+        var what = Join(text, check.Count > 0 ? checklistText : null);
+        var step = status switch
+        {
+            OrFlow.Done => Done(id, core.ArrivedOn ?? received?.ReceivedOn, received?.ReceivedBy, what, sections),
+            OrFlow.Pending => Pending(id, endorsed?.EndorsedOn, endorsed?.EndorsedBy, what, sections),
+            _ => sections.Count > 1 ? Missing(id, "Handover not recorded in HIS", sections) : Missing(id),
+        };
+        return step with { Warning = warning };
     }
 
-    private static JourneyStep StepStarted(JourneyCoreRow core, DateTime? start, (DateTime? Start, DateTime? End) anaesthesia, string? typeLabel,
-        AnestheticTechniqueRow? tech, IReadOnlyList<IntraOpReadingRow> intra)
+    /// <summary>7. Holding area / pre-op room: the anaesthetist's pre-induction check, pre-medication, the final confirmation (WHO sign-in).</summary>
+    private static JourneyStep StepHolding(SafetyChecklistRow? safety, PreInductionRow? ind, AnesthesiaCarePlanRow? care)
     {
-        const string id = "or-started";
+        const string id = "holding";
+        var surgeon = safety?.DoctorVerifyOn is not null;
+        var anaesthetist = safety?.AnaesthetistVerifyOn is not null;
+        var (status, text) = OrFlow.Holding(surgeon, anaesthetist, ind is not null);
         var sections = new List<JourneySection>
         {
-            new("Start",
+            new("Final confirmation (WHO sign-in)",
             [
-                F("Planned start", core.TimeStart), F("Surgery started", Dt(start)), F("Anaesthesia started", Dt(anaesthesia.Start)),
-                F("Anaesthesia type", typeLabel), F("ASA class", core.Asa), F("Anaesthetist", core.Anaesthetist),
+                F("Surgeon", surgeon ? Join(Dt(safety!.DoctorVerifyOn), safety.DoctorVerifyBy) : "Not confirmed"),
+                F("Anaesthetist", anaesthetist ? Join(Dt(safety!.AnaesthetistVerifyOn), safety.AnaesthetistVerifyBy) : "Not confirmed"),
             ]),
+            new("Pre-medication and IV access",
+            [
+                F("Pre-medication", care?.PreMedication ?? "Not recorded in HIS"), F("Administration", care?.AdministrationMethods),
+                F("IV access", "Not recorded in HIS"),
+            ]),
+        };
+        if (ind is not null)
+            sections.Add(new JourneySection("Pre-induction check",
+            [
+                F("Reassessed before anaesthesia", YesNo(ind.Reassessed)), F("Chart reviewed", YesNo(ind.ChartReviewed)),
+                F("Consent signed", YesNo(ind.ConsentSigned)), F("NPO", YesNo(ind.Npo)), F("NPO since", ind.NpoSince),
+                F("Full stomach", YesNo(ind.FullStomach)),
+                F("BP", ind.Systolic is { } s && ind.Diastolic is { } d ? $"{s}/{d}" : null), F("Pulse", ind.Pulse?.ToString(CultureInfo.InvariantCulture)),
+                F("SpO₂", ind.Spo2?.ToString("0", CultureInfo.InvariantCulture)), F("Temperature", ind.Temperature),
+                F("Anaesthetist", ind.Anaesthetist), F("Remarks", ind.Remarks),
+            ]));
+        var when = new[] { safety?.DoctorVerifyOn, safety?.AnaesthetistVerifyOn }.Max() ?? ind?.CreatedOn;
+        var who = Join(surgeon ? safety!.DoctorVerifyBy : null, anaesthetist ? safety!.AnaesthetistVerifyBy : null) ?? ind?.Anaesthetist;
+        var warning = ind?.Npo is false ? "Patient not NPO" : ind?.FullStomach is true ? "Full stomach" : null;
+        var step = status switch
+        {
+            OrFlow.Done => Done(id, when, who, text, sections),
+            OrFlow.Pending => Pending(id, when, who, text, sections),
+            _ => care?.PreMedication is null ? Missing(id) : Missing(id, "Final confirmation not recorded in HIS", sections),
+        };
+        return step with { Warning = warning };
+    }
+
+    /// <summary>
+    /// 8. Intra-procedure: room in, anaesthesia start, surgery start, anaesthesia end and room out, with the times between them,
+    /// the intra-op monitoring and what the OR nurses recorded.
+    /// </summary>
+    private static JourneyStep StepIntraOp(JourneyCoreRow core, OrTimes t, string? typeLabel, AnestheticTechniqueRow? tech,
+        IReadOnlyList<IntraOpReadingRow> intra, NursingOpReportRow? nursing, IReadOnlyList<SpecimenRow> specimens, IReadOnlyList<ImplantRow> implants,
+        PostOpAnesthNoteRow? post, AdmissionDetailRow? adm, RecoveryNoteRow? note)
+    {
+        const string id = "intra-op";
+        var (status, text) = OrFlow.IntraOp(t.RoomIn, t.AnaesthesiaStart, t.SurgeryStart, t.SurgeryEnd, t.AnaesthesiaEnd, t.RoomOut);
+        var warnings = OrFlow.IntraOpWarnings(("Room time in", t.RoomIn), ("Anaesthesia start", t.AnaesthesiaStart), ("Surgery start", t.SurgeryStart),
+            ("Surgery end", t.SurgeryEnd), ("Anaesthesia end", t.AnaesthesiaEnd), ("Room time out", t.RoomOut));
+        static string? Mins(DateTime? a, DateTime? b) => a is { } x && b is { } y && y >= x ? $"{(int)(y - x).TotalMinutes} min" : null;
+        var destination = adm?.InIcu == true ? "Critical area (ICU)" : t.RoomOut is not null || note is not null ? "Recovery room" : null;
+
+        var sections = new List<JourneySection>
+        {
+            new("Times", [], [
+                Row(("Time", "Room time in"), ("At", Dt(t.RoomIn)), ("What", "Patient transferred to the OR table")),
+                Row(("Time", "Anaesthesia start"), ("At", Dt(t.AnaesthesiaStart)), ("What", "Anaesthesia administered")),
+                Row(("Time", "Surgery start"), ("At", Dt(t.SurgeryStart)), ("What", "Incision")),
+                Row(("Time", "Surgery end"), ("At", Dt(t.SurgeryEnd)), ("What", "Surgery finished")),
+                Row(("Time", "Anaesthesia end"), ("At", Dt(t.AnaesthesiaEnd)), ("What", "Reversed, stabilised, airway secured")),
+                Row(("Time", "Room time out"), ("At", Dt(t.RoomOut)), ("What", destination is null ? "Left the OR" : $"To {destination.ToLowerInvariant()}")),
+            ]),
+            new("Durations",
+            [
+                F("In the OR (room in to out)", Mins(t.RoomIn, t.RoomOut)), F("Anaesthesia", Mins(t.AnaesthesiaStart, t.AnaesthesiaEnd)),
+                F("Surgery", Mins(t.SurgeryStart, t.SurgeryEnd)), F("Anaesthesia to incision", Mins(t.AnaesthesiaStart, t.SurgeryStart)),
+                F("Room in to incision", Mins(t.RoomIn, t.SurgeryStart)),
+                F("Planned", core.TimeStart is null ? null : $"{core.TimeStart}–{core.TimeEnd ?? "—"}"),
+            ]),
+            new("Anaesthesia", [F("Type", typeLabel), F("ASA class", core.Asa), F("Anaesthetist", core.Anaesthetist)]),
         };
         if (tech is not null)
             sections.Add(new JourneySection("Anaesthetic technique", [F("Technique", tech.Technique), F("Local anaesthetic", tech.LocalAnaesthetic), F("Narcotic", tech.Narcotic), F("Additive", tech.Additive)]));
         if (intra.Count > 0)
-            sections.Add(new JourneySection("Intra-op readings", [], intra.Select(r => Row(("Time", r.Time), ("Type", r.ReadingType), ("Value", r.ReadingValue), ("Unit", r.Unit))).ToList()));
-
-        var late = start is not null && HisTime.At(core.OperationDate!.Value, core.TimeStart) is { } planned && start > planned
-            ? $", {(int)(start.Value - planned).TotalMinutes} min after plan" : "";
-        if (start is not null) return Done(id, start, core.Surgeon, $"Started {start:HH:mm}{late}", sections);
-        if (anaesthesia.Start is not null) return Pending(id, anaesthesia.Start, core.Anaesthetist, "Anaesthesia started", sections);
-        return Missing(id);
-    }
-
-    private static JourneyStep StepEnded(JourneyCoreRow core, DateTime? start, DateTime? end, (DateTime? Start, DateTime? End) anaesthesia,
-        NursingOpReportRow? nursing, IReadOnlyList<SpecimenRow> specimens, IReadOnlyList<ImplantRow> implants, PostOpAnesthNoteRow? post)
-    {
-        const string id = "or-ended";
-        var mins = HisTime.Minutes((start, end));
-        var sections = new List<JourneySection>
-        {
-            new("End",
-            [
-                F("Planned end", core.TimeEnd), F("Surgery ended", Dt(end)), F("Duration", mins is { } m ? $"{m} min" : null),
-                F("Anaesthesia ended", Dt(anaesthesia.End)),
-            ]),
-        };
+            sections.Add(new JourneySection("Intra-op monitoring", [], intra.Select(r => Row(("Time", r.Time), ("Type", r.ReadingType), ("Value", r.ReadingValue), ("Unit", r.Unit))).ToList()));
         if (nursing is not null)
             sections.Add(new JourneySection("Nursing operative report", [F("Notes", nursing.Notes), F("Scrub nurse", nursing.ScrubNurse), F("Circulating nurse", nursing.CirculatingNurse)]));
         if (specimens.Count > 0)
@@ -463,36 +605,104 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         if (post is not null)
             sections.Add(new JourneySection("Post-op anaesthetist notes", [F("Notes", post.Notes), F("Date", Dt(post.NoteDate)), F("By", post.CreatedBy)]));
 
-        if (end is not null) return Done(id, end, core.Surgeon, mins is { } d ? $"Ended {end:HH:mm}, {d} min" : $"Ended {end:HH:mm}", sections);
-        if (start is not null) return Pending(id, start, core.Surgeon, "In surgery", sections);
-        return Missing(id);
+        var late = t.SurgeryStart is not null && core.OperationDate is { } od && HisTime.At(od, core.TimeStart) is { } planned && t.SurgeryStart > planned
+            ? $", started {(int)(t.SurgeryStart.Value - planned).TotalMinutes} min after plan" : "";
+        var step = status switch
+        {
+            OrFlow.Done => Done(id, t.RoomOut ?? t.SurgeryEnd, core.Surgeon,
+                Join(text + late, Mins(t.RoomIn, t.RoomOut) is { } room ? $"{room} in the OR" : Mins(t.SurgeryStart, t.SurgeryEnd) is { } sm ? $"surgery {sm}" : null), sections),
+            OrFlow.Pending => Pending(id, t.SurgeryStart ?? t.AnaesthesiaStart ?? t.RoomIn, core.Surgeon, text, sections),
+            _ => Missing(id),
+        };
+        return step with { Warning = warnings.Count > 0 ? string.Join("; ", warnings) : null };
     }
 
-    private static JourneyStep StepPostOpNote(OperativeReportRow? op, DateTime? surgeryEnd)
+    /// <summary>10. Recovery room: vitals, pain and nausea treatment, Aldrete scores and the discharge criteria.</summary>
+    private JourneyStep StepRecovery(OrTimes t, AldreteRow? aldrete, IReadOnlyList<AldreteRoundRow> rounds, IReadOnlyList<RecoveryMedRow> meds,
+        RecoveryAirwayRow? airway, RecoveryNoteRow? note, List<(JourneyVitalRow Row, DateTime At)> postVitals)
     {
-        const string id = "postop-note";
-        if (op is null)
-            return surgeryEnd is not null
-                ? new JourneyStep(id, OrFlow.Number(id), OrFlow.Label(id), "pending", null, null, "Pending", null, [])
-                : Missing(id);
-        return Done(id, op.NoteDate, op.CreatedBy ?? op.Surgeon, "Completed",
-        [
-            new JourneySection("Operative report",
+        const string id = "recovery";
+        var any = aldrete is not null || rounds.Count > 0 || meds.Count > 0 || airway is not null || note is not null;
+        var score = note?.DischargeScore ?? aldrete?.Score ?? rounds.LastOrDefault()?.Total;
+        var (status, text) = OrFlow.Recovery(score, _o.AldreteDischargeMin, any);
+        if (!any) return Missing(id);
+
+        var arrived = t.RoomOut ?? t.SurgeryEnd;
+        var left = note?.NoteDate;
+        var until = left ?? arrived?.AddHours(4);
+        var inRecovery = postVitals.Where(v => (arrived is null || v.At >= arrived) && (until is null || v.At <= until)).ToList();
+        var sections = new List<JourneySection>
+        {
+            new("Recovery",
+            [
+                F("Arrived", Dt(arrived)), F("Discharged from recovery", Dt(left)),
+                F("Time in recovery", arrived is { } a && left is { } l && l >= a ? $"{(int)(l - a).TotalMinutes} min" : null),
+                F("Discharge criteria", score is { } s ? (s >= _o.AldreteDischargeMin ? $"Met (Aldrete {s} ≥ {_o.AldreteDischargeMin})" : $"Not met (Aldrete {s} < {_o.AldreteDischargeMin})") : "Not scored"),
+                F("Recovery nurse", note?.Nurse ?? aldrete?.Nurse),
+            ]),
+        };
+        if (rounds.Count > 0)
+            sections.Add(new JourneySection("Aldrete scores", [], rounds.Select(r => Row(("Assessment", r.Round.ToString(CultureInfo.InvariantCulture)),
+                ("Time", r.Time ?? Dt(r.At)), ("Score", r.Total.ToString(CultureInfo.InvariantCulture)))).ToList()));
+        if (inRecovery.Count > 0) sections.Add(VitalsSection("Vital signs", inRecovery));
+        var painNausea = meds.ToList();
+        sections.Add(new JourneySection("Pain and nausea", [F("Analgesia plan", note?.AnalgesiaPlan), F("Pain score", inRecovery.LastOrDefault(v => v.Row.PainScore is not null).Row?.PainScore?.ToString(CultureInfo.InvariantCulture))],
+            painNausea.Count == 0 ? null : painNausea.Select(m => Row(("Drug", m.Medication), ("Dose", m.Dosage), ("Route", m.Route), ("Time", Dt(m.GivenAt)))).ToList()));
+        if (airway is not null) sections.Add(new JourneySection("Airway and oxygen", [F("Airway", airway.Airway), F("Oxygen", airway.Oxygen)]));
+
+        var who = Tidy(note?.Nurse ?? aldrete?.Nurse);
+        return status == OrFlow.Done
+            ? Done(id, left ?? aldrete?.ScoreDate, who, text, sections)
+            : Pending(id, rounds.LastOrDefault()?.At ?? arrived, who, text, sections);
+    }
+
+    /// <summary>11. Handover and documentation from recovery to the ward.</summary>
+    private static JourneyStep StepWardHandover(RecoveryNoteRow? note, OperativeReportRow? op, IReadOnlyList<RecoveryMedRow> meds,
+        PostOpAnesthNoteRow? post, OrTimes t)
+    {
+        const string id = "ward-handover";
+        var (status, text) = OrFlow.WardHandover(note?.TransferredTo, note?.WardNurse, op is not null, t.SurgeryEnd is not null || t.RoomOut is not null);
+        var sections = new List<JourneySection>();
+        if (note is not null)
+        {
+            sections.Add(new JourneySection("Handover",
+            [
+                F("Transferred to", note.TransferredTo), F("Ward nurse", note.WardNurse ?? "Not recorded in HIS"), F("Recovery nurse", note.Nurse),
+                F("When", Dt(note.NoteDate)), F("Patient settled", "Not recorded in HIS"),
+            ]));
+            sections.Add(new JourneySection("Clinical summary",
+                [F("Anaesthetist", note.AnaesthetistNote), F("Nurses", note.NursesNote), F("Anaesthetist reassessment", note.Reassessment)]));
+        }
+        if (op is not null)
+            sections.Add(new JourneySection("Procedure notes (operative report)",
             [
                 F("Pre-op diagnosis", op.PreOpDiagnosis), F("Post-op diagnosis", op.PostOpDiagnosis),
                 F("Operation", op.Operation), F("Incision", op.Incision), F("Findings", op.Finding),
-                F("Procedure", op.Procedure), F("Post-op instructions", op.PostOpInstruction),
-                F("Complications", op.Complications), F("Blood loss", op.BloodLoss), F("Blood transfused", op.BloodTransfused),
+                F("Procedure", op.Procedure), F("Complications", op.Complications), F("Blood loss", op.BloodLoss), F("Blood transfused", op.BloodTransfused),
                 F("Wound class", op.WoundClass), F("Sponge count", op.SpongeCount), F("Needle count", op.NeedleCount),
-                F("Scrub nurse", op.ScrubNurse), F("Circulating nurse", op.CirculatingNurse),
-            ]),
-        ]);
+                F("Scrub nurse", op.ScrubNurse), F("Circulating nurse", op.CirculatingNurse), F("Written", Join(Dt(op.NoteDate), op.CreatedBy)),
+            ]));
+        if (meds.Count > 0)
+            sections.Add(new JourneySection("Medications", [], meds.Select(m => Row(("Drug", m.Medication), ("Dose", m.Dosage), ("Route", m.Route), ("Time", Dt(m.GivenAt)))).ToList()));
+        if (op?.PostOpInstruction is not null || note?.AnalgesiaPlan is not null || post is not null)
+            sections.Add(new JourneySection("Post-op instructions",
+                [F("Surgeon", op?.PostOpInstruction), F("Analgesia plan", note?.AnalgesiaPlan), F("Anaesthetist", post?.Notes)]));
+
+        return status switch
+        {
+            OrFlow.Done => Done(id, note?.NoteDate ?? op?.NoteDate, note?.WardNurse ?? note?.Nurse, text, sections),
+            OrFlow.Pending => Pending(id, note?.NoteDate ?? op?.NoteDate, note?.Nurse ?? op?.CreatedBy, text, sections),
+            _ => Missing(id),
+        };
     }
 
-    // ── Labs, vitals and recovery (also used after surgery) ────────────────────────────────────────────────────────
+    private static string StatusWord(string status) => status switch { OrFlow.Done => "Done", OrFlow.Pending => "Waiting", _ => "Not recorded" };
 
-    private static JourneyStep StepLabs(int n, string id, string title, List<LabBundle> bundles)
+    // ── Labs and vitals (also used after surgery) ────────────────────────────────────────────────────────
+
+    private static JourneyStep StepLabs(string id, List<LabBundle> bundles)
     {
+        var (n, title) = (OrFlow.Number(id), OrFlow.Label(id));
         if (bundles.Count == 0) return new JourneyStep(id, n, title, "missing", null, null, null, "Not recorded in HIS", []);
         var sections = new List<JourneySection>();
         DateTime? when = null;
@@ -532,24 +742,12 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             ("BMI", v.Row.Bmi?.ToString("0.0")), ("Pain", v.Row.PainScore?.ToString()),
             ("Blood sugar", v.Row.BloodSugar?.ToString("0.#")), ("HEWS", v.Row.Hews?.ToString()))).ToList());
 
-    private static JourneyStep StepVitals(int n, string id, string title, List<(JourneyVitalRow Row, DateTime At)> vitals)
+    private static JourneyStep StepVitals(string id, List<(JourneyVitalRow Row, DateTime At)> vitals)
     {
+        var (n, title) = (OrFlow.Number(id), OrFlow.Label(id));
         if (vitals.Count == 0) return new JourneyStep(id, n, title, "missing", null, null, null, "Not recorded in HIS", []);
         var last = vitals[^1];
         return new JourneyStep(id, n, title, "done", last.At, Tidy(last.Row.Nurse), $"{vitals.Count} reading(s)", null, [VitalsSection("Readings", vitals)]);
-    }
-
-    private static JourneyStep StepRecovery(int n, AldreteRow? aldrete, IReadOnlyList<RecoveryMedRow> meds, RecoveryAirwayRow? airway, RecoveryNoteRow? note)
-    {
-        const string id = "recovery", title = "Recovery (PACU)";
-        if (aldrete is null && meds.Count == 0 && airway is null && note is null) return new JourneyStep(id, n, title, "missing", null, null, null, "Not recorded in HIS", []);
-        var sections = new List<JourneySection>();
-        if (aldrete is not null) sections.Add(new JourneySection("Aldrete score", [F("Score", aldrete.Score?.ToString()), F("When", Dt(aldrete.ScoreDate)), F("Nurse", aldrete.Nurse)]));
-        if (airway is not null) sections.Add(new JourneySection("Airway and oxygen", [F("Airway", airway.Airway), F("Oxygen", airway.Oxygen)]));
-        if (meds.Count > 0) sections.Add(new JourneySection("Medications", [], meds.Select(m => Row(("Drug", m.Medication), ("Dose", m.Dosage), ("Route", m.Route), ("Time", Dt(m.GivenAt)))).ToList()));
-        if (note is not null) sections.Add(new JourneySection("Recovery note", [F("Note", note.Note), F("When", Dt(note.NoteDate)), F("Transferred to", note.TransferredTo), F("Nurse", note.Nurse)]));
-        return new JourneyStep(id, n, title, "done", aldrete?.ScoreDate ?? note?.NoteDate ?? meds.FirstOrDefault()?.GivenAt,
-            Tidy(aldrete?.Nurse ?? note?.Nurse), aldrete?.Score is { } sc ? $"Aldrete {sc}" : "PACU", null, sections);
     }
 
     // ── Step helpers ───────────────────────────────────────────────────────────────────────────────────────────

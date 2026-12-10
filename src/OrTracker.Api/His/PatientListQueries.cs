@@ -77,6 +77,33 @@ public sealed class PatientDetailRow
     public string? Anaesthetist { get; init; }
     public string? Asa { get; init; }
     public string? Allergies { get; init; }
+
+    // The SME OR flow (Journey/OrFlow): what each step's rule needs, as the journey reads it.
+    public int? CompanyId { get; init; }
+    public int? ApprovalStatus { get; init; }
+    public string? ApprovalLabel { get; init; }
+    public DateTime? ApprovalOn { get; init; }
+    public int RadStudies { get; init; }
+    public int RadReported { get; init; }
+    public DateTime? RadOn { get; init; }
+    public DateTime? AppointmentDate { get; init; }
+    public string? AppointmentTime { get; init; }
+    public DateTime? AppointmentBookedOn { get; init; }
+    public bool GeneralConsent { get; init; }
+    public DateTime? HandedOverOn { get; init; }
+    public DateTime? ReceivedOn { get; init; }
+    public DateTime? SurgeonConfirmedOn { get; init; }
+    public DateTime? AnaesthetistConfirmedOn { get; init; }
+    public bool HasPreInduction { get; init; }
+    public DateTime? PreInductionOn { get; init; }
+    public DateTime? RoomIn { get; init; }
+    public DateTime? RoomOut { get; init; }
+    public bool HasRecovery { get; init; }
+    public int? RecoveryScore { get; init; }
+    public DateTime? RecoveryOn { get; init; }
+    public string? TransferredTo { get; init; }
+    public bool HasWardNurse { get; init; }
+    public bool InIcu { get; init; }
 }
 
 public interface IPatientListQueries
@@ -93,7 +120,7 @@ public interface IPatientListQueries
 /// pre-op labs for the stage strip are loaded for the page of reservations and classified in the service
 /// against the actual surgery start (same rule as the journey). Stages follow the OR flow (Journey/OrFlow).
 /// </summary>
-public sealed class PatientListQueries(HisDb his) : IPatientListQueries
+public sealed class PatientListQueries(HisDb his, Microsoft.Extensions.Options.IOptions<JourneyOptions> journey) : IPatientListQueries
 {
     public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct)
     {
@@ -184,7 +211,24 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
                    rep.CreatedOn AS OpReportOn,
                    r.Diagnosis,
                    NULLIF(LTRIM(RTRIM(a.RoomID)), '') AS RoomId, NULLIF(LTRIM(RTRIM(a.BedID)), '') AS BedId,
-                   an.DoctorName AS Anaesthetist, NULLIF(LTRIM(RTRIM(o.ASA)), '') AS Asa, pa.Allergies
+                   an.DoctorName AS Anaesthetist, NULLIF(LTRIM(RTRIM(o.ASA)), '') AS Asa, pa.Allergies,
+                   NULLIF(r.CompanyID, 0) AS CompanyId, am.Status AS ApprovalStatus,
+                   CASE WHEN am.ApprovalNo IS NOT NULL THEN NULLIF(dbo.fn_GetParameterDescription(@SetupId, 4, 2, am.Status, 0, 0), '') END AS ApprovalLabel,
+                   COALESCE(am.ReceiptOn, am.FeedbackStatusOn, am.SubmitOn, am.ApprovalDate) AS ApprovalOn,
+                   ISNULL(rad.Studies, 0) AS RadStudies, ISNULL(rad.Reported, 0) AS RadReported, rad.LastOn AS RadOn,
+                   ap.OperationDate AS AppointmentDate, NULLIF(LTRIM(ap.TimeStart), '') AS AppointmentTime, ap.BookedOn AS AppointmentBookedOn,
+                   CAST(CASE WHEN a.IsPatientConsentTaken = 1 OR gc.Found = 1 THEN 1 ELSE 0 END AS bit) AS GeneralConsent,
+                   ck.HandedOverOn, ck.ReceivedOn,
+                   sf.DoctorVerifyOn AS SurgeonConfirmedOn, sf.AnesthtistVerifyOn AS AnaesthetistConfirmedOn,
+                   CAST(CASE WHEN pi.CreatedOn IS NOT NULL THEN 1 ELSE 0 END AS bit) AS HasPreInduction, pi.CreatedOn AS PreInductionOn,
+                   pi.RoomInTime AS RoomIn, pi.RoomOutTime AS RoomOut,
+                   CAST(CASE WHEN rn.CreatedOn IS NOT NULL OR rs.Total IS NOT NULL THEN 1 ELSE 0 END AS bit) AS HasRecovery,
+                   COALESCE(CAST(rn.DischargeAldreteScore AS int), rs.Total) AS RecoveryScore, COALESCE(rn.CreatedOn, rs.CreatedOn) AS RecoveryOn,
+                   CASE WHEN rn.CreatedOn IS NOT NULL THEN NULLIF(STUFF(CASE WHEN nr.Transferred_Room = 1 THEN ', Room' ELSE '' END
+                              + CASE WHEN nr.Transferred_Ward = 1 THEN ', Ward' ELSE '' END
+                              + CASE WHEN nr.Transferred_Other = 1 THEN ', Other' ELSE '' END, 1, 2, ''), '') END AS TransferredTo,
+                   CAST(CASE WHEN nr.WardNurseId > 0 THEN 1 ELSE 0 END AS bit) AS HasWardNurse,
+                   CAST(CASE WHEN a.IsPatientInICU = 1 THEN 1 ELSE 0 END AS bit) AS InIcu
             FROM dbo.INP_OTReservation o WITH (NOLOCK)
             LEFT JOIN dbo.HIS_Patient p WITH (NOLOCK)
               ON p.SetupID = o.SetupID AND p.ProjectID = o.ProjectID AND p.PatientType = o.PatientType AND p.PatientID = o.PatientID
@@ -230,8 +274,72 @@ public sealed class PatientListQueries(HisDb his) : IPatientListQueries
                 WHERE r2.SetupID = o.SetupID AND r2.ProjectID = o.ProjectID AND r2.ReservationNo = o.OTReservationID AND ISNULL(r2.IsActive, 1) = 1
                 ORDER BY r2.CreatedOn DESC
             ) rep
+            OUTER APPLY (
+                SELECT TOP 1 x.ApprovalNo, x.Status, x.ReceiptOn, x.FeedbackStatusOn, x.SubmitOn, x.ApprovalDate
+                FROM dbo.HIS_ApprovalMain x WITH (NOLOCK)
+                WHERE x.SetupID = o.SetupID AND x.ProjectID = o.ProjectID AND x.AdmissionRequestNo = o.AdmissionRequestNo AND o.AdmissionRequestNo > 0
+                ORDER BY x.ApprovalDate DESC, x.ApprovalNo DESC
+            ) am
+            OUTER APPLY (
+                SELECT COUNT(*) AS Studies,
+                       SUM(CASE WHEN NULLIF(LTRIM(rr.ResultFindings), '') IS NOT NULL OR DATALENGTH(rr.ReportData) > 0 THEN 1 ELSE 0 END) AS Reported,
+                       MAX(COALESCE(rr.EditedOn, rr.CreatedOn)) AS LastOn
+                FROM dbo.HIS_RadReport rr WITH (NOLOCK)
+                WHERE rr.SetupID = o.SetupID AND rr.ProjectID = o.ProjectID AND rr.PatientType = o.PatientType AND rr.PatientID = o.PatientID
+                  AND COALESCE(rr.StudyConductedOn, rr.CreatedOn) >= DATEADD(day, -@RadDays, COALESCE(r.AdmissionRequestDate, o.OperationDate))
+                  AND COALESCE(rr.StudyConductedOn, rr.CreatedOn) < DATEADD(day, 1, o.OperationDate)
+            ) rad
+            OUTER APPLY (
+                SELECT TOP 1 o3.OperationDate, o3.TimeStart, o3.BookedOn
+                FROM dbo.INP_OTReservation o3 WITH (NOLOCK)
+                WHERE o3.SetupID = o.SetupID AND o3.ProjectID = o.ProjectID AND o3.OTID = 999 AND o3.AdmissionRequestNo = o.AdmissionRequestNo
+                  AND o.AdmissionRequestNo > 0 AND ISNULL(o3.Status, 0) NOT IN (4, 5)
+                ORDER BY o3.OperationDate DESC, o3.OTReservationID DESC
+            ) ap
+            OUTER APPLY (
+                SELECT TOP 1 1 AS Found FROM dbo.EMR_ConsentFormLog c WITH (NOLOCK)
+                WHERE c.SetupID = o.SetupID AND c.ProjectID = o.ProjectID AND c.PatientID = o.PatientID AND c.Status = 2 AND c.ConsentID IN @GeneralConsentIds
+                  AND c.CreatedOn >= DATEADD(day, -60, o.OperationDate) AND c.CreatedOn < DATEADD(day, 2, o.OperationDate)
+            ) gc
+            OUTER APPLY (
+                SELECT MIN(c.EndorsedOn) AS HandedOverOn, MAX(c.ReceivedOn) AS ReceivedOn
+                FROM dbo.HIS_PreOperativeCheckList c WITH (NOLOCK)
+                WHERE c.SetupID = o.SetupID AND c.ProjectID = o.ProjectID AND c.OTReservationID = o.OTReservationID AND ISNULL(c.IsActive, 1) = 1
+            ) ck
+            OUTER APPLY (
+                SELECT MAX(s.DoctorVerifyOn) AS DoctorVerifyOn, MAX(s.AnesthtistVerifyOn) AS AnesthtistVerifyOn
+                FROM dbo.INP_SurgicalSafetyCheckList s WITH (NOLOCK)
+                WHERE s.SetupID = o.SetupID AND s.ProjectID = o.ProjectID AND s.OTReservationID = o.OTReservationID
+            ) sf
+            OUTER APPLY (
+                SELECT TOP 1 p2.CreatedOn, p2.RoomInTime, p2.RoomOutTime
+                FROM dbo.HIS_AnesthesiaPreInduction p2 WITH (NOLOCK)
+                WHERE p2.SetupID = o.SetupID AND p2.ProjectID = o.ProjectID AND p2.OTReservationID = o.OTReservationID AND ISNULL(p2.IsActive, 1) = 1
+                ORDER BY p2.CreatedOn DESC
+            ) pi
+            OUTER APPLY (
+                SELECT TOP 1 n.CreatedOn, n.DischargeAldreteScore FROM dbo.INP_RecoveryRoomNote n WITH (NOLOCK)
+                WHERE n.SetupID = o.SetupID AND n.ProjectID = o.ProjectID AND n.OTReservationID = o.OTReservationID
+                ORDER BY n.CreatedOn DESC
+            ) rn
+            OUTER APPLY (
+                SELECT TOP 1 SUM(CAST(x.Score AS int)) AS Total, MAX(x.CreatedOn) AS CreatedOn
+                FROM dbo.INP_RecoveryRoomAldreteScore x WITH (NOLOCK)
+                WHERE x.SetupID = o.SetupID AND x.ProjectID = o.ProjectID AND x.OTReservationID = o.OTReservationID
+                GROUP BY x.LineItemNo
+                ORDER BY x.LineItemNo DESC
+            ) rs
+            OUTER APPLY (
+                SELECT TOP 1 x.Transferred_Room, x.Transferred_Ward, x.Transferred_Other, x.WardNurseId
+                FROM dbo.INP_NursingOperativeReport x WITH (NOLOCK)
+                WHERE x.SetupID = o.SetupID AND x.ProjectID = o.ProjectID AND x.OTReservationID = o.OTReservationID
+            ) nr
             WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID IN @Ids;
             """;
-        return his.QueryAsync<PatientDetailRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds }, ct);
+        var o = journey.Value;
+        // An empty list would not bind; 0 is no consent form.
+        int[] general = o.GeneralConsentIds.Length > 0 ? o.GeneralConsentIds : [0];
+        return his.QueryAsync<PatientDetailRow>(sql, new { his.SetupId, his.ProjectId, Ids = reservationIds, GeneralConsentIds = general,
+            RadDays = o.RadiologyLookbackDays }, ct);
     }
 }

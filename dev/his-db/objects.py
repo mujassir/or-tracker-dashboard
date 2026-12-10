@@ -41,6 +41,7 @@ FUNCTIONS = [
     "fn_GetMemberName",
     "fn_GetDoctorIDByMemberID",
     "fn_GetParameterDescription",
+    "fn_HIS_GetCompanyName",
     "fn_INP_GetAllImplants",
     "fn_INP_GetMedicationsUsedInOR",
     "fn_IsOTReservationDone",
@@ -61,4 +62,7 @@ TABLES = [
     "INP_RecoveryRoomAldreteScore", "INP_RecoveryRoomMedication", "INP_RecoveryRoomAirwayOxygenTherapy", "INP_RecoveryRoomNote",
     "INP_ProgNoteVitalSign", "HIS_ProgNoteVitalSign",
     "LAB_OrderMain", "LAB_OrderDetail", "LAB_ResultValueBased", "LAB_ResultTextBased", "LAB_TestMain",
+    "HIS_Company", "HIS_ApprovalMain", "HIS_ApprovalProcedure",
+    # SME OR flow (#7): room times, NPO and pre-induction checks; pre-op radiology
+    "HIS_AnesthesiaPreInduction", "HIS_RadReport",
 ]

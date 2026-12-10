@@ -11,16 +11,38 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 
 - **Doctors** (`/doctors`, #2): the doctors with admission requests in the period, sortable. "View as doctor" makes the app show what that doctor sees.
 - **Dashboard** (`/dashboard`, #1): the five widgets for the doctor being viewed: needs my attention, post-op recovery trend, recent surgeries, cancellations and reschedules, booked against actual OR time.
-- **Patients** (`/patients`, #3): the doctor's surgical patients, each with the 15-step journey graph and time since the last step.
-- **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 11 OR-flow steps and the steps after surgery, and the pre-op vs post-op comparison.
+- **Patients** (`/patients`, #3): the doctor's surgical patients, with the journey header's details and where each patient waits in the OR flow.
+- **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 10 steps of the SME's OR flow (#7) and the steps after surgery, and the pre-op vs post-op comparison.
 
 ### Period and doctor in the header
 
 The top bar holds the **From / To** period and the doctor being viewed. The period is one choice for Doctors, Dashboard and Patients, kept for the browser tab. It defaults to the last 7 days. The Journey screen does not use it.
 
+### SME OR flow (#7)
+
+The steps follow the hospital's Surgical & OR workflow as the SME shared it, with the SME's numbers (they skip 9; see #8).
+The rules are in `src/OrTracker.Api/Journey/OrFlow.cs`, used by both the journey page and the patient list.
+
+| # | Step | Done when | HIS source |
+|---|---|---|---|
+| 1 | Admission request | the request has its OT booking request | `INP_AdmissionRequest`, `INP_OTBookingRequest` |
+| 2 | OR coordinator follow-up | insurer decided (or cash), labs and radiology resulted, anaesthesia appointment booked | `HIS_ApprovalMain`, `LAB_*`, `HIS_RadReport`, OTID 999 reservation |
+| 3 | Anaesthesia evaluation | a fit result (an unfit result is flagged in red) | `His_PreAnesthesiaII` (result, consent, `IsNPOPerGuidlines`) |
+| 4 | Admission as inpatient | admitted with the general consent | `INP_Admission.IsPatientConsentTaken`, `EMR_ConsentFormLog` |
+| 5 | Booking confirmation | the OR reservation is confirmed | `INP_OTReservation.ConfirmedOn` |
+| 6 | Ward handover and OR reception | OR received the ward's handover (or the patient arrived) | `HIS_PreOperativeCheckList` endorsed / received, `ArrivedOn` |
+| 7 | Holding area / pre-op | surgeon and anaesthetist both confirmed (WHO sign-in) | `INP_SurgicalSafetyCheckList`, `HIS_AnesthesiaPreInduction`, care plan pre-medication |
+| 8 | Intra-procedure | Room Time Out (else the end of surgery, where HIS has no room times) | `HIS_AnesthesiaPreInduction.RoomInTime/RoomOutTime`, reservation times |
+| 10 | Recovery room | Aldrete at or above `Journey:AldreteDischargeMin` (9) | `INP_RecoveryRoom*` |
+| 11 | Handover to ward | transferred (or ward nurse recorded) and the operative report written | `INP_NursingOperativeReport`, `INP_RecoveryRoomNote`, `HIS_OperationalReport` |
+
+Settings under `Journey`: `AldreteDischargeMin`, `IdVerificationItemIds` (pre-op checklist item of the ID check), `GeneralConsentIds`
+(consent forms of the general consent), `RadiologyLookbackDays`. The ids differ per hospital: confirm them with the HIS team.
+Not found in HIS yet (shown as "Not recorded in HIS"): IV access, "patient settled" on the ward.
+
 ### Journey graph
 
-The same graph is on the patient list and at the top of the journey screen. Each dot is one OR-flow step: green done, amber waiting, dashed nothing in HIS yet.
+The same graph is on the patient list and at the top of the journey screen. Each dot is one OR-flow step: green done, amber waiting, red held up (unfit, rejected by the insurer), dashed nothing in HIS yet.
 Hovering a step bolds its name, rings its dot and shows its full name with its status, when, who and what. On the journey screen, clicking a dot opens that step and scrolls to it.
 The graph is one component, `web/src/app/shared/stage-strip.ts`.
 

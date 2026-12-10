@@ -174,11 +174,14 @@ public sealed class DashboardService(IDashboardQueries q, IOptions<DashboardOpti
             if (!u.LabsResulted) missing.Add(u.LabsOrdered ? "Pre-op labs not resulted" : "No pre-op labs ordered");
             if (!u.HasPreAnaesthesia) missing.Add("No pre-anaesthesia assessment");
             if (!u.ChecklistSigned) missing.Add("Pre-op checklist not signed");
+            var unfit = Journey.OrFlow.IsUnfit(u.EvalResultCode, u.EvalResult);
+            if (unfit) missing.Insert(0, $"Anaesthesia evaluation: {u.EvalResult}");
             if (missing.Count == 0) continue;
             var hours = (start - now).TotalHours;
             var when = hours < 0 ? "planned start has passed" : hours < 1 ? "starts within the hour" : $"starts in {Math.Round(hours)} h";
             list.Add(new Ready(u.ReservationId, new AttentionItem(
-                "readiness", hours <= 6 ? "critical" : "high", $"Surgery {when}: not ready", string.Join("; ", missing),
+                "readiness", hours <= 6 || unfit ? "critical" : "high", unfit ? $"Surgery {when}: patient unfit for anaesthesia" : $"Surgery {when}: not ready",
+                string.Join("; ", missing),
                 u.PatientId, null, u.ReservationId, u.AdmissionNo > 0 ? u.AdmissionNo : null, null, start)));
         }
         return list;
