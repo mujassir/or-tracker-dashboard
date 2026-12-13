@@ -376,4 +376,21 @@ public sealed class JourneyServiceTests
         var ex = await Assert.ThrowsAsync<OrTracker.Api.AppError>(() => Build(f, requireCore: false));
         Assert.Equal(404, ex.Status);
     }
+
+    [Fact]
+    public void Intra_op_monitoring_is_a_pivot_with_the_times_across()
+    {
+        var rows = JourneyService.IntraOpPivot(
+        [
+            new IntraOpReadingRow { Time = "08:55", ReadingType = "SEV", ReadingValue = "2", Unit = "%" },
+            new IntraOpReadingRow { Time = "08:55", ReadingType = "HR", ReadingValue = "78", Unit = "bpm" },
+            new IntraOpReadingRow { Time = "09:00", ReadingType = "SEV", ReadingValue = "2.2", Unit = "%" },
+            new IntraOpReadingRow { Time = "09:05", ReadingType = "HR", ReadingValue = "80", Unit = "bpm" },
+            new IntraOpReadingRow { Time = "09:05", ReadingType = "HR", ReadingValue = "82", Unit = "bpm" },
+        ]);
+        Assert.Equal(["Type", "08:55", "09:00", "09:05"], rows[0].Keys);
+        Assert.Equal(["SEV (%)", "HR (bpm)"], rows.Select(r => r["Type"]));
+        Assert.Equal(["2", "2.2", null], new[] { rows[0]["08:55"], rows[0]["09:00"], rows[0]["09:05"] });
+        Assert.Equal(["78", null, "80 / 82"], new[] { rows[1]["08:55"], rows[1]["09:00"], rows[1]["09:05"] });
+    }
 }

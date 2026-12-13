@@ -595,7 +595,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         if (tech is not null)
             sections.Add(new JourneySection("Anaesthetic technique", [F("Technique", tech.Technique), F("Local anaesthetic", tech.LocalAnaesthetic), F("Narcotic", tech.Narcotic), F("Additive", tech.Additive)]));
         if (intra.Count > 0)
-            sections.Add(new JourneySection("Intra-op monitoring", [], intra.Select(r => Row(("Time", r.Time), ("Type", r.ReadingType), ("Value", r.ReadingValue), ("Unit", r.Unit))).ToList()));
+            sections.Add(new JourneySection("Intra-op monitoring", [], IntraOpPivot(intra)));
         if (nursing is not null)
             sections.Add(new JourneySection("Nursing operative report", [F("Notes", nursing.Notes), F("Scrub nurse", nursing.ScrubNurse), F("Circulating nurse", nursing.CirculatingNurse)]));
         if (specimens.Count > 0)
@@ -760,6 +760,31 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
     private static JourneyStep Pending(string id, DateTime? when, string? who, string? what, IReadOnlyList<JourneySection> sections) =>
         new(id, OrFlow.Number(id), OrFlow.Label(id), "pending", when, Tidy(who), Tidy(what), null, sections);
+
+    /// <summary>
+    /// The intra-op readings as a pivot table: one row per reading type (with its unit), one column per time in the order HIS gives
+    /// them (by time). Two readings of a type at the same time share a cell; a type not read at a time is empty.
+    /// </summary>
+    public static IReadOnlyList<IReadOnlyDictionary<string, string?>> IntraOpPivot(IReadOnlyList<IntraOpReadingRow> readings)
+    {
+        static string TimeOf(IntraOpReadingRow r) => Tidy(r.Time) ?? "No time";
+        static string TypeOf(IntraOpReadingRow r)
+        {
+            var type = Tidy(r.ReadingType) ?? "Reading";
+            return Tidy(r.Unit) is { } unit ? $"{type} ({unit})" : type;
+        }
+        var times = readings.Select(TimeOf).Distinct().ToList();
+        return readings.GroupBy(TypeOf).Select(g =>
+        {
+            var row = new Dictionary<string, string?> { ["Type"] = g.Key };
+            foreach (var time in times)
+            {
+                var values = g.Where(r => TimeOf(r) == time).Select(r => Tidy(r.ReadingValue)).Where(v => v is not null).ToList();
+                row[time] = values.Count == 0 ? null : string.Join(" / ", values);
+            }
+            return (IReadOnlyDictionary<string, string?>)row;
+        }).ToList();
+    }
 
     private static IReadOnlyDictionary<string, string?> Row(params (string Key, string? Value)[] cells) =>
         cells.ToDictionary(c => c.Key, c => c.Value);

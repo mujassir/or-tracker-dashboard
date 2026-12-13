@@ -232,7 +232,7 @@ const VIEW_KEY = 'ortracker.journeyView';
           }
           @if (sec.rows?.length) {
             <div class="table-wrap">
-              <table class="data">
+              <table class="data sec-table">
                 <thead><tr>@for (k of keys(sec.rows[0]); track k) { <th>{{ k }}</th> }</tr></thead>
                 <tbody>
                   @for (row of sec.rows; track $index) {
@@ -331,6 +331,10 @@ const VIEW_KEY = 'ortracker.journeyView';
     .chev { color: var(--text-3); padding-top: 4px; }
     .detail { padding: 0 16px 16px 64px; display: grid; gap: 14px; border-top: 1px solid var(--border); }
     .block h3 { margin: 12px 0 8px; }
+    /* A wide table (the intra-op monitoring pivot, one column a time) scrolls sideways with its first column kept in view. */
+    .sec-table th:first-child, .sec-table td:first-child { position: sticky; left: 0; white-space: nowrap; box-shadow: 1px 0 0 var(--border); }
+    .sec-table th:first-child { z-index: 2; }
+    .sec-table td:first-child { z-index: 1; background: var(--surface-solid); font-weight: 600; }
     @media (max-width: 640px) {
       .detail { padding-left: 16px; }
       .pt-bar { grid-template-columns: 1fr; }
