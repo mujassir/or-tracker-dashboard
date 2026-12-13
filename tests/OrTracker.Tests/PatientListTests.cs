@@ -369,4 +369,40 @@ public sealed class PatientListServiceTests
         Assert.Equal([2], (await Ask("not-requested")).Patients.Select(p => p.ReservationId));
         Assert.Equal([3], (await Ask("approved")).Patients.Select(p => p.ReservationId));
     }
+
+    [Fact]
+    public async Task Every_tile_has_parts_that_add_up_and_list_their_patients()
+    {
+        var op = Now.Date.AddDays(-2);
+        var f = new Fake();
+        // Operated and back on the ward.
+        f.Rows.Add(new PatientListRow { ReservationId = 1, AdmissionRequestNo = 11, AdmissionNo = 21, PatientType = 1, PatientId = 1,
+            OperationDate = op, TimeStart = "08:00", ActualStart = "08:05", ActualEnd = "09:00", RequestDate = op.AddDays(-5),
+            ConfirmedOn = op.AddDays(-3), AdmissionDate = op.AddDays(-1), EvalResultCode = 1, EvalResult = "Fit", HasEvalForm = true });
+        f.Details.Add(new PatientDetailRow { ReservationId = 1, TransferredTo = "Ward", HasRecovery = true, RecoveryScore = 10,
+            RecoveryOn = op.AddHours(11), OpReportOn = op.AddHours(10) });
+        // In theatre now.
+        f.Rows.Add(new PatientListRow { ReservationId = 2, AdmissionRequestNo = 12, AdmissionNo = 22, PatientType = 1, PatientId = 2,
+            OperationDate = Now.Date, TimeStart = "11:00", ActualStart = "11:10", RequestDate = op.AddDays(-5), ConfirmedOn = op,
+            AdmissionDate = op });
+        // Coming, unfit, not admitted.
+        f.Rows.Add(new PatientListRow { ReservationId = 3, AdmissionRequestNo = 13, PatientType = 1, PatientId = 3,
+            OperationDate = Now.Date.AddDays(3), TimeStart = "09:00", RequestDate = Now.Date.AddDays(-4),
+            EvalResultCode = 3, EvalResult = "Not fit, deferred", HasEvalForm = true });
+        var svc = Service(f);
+        Task<PatientListDto> Ask(string? part) => svc.BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 20), "all",
+            null, null, null, null, 1, 10, Now, CancellationToken.None, openFirst: true, part: part);
+        var all = await Ask(null);
+        Assert.All(all.Milestones!, m => Assert.NotNull(m.Phases)); // every tile has parts
+        foreach (var m in all.Milestones!)
+        {
+            Assert.True(m.Total == m.Phases!.Sum(p => p.Count), $"{m.Label}: parts add to {m.Phases!.Sum(p => p.Count)}, not {m.Total}");
+            foreach (var ph in m.Phases!)
+                Assert.True(ph.Count == (await Ask($"{m.Id}:{ph.Id}")).Total, $"{m.Label} / {ph.Label}: part {ph.Count}, list differs");
+        }
+        var operated = all.Milestones!.Single(m => m.Id == "operated").Phases!.ToDictionary(p => p.Id, p => p.Count);
+        Assert.Equal((1, 1, 1), (operated["done"], operated["pending"], operated["missing"]));
+        Assert.Equal(1, all.Milestones!.Single(m => m.Id == "anaesthesia").Phases!.Single(p => p.Id == "held").Count); // unfit
+        Assert.Equal([2], (await Ask("operated:pending")).Patients.Select(p => p.ReservationId));
+    }
 }

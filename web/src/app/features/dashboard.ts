@@ -73,18 +73,23 @@ type SectionKey = 'patients';
               @for (m of ms; track m.id) {
                 @if (m.phases; as phases) {
                   <!-- Planned: everyone, split by where the surgery stands; each part filters the list. -->
-                  <div class="tile planned" [class.on]="m.id === 'planned' && !filter() && !part()" [class.alert]="m.held > 0">
-                    <button type="button" class="tile-main" [attr.aria-pressed]="m.id === 'planned' && !filter() && !part()" [attr.title]="m.hint + '. Click: every patient.'" (click)="showAll()">
+                  <div class="tile planned" [class.on]="isMainOn(m)" [class.alert]="m.held > 0">
+                    <button type="button" class="tile-main" [attr.aria-pressed]="isMainOn(m)" [attr.title]="m.hint + '. Click: these ' + m.reached + ' patients.'"
+                            (click)="m.id === 'planned' ? showAll() : pick(m)">
                       <span class="faint">{{ m.label }}</span>
-                      <strong class="val">{{ m.reached }}</strong>
+                      <strong class="val">{{ m.reached }}@if (m.stage) { <span class="of">of {{ m.total }}</span> }</strong>
                     </button>
-                    <span class="small phases">
-                      @for (ph of phases; track ph.id) {
-                        <button type="button" class="phase" [class]="ph.id" [class.on]="isPart(m, ph)" [class.zero]="ph.count === 0"
-                                [attr.aria-pressed]="isPart(m, ph)" [attr.title]="ph.hint + '. Click: just these patients.'" (click)="pickPart(m, ph)">
-                          {{ ph.count }} {{ ph.label }}</button>
-                      }
-                    </span>
+                    @if (allDone(m)) {
+                      <span class="small all-done">All done</span>
+                    } @else {
+                      <span class="small phases">
+                        @for (ph of phases; track ph.id) {
+                          <button type="button" class="phase" [class]="ph.id" [class.on]="isPart(m, ph)" [class.zero]="ph.count === 0"
+                                  [attr.aria-pressed]="isPart(m, ph)" [attr.title]="ph.hint + '. Click: just these patients.'" (click)="pickPart(m, ph)">
+                            {{ ph.count }} {{ ph.label }}</button>
+                        }
+                      </span>
+                    }
                   </div>
                 } @else {
                 <button type="button" class="stat tile" [class.on]="isOn(m)" [class.alert]="m.held > 0" [attr.aria-pressed]="isOn(m)"
@@ -167,7 +172,7 @@ type SectionKey = 'patients';
                   border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm);
                   transition: border-color var(--fast), background var(--fast); }
     button.tile:hover { border-color: var(--border-strong); }
-    /* The Planned and Claims tiles: a button for everyone, and one per part under it. */
+    /* A tile: a button for the patients its number counts, and one per part under it. */
     .tile.planned { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm);
                     background: var(--surface); box-shadow: var(--shadow-sm); }
     .tile.planned.alert { border-color: var(--bad); }
@@ -175,6 +180,7 @@ type SectionKey = 'patients';
     .tile-main { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 2px; border-radius: 6px; }
     .tile-main:focus-visible, .phase:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .phases { display: flex; flex-wrap: wrap; gap: 4px; }
+    .all-done { color: var(--good); font-weight: 600; }
     .phase { all: unset; cursor: pointer; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-solid);
              font-weight: 600; white-space: nowrap; color: var(--text-2); }
     .phase:hover { border-color: var(--border-strong); }
@@ -182,6 +188,14 @@ type SectionKey = 'patients';
     .phase.overdue { color: var(--bad); }
     .phase.ongoing { color: var(--warn); }
     .phase.completed { color: var(--good); }
+    .phase.done { color: var(--good); }
+    .phase.held { color: var(--bad); }
+    .phase.pending { color: var(--warn); }
+    .phase.missing { color: var(--text-2); }
+    .phase.done.on { background: var(--good); border-color: var(--good); }
+    .phase.held.on { background: var(--bad); border-color: var(--bad); }
+    .phase.pending.on { background: var(--warn); border-color: var(--warn); }
+    .phase.missing.on { background: var(--text-2); border-color: var(--text-2); }
     .phase.cash { color: var(--text-2); }
     .phase.requested { color: var(--warn); }
     .phase.approved { color: var(--good); }
@@ -327,8 +341,8 @@ export class DashboardPage {
       case 'patients': {
         const milestone = this.filter()?.id;
         const part = this.part();
-        // Planned's parts filter by phase, Claims' by claim state.
-        const partParam = part ? { [part.tile === 'claim' ? 'claim' : 'phase']: part.id } : {};
+        // A part of any tile: "tile:part" (Planned by phase, Claims by claim state, a step tile by the step's status).
+        const partParam: Record<string, string> = part ? { part: `${part.tile}:${part.id}` } : {};
         const page = this.page();
         // Kept from earlier: shown at once; asked for again in the background only once it is older than a minute.
         const key = `patients|${this.scope()}|${milestone ?? ''}|${part ? part.tile + ':' + part.id : ''}|${page}`;
@@ -379,12 +393,25 @@ export class DashboardPage {
   /** A tile: list the patients its number counts; the same tile again, or Planned, shows everyone. */
   pick(m: JourneyMilestone): void {
     this.part.set(null);
-    this.filter.set(!m.stage || this.filter()?.id === m.id ? null : m);
+    this.filter.set(m.id === 'planned' || this.filter()?.id === m.id ? null : m);
     this.page.set(1);
     this.reload('patients');
   }
 
+  /** The parts that count as done on each tile: completed surgeries, claims settled (approved, or cash), a step done. */
+  private static readonly DONE_PARTS: Record<string, string[]> = { planned: ['completed'], claim: ['cash', 'approved'] };
+
+  /** Every patient of the tile is done: the tile says "All done" instead of listing parts with nothing in them. */
+  allDone(m: JourneyMilestone): boolean {
+    if (!m.phases?.length || m.total === 0) return false;
+    const done = DashboardPage.DONE_PARTS[m.id] ?? ['done'];
+    return m.phases.filter(p => done.includes(p.id)).reduce((n, p) => n + p.count, 0) === m.total;
+  }
+
   isOn = (m: JourneyMilestone) => this.filter()?.id === m.id;
+
+  /** The main part of a tile with parts: Planned is on when nothing filters the list, Claims when it is the tile picked. */
+  isMainOn = (m: JourneyMilestone) => (m.id === 'planned' ? !this.filter() && !this.part() : this.isOn(m));
 
   /** Planned: every patient, no filter. */
   showAll(): void { this.filter.set(null); this.part.set(null); this.page.set(1); this.reload('patients'); }

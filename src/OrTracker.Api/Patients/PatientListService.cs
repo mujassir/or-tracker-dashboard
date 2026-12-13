@@ -22,8 +22,8 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
 
     public Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
         bool? emergencyOnly, int? number, int page, int pageSize, CancellationToken ct, bool openFirst = false, string? phase = null,
-        string? milestone = null, string? claim = null) =>
-        BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct, openFirst, phase, milestone, claim);
+        string? milestone = null, string? claim = null, string? part = null) =>
+        BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct, openFirst, phase, milestone, claim, part);
 
     /// <summary>
     /// <paramref name="number"/> searches in HIS for an MRN, admission request number or admission number, on any date (the period does not apply; the tab does). Tabs, theatre and emergency filter the list query's rows and the page
@@ -34,15 +34,16 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     /// <paramref name="phase"/> keeps the patients of one <see cref="Phase"/> (upcoming, overdue, ongoing, completed); it needs the strips too.
     /// <paramref name="milestone"/> keeps the patients a dashboard tile counts (<see cref="Reached"/>), so a tile and its list agree.
     /// <paramref name="claim"/> keeps the patients of one <see cref="ClaimState"/> (a part of the Claims tile).
+    /// <paramref name="part"/> ("tile:part", e.g. operated:in-theatre) keeps the patients of one part of any tile (<see cref="PartOf"/>).
     /// </summary>
     public async Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
         bool? emergencyOnly, int? number, int page, int pageSize, DateTime now, CancellationToken ct, bool openFirst = false, string? phase = null,
-        string? milestone = null, string? claim = null)
+        string? milestone = null, string? claim = null, string? part = null)
     {
         // The stage filter, the phase filter and open-first need every row's strip: the heavy reads for all of them. The built rows are
         // kept a short while, so the dashboard's tile clicks and pages read HIS once (the key leaves out the filters applied after).
         var heavy = !string.IsNullOrWhiteSpace(stage) || !string.IsNullOrWhiteSpace(phase) || !string.IsNullOrWhiteSpace(milestone)
-            || !string.IsNullOrWhiteSpace(claim) || openFirst;
+            || !string.IsNullOrWhiteSpace(claim) || !string.IsNullOrWhiteSpace(part) || openFirst;
         var key = heavy && _o.CacheSeconds > 0
             ? $"patients:{doctor.DoctorId}:{tab.ToLowerInvariant()}:{from:yyyyMMdd}:{to:yyyyMMdd}:{theatre?.Trim().ToLowerInvariant()}:{emergencyOnly}:{number}:{now:yyyyMMdd}"
             : null;
@@ -99,6 +100,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 .Where(p => string.IsNullOrWhiteSpace(phase) || Phase(p, now).Equals(phase.Trim(), StringComparison.OrdinalIgnoreCase))
                 .Where(p => string.IsNullOrWhiteSpace(milestone) || Reached(p, milestone.Trim()))
                 .Where(p => string.IsNullOrWhiteSpace(claim) || p.Claim.Equals(claim.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Where(p => string.IsNullOrWhiteSpace(part) || InPart(p, part.Trim(), now))
                 .Where(p => string.IsNullOrWhiteSpace(stage)
                     || p.CurrentStage?.Equals(stage, StringComparison.OrdinalIgnoreCase) == true
                     || p.Stages.Any(s => s.Id.Equals(stage, StringComparison.OrdinalIgnoreCase) && s.Status is "pending" or "missing"))
@@ -273,7 +275,10 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         int Held(string step) => rows.Count(p => p.Stages.Any(s => s.Id == step && s.Warning is not null && s.Status != OrFlow.Done));
         var n = rows.Count;
         JourneyMilestone Step(string id, string label, string step, string hint) =>
-            new(id, label, step, rows.Count(p => Reached(p, id)), Waiting(step), Held(step), n, hint);
+            new(id, label, step, rows.Count(p => Reached(p, id)), Waiting(step), Held(step), n, hint)
+            {
+                Phases = StepParts[id].Select(sp => new JourneyPhase(sp.Id, sp.Label, rows.Count(p => PartOf(p, id, now) == sp.Id), sp.Hint)).ToList(),
+            };
         return
         [
             new("planned", "Planned", null, n, 0, 0, n, "Surgeries planned in the period (not cancelled)")
@@ -316,6 +321,50 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         ApprovalKind.Cancelled => "not-requested",
         _ => "requested",
     };
+
+    /// <summary>
+    /// The parts of each step tile, by where the patient stands on the step: done, held (not done, with a warning: unfit), pending
+    /// (started, not done) or missing (nothing in HIS yet). A tile leaves out a part its step cannot have (only the evaluation holds).
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<(string Id, string Label, string Hint)>> StepParts =
+        new Dictionary<string, IReadOnlyList<(string Id, string Label, string Hint)>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["requested"] = [("done", "scheduled", "Procedure scheduled: OT booking request or OR reservation"),
+                ("pending", "not scheduled", "Admission requested, procedure not yet scheduled"), ("missing", "no request", "No admission request in HIS")],
+            ["anaesthesia"] = [("done", "fit", "Evaluated fit for anaesthesia"), ("held", "unfit", "Evaluated unfit for surgery"),
+                ("pending", "result awaited", "Evaluation started, result not recorded"), ("missing", "not evaluated", "No anaesthesia evaluation in HIS")],
+            ["admitted"] = [("done", "admitted", "Admitted with the general consent"), ("pending", "consent pending", "Admitted, general consent not signed"),
+                ("missing", "not admitted", "Not admitted yet")],
+            ["ot-reserved"] = [("done", "confirmed", "OR reservation confirmed"), ("pending", "awaiting confirmation", "Reserved, not yet confirmed"),
+                ("missing", "not reserved", "No OR reservation confirmed or requested")],
+            ["operated"] = [("done", "operated", "Out of theatre"), ("pending", "in theatre", "In the OR now: started, not out"),
+                ("missing", "not yet", "Surgery not started")],
+            ["on-ward"] = [("done", "on ward", "Handed over to the ward"), ("pending", "handover pending", "Operated, handover to the ward not complete"),
+                ("missing", "not yet", "Not yet at the ward handover")],
+        };
+
+    /// <summary>The part of a tile the patient is in: Planned by phase, Claims by claim state, a step tile by the step's status.</summary>
+    public static string PartOf(PatientRow p, string tile, DateTime now)
+    {
+        switch (tile.ToLowerInvariant())
+        {
+            case "planned": return Phase(p, now);
+            case "claim": return p.Claim;
+        }
+        if (!MilestoneSteps.TryGetValue(tile, out var step)) return "";
+        var s = p.Stages.FirstOrDefault(x => x.Id == step);
+        if (s is null) return "missing";
+        if (s.Status == OrFlow.Done) return "done";
+        if (s.Warning is not null && StepParts.TryGetValue(tile, out var parts) && parts.Any(x => x.Id == "held")) return "held";
+        return s.Status == OrFlow.Pending ? "pending" : "missing";
+    }
+
+    /// <summary>Whether the patient is in a tile's part, written "tile:part".</summary>
+    public static bool InPart(PatientRow p, string tileAndPart, DateTime now)
+    {
+        var i = tileAndPart.IndexOf(':');
+        return i > 0 && PartOf(p, tileAndPart[..i], now).Equals(tileAndPart[(i + 1)..], StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>The OR flow step of each dashboard milestone; Claim approved is the insurer's part of the coordinator step.</summary>
     public static readonly IReadOnlyDictionary<string, string> MilestoneSteps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
