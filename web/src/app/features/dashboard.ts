@@ -4,6 +4,7 @@ import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
+import { DashboardCache, TilePart } from '../core/dashboard-cache';
 import { DashboardHeader, JourneyMilestone, JourneyPhase, PatientList, PatientRow } from '../core/models';
 import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
@@ -17,19 +18,28 @@ class Section<T> {
   readonly error = signal<string | null>(null);
   private seq = 0;
 
-  /** Loads the section; a response that arrives after a newer load (or a reset) is ignored. Keeps the old data on screen while it reloads. */
-  async load(fetch: () => Promise<T>): Promise<void> {
+  /**
+   * Loads the section; a response that arrives after a newer load, a show or a reset is ignored. Keeps the old data on screen while it
+   * reloads. Quiet (a background refresh of data already shown): no loading state, and a failure keeps the data shown.
+   */
+  async load(fetch: () => Promise<T>, quiet = false): Promise<T | null> {
     const mine = ++this.seq;
-    this.loading.set(true); this.error.set(null);
+    if (!quiet) { this.loading.set(true); this.error.set(null); }
     try {
       const d = await fetch();
-      if (mine === this.seq) this.data.set(d);
+      if (mine !== this.seq) return null;
+      this.data.set(d);
+      return d;
     } catch (e) {
-      if (mine === this.seq) { this.error.set(toApiError(e).message); this.data.set(null); }
+      if (mine === this.seq && !quiet) { this.error.set(toApiError(e).message); this.data.set(null); }
+      return null;
     } finally {
       if (mine === this.seq) this.loading.set(false);
     }
   }
+
+  /** Shows data at once (kept from an earlier visit); a load still on its way is ignored. */
+  show(d: T): void { this.seq++; this.data.set(d); this.loading.set(false); this.error.set(null); }
 
   reset(): void { this.seq++; this.data.set(null); this.loading.set(false); this.error.set(null); }
 }
@@ -63,15 +73,15 @@ type SectionKey = 'patients';
               @for (m of ms; track m.id) {
                 @if (m.phases; as phases) {
                   <!-- Planned: everyone, split by where the surgery stands; each part filters the list. -->
-                  <div class="tile planned" [class.on]="!filter() && !phase()">
-                    <button type="button" class="tile-main" [attr.aria-pressed]="!filter() && !phase()" [attr.title]="m.hint + '. Click: every patient.'" (click)="showAll()">
+                  <div class="tile planned" [class.on]="m.id === 'planned' && !filter() && !part()" [class.alert]="m.held > 0">
+                    <button type="button" class="tile-main" [attr.aria-pressed]="m.id === 'planned' && !filter() && !part()" [attr.title]="m.hint + '. Click: every patient.'" (click)="showAll()">
                       <span class="faint">{{ m.label }}</span>
                       <strong class="val">{{ m.reached }}</strong>
                     </button>
                     <span class="small phases">
                       @for (ph of phases; track ph.id) {
-                        <button type="button" class="phase" [class]="ph.id" [class.on]="phase() === ph.id" [class.zero]="ph.count === 0"
-                                [attr.aria-pressed]="phase() === ph.id" [attr.title]="ph.hint + '. Click: just these patients.'" (click)="pickPhase(ph)">
+                        <button type="button" class="phase" [class]="ph.id" [class.on]="isPart(m, ph)" [class.zero]="ph.count === 0"
+                                [attr.aria-pressed]="isPart(m, ph)" [attr.title]="ph.hint + '. Click: just these patients.'" (click)="pickPart(m, ph)">
                           {{ ph.count }} {{ ph.label }}</button>
                       }
                     </span>
@@ -102,7 +112,7 @@ type SectionKey = 'patients';
             <ng-container *ngTemplateOutlet="failed; context: { msg: patients.error(), key: 'patients' }" />
           } @else if (ready(patients); as pl) {
             @if (pl.patients.length === 0) {
-              <p class="empty">@if (filter(); as f) { No patient has reached “{{ f.label }}” yet. } @else if (phase(); as ph) { No {{ ph }} surgery in this period. } @else { No surgical patient in this period. }</p>
+              <p class="empty">@if (filter(); as f) { No patient has reached “{{ f.label }}” yet. } @else if (part(); as pt) { No “{{ pt.label }}” patient in this period. } @else { No surgical patient in this period. }</p>
             } @else {
               <ul class="jr-list">
                 @for (p of pl.patients; track p.reservationId) {
@@ -157,9 +167,10 @@ type SectionKey = 'patients';
                   border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm);
                   transition: border-color var(--fast), background var(--fast); }
     button.tile:hover { border-color: var(--border-strong); }
-    /* The Planned tile: a button for everyone, and one per phase under it. */
+    /* The Planned and Claims tiles: a button for everyone, and one per part under it. */
     .tile.planned { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm);
                     background: var(--surface); box-shadow: var(--shadow-sm); }
+    .tile.planned.alert { border-color: var(--bad); }
     .tile.planned.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
     .tile-main { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 2px; border-radius: 6px; }
     .tile-main:focus-visible, .phase:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -171,11 +182,18 @@ type SectionKey = 'patients';
     .phase.overdue { color: var(--bad); }
     .phase.ongoing { color: var(--warn); }
     .phase.completed { color: var(--good); }
+    .phase.cash { color: var(--text-2); }
+    .phase.requested { color: var(--warn); }
+    .phase.approved { color: var(--good); }
+    .phase.not-requested { color: var(--bad); }
     .phase.zero { color: var(--text-3); font-weight: 500; }
     .phase.on { color: #fff; background: var(--accent); border-color: var(--accent); }
     .phase.overdue.on { background: var(--bad); border-color: var(--bad); }
     .phase.ongoing.on { background: var(--warn); border-color: var(--warn); }
-    .phase.completed.on { background: var(--good); border-color: var(--good); }
+    .phase.completed.on, .phase.approved.on { background: var(--good); border-color: var(--good); }
+    .phase.requested.on { background: var(--warn); border-color: var(--warn); }
+    .phase.not-requested.on { background: var(--bad); border-color: var(--bad); }
+    .phase.cash.on { background: var(--text-2); border-color: var(--text-2); }
     button.tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     button.tile.alert { border-color: var(--bad); }
     button.tile.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
@@ -236,10 +254,16 @@ export class DashboardPage {
   ready = <T,>(sec: Section<T>): T | null => (this.head.data() ? sec.data() : null);
 
   private readonly all = [this.head, this.patients];
+  private cache = inject(DashboardCache);
+  /** The doctor and period the data is for: the cache's scope. */
+  private scope(): string {
+    const r = this.period.range();
+    return `${this.viewing.doctor()?.doctorId}|${r.from}|${r.to}`;
+  }
   /** The funnel tile that filters the list (null: every patient). */
   filter = signal<JourneyMilestone | null>(null);
-  /** The phase of the Planned tile that filters the list (null: no phase filter). */
-  phase = signal<string | null>(null);
+  /** The part of the Planned or Claims tile that filters the list (null: none). */
+  part = signal<TilePart | null>(null);
   /** The tiles, kept on screen while the list reloads. */
   milestones = signal<JourneyMilestone[] | null>(null);
 
@@ -249,12 +273,20 @@ export class DashboardPage {
       const doctor = this.viewing.doctor();
       untracked(() => {
         this.all.forEach(s => s.reset());
-        this.page.set(1);
-        this.filter.set(null);
-        this.phase.set(null);
         this.milestones.set(null);
+        // Back on the dashboard for the same doctor and period: the tile, part and page left, else everyone from page 1.
+        const v = this.cache.view;
+        const same = !!v && v.scope === this.scope();
+        this.filter.set(same ? v!.filter : null);
+        this.part.set(same ? v!.part : null);
+        this.page.set(same ? v!.page : 1);
         if (doctor) this.load();
       });
+    });
+    // Remember the tile, part and page, to come back to them.
+    effect(() => {
+      const view = { filter: this.filter(), part: this.part(), page: this.page() };
+      untracked(() => { if (this.viewing.doctor()) this.cache.view = { scope: this.scope(), ...view }; });
     });
     // When the period in the header changes, the header and the tiles load again (the first run is the load above).
     let first = true;
@@ -263,10 +295,10 @@ export class DashboardPage {
       if (first) { first = false; return; }
       untracked(() => {
         if (!this.viewing.doctor()) return;
-        void this.head.load(() => this.get<DashboardHeader>('dashboard', true));
+        this.loadHead();
         this.page.set(1);
         this.filter.set(null);
-        this.phase.set(null);
+        this.part.set(null);
         this.reload('patients');
       });
     });
@@ -274,22 +306,45 @@ export class DashboardPage {
 
   /** Every section at once, each on its own request, so each shows as soon as its own data is in. */
   load(): void {
-    void this.head.load(() => this.get<DashboardHeader>('dashboard', true));
+    this.loadHead();
     this.reload('patients');
+  }
+
+  /**
+   * The header (doctor, period, settings). Asked for on every visit, quietly when kept from an earlier one: the server logs each
+   * dashboard view from this request.
+   */
+  private loadHead(): void {
+    const key = `head|${this.scope()}`;
+    const kept = this.cache.get<DashboardHeader>(key);
+    if (kept) this.head.show(kept.data);
+    void this.head.load(() => this.get<DashboardHeader>('dashboard', true), !!kept)
+      .then(d => { if (d) this.cache.set(key, d); });
   }
 
   reload(key: SectionKey): void {
     switch (key) {
       case 'patients': {
         const milestone = this.filter()?.id;
-        const phase = this.phase();
+        const part = this.part();
+        // Planned's parts filter by phase, Claims' by claim state.
+        const partParam = part ? { [part.tile === 'claim' ? 'claim' : 'phase']: part.id } : {};
+        const page = this.page();
+        // Kept from earlier: shown at once; asked for again in the background only once it is older than a minute.
+        const key = `patients|${this.scope()}|${milestone ?? ''}|${part ? part.tile + ':' + part.id : ''}|${page}`;
+        const kept = this.cache.get<PatientList>(key);
+        if (kept) {
+          this.patients.show(kept.data);
+          if (kept.data.milestones) this.milestones.set(kept.data.milestones);
+          if (kept.fresh) break;
+        }
         // In-progress journeys first; the answer carries the funnel of every patient in the period (the tiles).
         void this.patients.load(async () => {
           const pl = await this.get<PatientList>('patients', true,
-            { tab: 'all', openFirst: 'true', page: this.page(), pageSize: this.PAGE_SIZE, ...(milestone ? { milestone } : {}), ...(phase ? { phase } : {}) });
-          if (pl.milestones) this.milestones.set(pl.milestones);
+            { tab: 'all', openFirst: 'true', page, pageSize: this.PAGE_SIZE, ...(milestone ? { milestone } : {}), ...partParam });
+          this.cache.set(key, pl);
           return pl;
-        });
+        }, !!kept).then(pl => { if (pl?.milestones) this.milestones.set(pl.milestones); }); // only a load still current
         break;
       }
     }
@@ -323,7 +378,7 @@ export class DashboardPage {
 
   /** A tile: list the patients its number counts; the same tile again, or Planned, shows everyone. */
   pick(m: JourneyMilestone): void {
-    this.phase.set(null);
+    this.part.set(null);
     this.filter.set(!m.stage || this.filter()?.id === m.id ? null : m);
     this.page.set(1);
     this.reload('patients');
@@ -332,12 +387,14 @@ export class DashboardPage {
   isOn = (m: JourneyMilestone) => this.filter()?.id === m.id;
 
   /** Planned: every patient, no filter. */
-  showAll(): void { this.filter.set(null); this.phase.set(null); this.page.set(1); this.reload('patients'); }
+  showAll(): void { this.filter.set(null); this.part.set(null); this.page.set(1); this.reload('patients'); }
 
-  /** A phase of the Planned tile: just those patients; the same phase again shows everyone. */
-  pickPhase(ph: JourneyPhase): void {
+  isPart = (m: JourneyMilestone, ph: JourneyPhase) => this.part()?.tile === m.id && this.part()?.id === ph.id;
+
+  /** A part of the Planned or Claims tile: just those patients; the same part again shows everyone. */
+  pickPart(m: JourneyMilestone, ph: JourneyPhase): void {
     this.filter.set(null);
-    this.phase.set(this.phase() === ph.id ? null : ph.id);
+    this.part.set(this.isPart(m, ph) ? null : { tile: m.id, id: ph.id, label: ph.label });
     this.page.set(1);
     this.reload('patients');
   }

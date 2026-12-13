@@ -16,11 +16,11 @@ public sealed record PatientListDto(
 /// </summary>
 public sealed record JourneyMilestone(string Id, string Label, string? Stage, int Reached, int Waiting, int Held, int Total, string Hint)
 {
-    /// <summary>On the Planned tile: the patients split by where their surgery stands (upcoming, overdue, ongoing, completed).</summary>
+    /// <summary>On the Planned and Claims tiles: the patients split in parts (where the surgery stands; where the claim stands).</summary>
     public IReadOnlyList<JourneyPhase>? Phases { get; init; }
 }
 
-/// <summary>A part of the Planned tile; <see cref="Id"/> is the list's phase filter.</summary>
+/// <summary>A part of the Planned or Claims tile; <see cref="Id"/> is the list's phase or claim filter.</summary>
 public sealed record JourneyPhase(string Id, string Label, int Count, string Hint);
 
 public sealed record DoctorRef(int DoctorId, string Name);
@@ -36,8 +36,8 @@ public sealed record PatientRow(
 {
     public PatientDetails? Details { get; init; }
 
-    /// <summary>The insurer approved the claim (fully or in part), or a cash patient needs none: the Claim approved milestone.</summary>
-    [System.Text.Json.Serialization.JsonIgnore] public bool ClaimApproved { get; init; }
+    /// <summary>Where the claim stands, for the Claims tile: cash, requested, approved or not-requested (<see cref="PatientListService.ClaimState"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string Claim { get; init; } = "not-requested";
 }
 
 /// <summary>The details of a patient row that the journey header also shows (filled for the rows on the page).</summary>

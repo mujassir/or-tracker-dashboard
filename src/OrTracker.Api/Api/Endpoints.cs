@@ -144,7 +144,7 @@ public static class Endpoints
 
         // Patient list with stage strip (issue #3). Admin names the doctor; every view is logged.
         app_.MapGet("/patients", async (int? doctorId, string? from, string? to, string? tab, string? stage, string? theatre,
-            bool? emergency, bool? openFirst, string? phase, string? milestone, string? q, int? page, int? pageSize, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
+            bool? emergency, bool? openFirst, string? phase, string? milestone, string? claim, string? q, int? page, int? pageSize, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
             ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
@@ -172,7 +172,8 @@ public static class Endpoints
             if (phase is { Length: > 20 }) throw AppError.Invalid("Unknown phase.");
             if (!string.IsNullOrWhiteSpace(milestone) && milestone.Trim() != "planned" && !PatientListService.MilestoneSteps.ContainsKey(milestone.Trim()))
                 throw AppError.Invalid("Unknown milestone.");
-            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, number, pageNo, size, ct, openFirst == true, phase, milestone);
+            if (claim is { Length: > 20 }) throw AppError.Invalid("Unknown claim state.");
+            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, number, pageNo, size, ct, openFirst == true, phase, milestone, claim);
         });
 
         // Detailed journey of one OR reservation (issue #4). The reservation must be one of the doctor's patients; every view is logged.

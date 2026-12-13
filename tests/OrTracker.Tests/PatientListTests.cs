@@ -205,24 +205,26 @@ public sealed class PatientListServiceTests
     public void Milestones_count_reached_waiting_and_held_in_journey_order()
     {
         static StageMarker M(string id, string status, string? warning = null) => new(id, id, status, null, null, null) { Warning = warning };
-        static PatientRow Row(string? waiting, bool claim, params StageMarker[] stages) => new(1, 1, 0, 1, null, null, null, null, null, null, null, null, null, false,
-            stages, waiting, null, null, false, null) { ClaimApproved = claim };
+        static PatientRow Row(string? waiting, string claim, params StageMarker[] stages) => new(1, 1, 0, 1, null, null, null, null, null, null, null, null, null, false,
+            stages, waiting, null, null, false, null) { Claim = claim };
         var rows = new[]
         {
             // Operated, claim approved, waiting on the ward handover.
-            Row("ward-handover", true, M("admission-request", "done"), M("coordinator", "done"), M("anaesthesia-eval", "done"), M("admitted", "done"),
+            Row("ward-handover", "approved", M("admission-request", "done"), M("coordinator", "done"), M("anaesthesia-eval", "done"), M("admitted", "done"),
                 M("booking-confirmed", "done"), M("intra-op", "done"), M("ward-handover", "pending")),
             // Claim rejected: held at the coordinator.
-            Row("coordinator", false, M("admission-request", "done"), M("coordinator", "pending", "Rejected by the insurer"), M("anaesthesia-eval", "missing")),
+            Row("coordinator", "requested", M("admission-request", "done"), M("coordinator", "pending", "Rejected by the insurer"), M("anaesthesia-eval", "missing")),
             // Unfit: held at the anaesthesia evaluation, claim approved.
-            Row("anaesthesia-eval", true, M("admission-request", "done"), M("coordinator", "done"), M("anaesthesia-eval", "pending", "Unfit for surgery: no")),
+            Row("anaesthesia-eval", "cash", M("admission-request", "done"), M("coordinator", "done"), M("anaesthesia-eval", "pending", "Unfit for surgery: no")),
         };
         var m = PatientListService.Milestones(rows, Now);
         Assert.Equal(["planned", "requested", "claim", "anaesthesia", "admitted", "ot-reserved", "operated", "on-ward"], m.Select(x => x.Id));
         Assert.True(m.Count <= 8);
         Assert.All(m, x => Assert.Equal(3, x.Total));
-        var claim = m.Single(x => x.Id == "claim");
-        Assert.Equal((2, 1, 1), (claim.Reached, claim.Waiting, claim.Held));
+        var claims = m.Single(x => x.Id == "claim");
+        Assert.Equal("Claims", claims.Label);
+        Assert.Equal((3, 0, 1), (claims.Reached, claims.Waiting, claims.Held)); // everyone; the rejected claim holds one up
+        Assert.Equal(["cash 1", "requested 1", "approved 1", "not-requested 0"], claims.Phases!.Select(p => $"{p.Id} {p.Count}"));
         var fit = m.Single(x => x.Id == "anaesthesia");
         Assert.Equal((1, 1, 1), (fit.Reached, fit.Waiting, fit.Held));
         Assert.Equal((1, 0), (m.Single(x => x.Id == "operated").Reached, m.Single(x => x.Id == "operated").Waiting));
@@ -332,5 +334,36 @@ public sealed class PatientListServiceTests
         }
         Assert.Equal([1, 2], (await Ask("operated")).Patients.Select(p => p.ReservationId).Order());
         Assert.Equal([1], (await Ask("on-ward")).Patients.Select(p => p.ReservationId));
+    }
+
+    [Fact]
+    public void Claim_state_splits_cash_requested_approved_and_not_requested()
+    {
+        Assert.Equal("cash", PatientListService.ClaimState(insured: false, null));
+        Assert.Equal("not-requested", PatientListService.ClaimState(insured: true, null));
+        Assert.Equal("not-requested", PatientListService.ClaimState(true, ApprovalKind.Cancelled));
+        Assert.Equal("approved", PatientListService.ClaimState(true, ApprovalKind.Approved));
+        Assert.Equal("approved", PatientListService.ClaimState(true, ApprovalKind.Partial));
+        Assert.Equal("requested", PatientListService.ClaimState(true, ApprovalKind.Pending));
+        Assert.Equal("requested", PatientListService.ClaimState(true, ApprovalKind.InfoRequested));
+        Assert.Equal("requested", PatientListService.ClaimState(true, ApprovalKind.Rejected));
+    }
+
+    [Fact]
+    public async Task A_claims_part_lists_just_those_patients()
+    {
+        var f = new Fake();
+        for (var i = 1; i <= 3; i++)
+            f.Rows.Add(new PatientListRow { ReservationId = i, AdmissionRequestNo = 10 + i, PatientType = 1, PatientId = i,
+                OperationDate = Now.Date.AddDays(i), TimeStart = "09:00", RequestDate = Now.Date.AddDays(-5) });
+        f.Details.Add(new PatientDetailRow { ReservationId = 2, CompanyId = 301 });                       // insured, nothing sent
+        f.Details.Add(new PatientDetailRow { ReservationId = 3, CompanyId = 301, ApprovalStatus = 9, ApprovalLabel = "Approved" });
+        Task<PatientListDto> Ask(string? claim) => Service(f).BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 20), "all",
+            null, null, null, null, 1, 10, Now, CancellationToken.None, openFirst: true, claim: claim);
+        var parts = (await Ask(null)).Milestones!.Single(m => m.Id == "claim").Phases!.ToDictionary(p => p.Id, p => p.Count);
+        Assert.Equal((1, 0, 1, 1), (parts["cash"], parts["requested"], parts["approved"], parts["not-requested"]));
+        Assert.Equal([1], (await Ask("cash")).Patients.Select(p => p.ReservationId));
+        Assert.Equal([2], (await Ask("not-requested")).Patients.Select(p => p.ReservationId));
+        Assert.Equal([3], (await Ask("approved")).Patients.Select(p => p.ReservationId));
     }
 }
