@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using OrTracker.Api.His;
 using OrTracker.Api.Journey;
@@ -17,8 +18,13 @@ public sealed class PatientListServiceTests
         public List<PatientListRow> Rows { get; } = [];
         public List<PatientLabFactRow> Labs { get; } = [];
 
-        public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<PatientListRow>>(Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number || (r.AdmissionNo > 0 && r.AdmissionNo == number)).ToList());
+        /// <summary>How many times the list was read from "HIS".</summary>
+        public int ListReads { get; private set; }
+        public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct)
+        {
+            ListReads++;
+            return Task.FromResult<IReadOnlyList<PatientListRow>>(Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number || (r.AdmissionNo > 0 && r.AdmissionNo == number)).ToList());
+        }
         public List<PatientDetailRow> Details { get; } = [];
         public Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<PatientDetailRow>>(Details.Where(x => reservationIds.Contains(x.ReservationId)).ToList());
@@ -27,7 +33,8 @@ public sealed class PatientListServiceTests
     }
 
     private static PatientListService Service(Fake f) =>
-        new(f, Options.Create(new PatientListOptions()), Options.Create(new JourneyOptions()), Options.Create(new PlanningOptions()));
+        new(f, Options.Create(new PatientListOptions()), Options.Create(new JourneyOptions()), Options.Create(new PlanningOptions()),
+            new MemoryCache(new MemoryCacheOptions()));
 
     private static Task<PatientListDto> Build(Fake f, string tab = "all") =>
         Service(f).BuildAsync(
@@ -244,5 +251,29 @@ public sealed class PatientListServiceTests
         var overdue = await Service(f).BuildAsync(Doctor, from, to, "all", null, null, null, null, 1, 10, Now, CancellationToken.None, openFirst: true, phase: "overdue");
         Assert.Equal([1], overdue.Patients.Select(p => p.ReservationId));
         Assert.Equal(3, overdue.Milestones!.Single(m => m.Id == "planned").Reached); // the tiles still count everyone
+    }
+
+    [Fact]
+    public async Task Tile_clicks_and_pages_reuse_the_built_list_for_a_while()
+    {
+        var f = new Fake();
+        for (var i = 1; i <= 3; i++)
+            f.Rows.Add(new PatientListRow { ReservationId = i, AdmissionRequestNo = 10 + i, PatientType = 1, PatientId = i,
+                OperationDate = Now.Date.AddDays(-i), TimeStart = "09:00", RequestDate = Now.Date.AddDays(-10) });
+        var svc = Service(f);
+        var from = new DateOnly(2026, 11, 7);
+        var to = new DateOnly(2026, 12, 6);
+        Task<PatientListDto> Ask(string? stage = null, string? phase = null, int page = 1) =>
+            svc.BuildAsync(Doctor, from, to, "all", stage, null, null, null, page, 2, Now, CancellationToken.None, openFirst: true, phase: phase);
+        var first = await Ask();
+        await Ask(stage: "ward-handover");
+        await Ask(phase: "overdue");
+        var second = await Ask(page: 2);
+        Assert.Equal(1, f.ListReads); // HIS read once; the rest from the kept list
+        Assert.Equal(first.Total, second.Total);
+        Assert.Equal([1], second.Patients.Select(p => p.ReservationId));
+        // Another period is another list.
+        await svc.BuildAsync(Doctor, from.AddDays(1), to, "all", null, null, null, null, 1, 2, Now, CancellationToken.None, openFirst: true);
+        Assert.Equal(2, f.ListReads);
     }
 }

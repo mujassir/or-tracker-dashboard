@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using OrTracker.Api.His;
 using OrTracker.Api.Journey;
@@ -10,8 +11,11 @@ namespace OrTracker.Api.Patients;
 /// Builds the doctor's patient list with a stage strip and time since the last step (issue #3).
 /// </summary>
 public sealed class PatientListService(IPatientListQueries q, IOptions<PatientListOptions> options, IOptions<JourneyOptions> journey,
-    IOptions<PlanningOptions> planning)
+    IOptions<PlanningOptions> planning, IMemoryCache cache)
 {
+    /// <summary>Every row of one list (strips built) and its theatres, kept for <see cref="PatientListOptions.CacheSeconds"/>.</summary>
+    private sealed record BuiltList(List<PatientRow> Rows, List<string> Theatres);
+
     private readonly PatientListOptions _o = options.Value;
     private readonly JourneyOptions _journey = journey.Value;
     private readonly PlanningOptions _plan = planning.Value;
@@ -31,6 +35,15 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     public async Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
         bool? emergencyOnly, int? number, int page, int pageSize, DateTime now, CancellationToken ct, bool openFirst = false, string? phase = null)
     {
+        // The stage filter, the phase filter and open-first need every row's strip: the heavy reads for all of them. The built rows are
+        // kept a short while, so the dashboard's tile clicks and pages read HIS once (the key leaves out the filters applied after).
+        var heavy = !string.IsNullOrWhiteSpace(stage) || !string.IsNullOrWhiteSpace(phase) || openFirst;
+        var key = heavy && _o.CacheSeconds > 0
+            ? $"patients:{doctor.DoctorId}:{tab.ToLowerInvariant()}:{from:yyyyMMdd}:{to:yyyyMMdd}:{theatre?.Trim().ToLowerInvariant()}:{emergencyOnly}:{number}:{now:yyyyMMdd}"
+            : null;
+        if (key is not null && cache.TryGetValue(key, out BuiltList? hit) && hit is not null)
+            return FromBuilt(hit.Rows, hit.Theatres);
+
         // Tabs may need a wider HIS window than the date filter the UI shows.
         var (queryFrom, queryTo) = TabWindow(tab, from, to, now);
         var anyDate = number is not null && tab.Equals("all", StringComparison.OrdinalIgnoreCase);
@@ -56,8 +69,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         if (emergencyOnly == true)
             filtered = filtered.Where(r => r.Emergency || r.Priority is 1);
 
-        List<PatientRow> shown;
-        if (string.IsNullOrWhiteSpace(stage) && string.IsNullOrWhiteSpace(phase) && !openFirst)
+        if (!heavy)
         {
             var pool = filtered
                 .OrderBy(r => r.OperationDate.Date)
@@ -65,28 +77,34 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 .ThenBy(r => r.ReservationId)
                 .ToList();
             if ((page - 1) * pageSize >= pool.Count) page = 1;
-            shown = await BuildRowsAsync(pool.Skip((page - 1) * pageSize).Take(pageSize).ToList(), now, ct);
-            return Dto(pool.Count);
+            var onPage = await BuildRowsAsync(pool.Skip((page - 1) * pageSize).Take(pageSize).ToList(), now, ct);
+            return Dto(onPage, pool.Count, theatres);
         }
 
-        // The stage filter and open-first need every row's stage strip: the heavy reads for all of them.
         var built = await BuildRowsAsync(filtered.ToList(), now, ct);
-        var milestones = openFirst ? Milestones(built, now) : null;
-        var sorted = built
-            .Where(p => string.IsNullOrWhiteSpace(phase) || Phase(p, now).Equals(phase.Trim(), StringComparison.OrdinalIgnoreCase))
-            .Where(p => string.IsNullOrWhiteSpace(stage)
-                || p.CurrentStage?.Equals(stage, StringComparison.OrdinalIgnoreCase) == true
-                || p.Stages.Any(s => s.Id.Equals(stage, StringComparison.OrdinalIgnoreCase) && s.Status is "pending" or "missing"))
-            .OrderBy(p => openFirst && IsComplete(p))
-            .ThenBy(p => p.OrDate ?? DateTime.MaxValue)
-            .ThenBy(p => p.OrTime ?? DateTime.MaxValue)
-            .ThenByDescending(p => p.WaitHours ?? 0)
-            .ToList();
-        if ((page - 1) * pageSize >= sorted.Count) page = 1;
-        shown = sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList();
-        return Dto(sorted.Count, milestones);
+        if (key is not null)
+            cache.Set(key, new BuiltList(built, theatres), TimeSpan.FromSeconds(_o.CacheSeconds));
+        return FromBuilt(built, theatres);
 
-        PatientListDto Dto(int total, IReadOnlyList<JourneyMilestone>? summary = null) => new(
+        // Filters, order and the page on the built rows.
+        PatientListDto FromBuilt(List<PatientRow> built, List<string> theatres)
+        {
+            var milestones = openFirst ? Milestones(built, now) : null;
+            var sorted = built
+                .Where(p => string.IsNullOrWhiteSpace(phase) || Phase(p, now).Equals(phase.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Where(p => string.IsNullOrWhiteSpace(stage)
+                    || p.CurrentStage?.Equals(stage, StringComparison.OrdinalIgnoreCase) == true
+                    || p.Stages.Any(s => s.Id.Equals(stage, StringComparison.OrdinalIgnoreCase) && s.Status is "pending" or "missing"))
+                .OrderBy(p => openFirst && IsComplete(p))
+                .ThenBy(p => p.OrDate ?? DateTime.MaxValue)
+                .ThenBy(p => p.OrTime ?? DateTime.MaxValue)
+                .ThenByDescending(p => p.WaitHours ?? 0)
+                .ToList();
+            if ((page - 1) * pageSize >= sorted.Count) page = 1;
+            return Dto(sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList(), sorted.Count, theatres, milestones);
+        }
+
+        PatientListDto Dto(List<PatientRow> shown, int total, List<string> theatres, IReadOnlyList<JourneyMilestone>? summary = null) => new(
             new DoctorRef(doctor.DoctorId, doctor.DoctorName),
             from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), tab, now,
             new PatientListSettings(_o.WaitThresholdHours), theatres, shown, total, page, pageSize) { Milestones = summary };

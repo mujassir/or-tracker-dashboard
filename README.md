@@ -54,6 +54,7 @@ The graph is one component, `web/src/app/shared/stage-strip.ts`.
 - `GET /api/journey?doctorId=&reservationId=` (every view is logged)
 
 Dashboard settings are under `Dashboard` in `appsettings.json` (HEWS threshold, late-start minutes, pre-op reason keywords, anaesthesia type labels).
+`Patients:CacheSeconds` (default 60) keeps the dashboard's built patient list that long, so tile clicks and pages do not read HIS again; 0 turns it off.
 Journey seed details: [docs/seed-journey.md](docs/seed-journey.md).
 
 ## Logs

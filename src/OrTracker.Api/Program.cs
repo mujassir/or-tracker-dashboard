@@ -41,6 +41,7 @@ builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IJourneyQueries, JourneyQueries>();
 builder.Services.AddScoped<JourneyService>();
 builder.Services.AddScoped<IPatientListQueries, PatientListQueries>();
+builder.Services.AddMemoryCache();
 builder.Services.AddScoped<PatientListService>();
 builder.Services.Configure<OrTracker.Api.Planning.PlanningOptions>(builder.Configuration.GetSection("Planning"));
 builder.Services.AddScoped<IPlanningQueries, PlanningQueries>();
