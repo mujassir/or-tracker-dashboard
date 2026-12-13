@@ -269,7 +269,8 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     public static IReadOnlyList<JourneyMilestone> Milestones(IReadOnlyList<PatientRow> rows, DateTime now)
     {
         int Waiting(string step, Func<PatientRow, bool>? also = null) => rows.Count(p => p.WaitingStep == step && (also?.Invoke(p) ?? true));
-        int Held(string step) => rows.Count(p => p.Stages.Any(s => s.Id == step && s.Warning is not null));
+        // Held up: a warning on a step not done (unfit, claim rejected). A done step with a warning (checklist No) does not hold anyone.
+        int Held(string step) => rows.Count(p => p.Stages.Any(s => s.Id == step && s.Warning is not null && s.Status != OrFlow.Done));
         var n = rows.Count;
         JourneyMilestone Step(string id, string label, string step, string hint) =>
             new(id, label, step, rows.Count(p => Reached(p, id)), Waiting(step), Held(step), n, hint);

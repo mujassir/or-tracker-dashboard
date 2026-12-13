@@ -328,6 +328,8 @@ const VIEW_KEY = 'ortracker.journeyView';
     .step.pending .num { background: var(--warn); color: var(--on-warn); }
     .flow-head { margin: 10px 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); }
     .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    /* A warning chip (unfit, checklist No) is as wide as its text, not the column. */
+    .body > .chip { align-self: flex-start; max-width: 100%; white-space: normal; }
     .chev { color: var(--text-3); padding-top: 4px; }
     .detail { padding: 0 16px 16px 64px; display: grid; gap: 14px; border-top: 1px solid var(--border); }
     .block h3 { margin: 12px 0 8px; }

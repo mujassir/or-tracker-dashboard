@@ -217,19 +217,22 @@ public sealed class PatientListServiceTests
             // Unfit: held at the anaesthesia evaluation, claim approved.
             Row("anaesthesia-eval", "cash", M("admission-request", "done"), M("coordinator", "done"), M("anaesthesia-eval", "pending", "Unfit for surgery: no")),
         };
-        var m = PatientListService.Milestones(rows, Now);
+        var m = PatientListService.Milestones(rows.Append(
+            // Operated with its times out of order: a warning on a done step holds nobody up.
+            Row(null, "cash", M("admission-request", "done"), M("intra-op", "done", "Anaesthesia start is before room time in"))).ToArray(), Now);
+        Assert.Equal(0, m.Single(x => x.Id == "operated").Held);
         Assert.Equal(["planned", "requested", "claim", "anaesthesia", "admitted", "ot-reserved", "operated", "on-ward"], m.Select(x => x.Id));
         Assert.True(m.Count <= 8);
-        Assert.All(m, x => Assert.Equal(3, x.Total));
+        Assert.All(m, x => Assert.Equal(4, x.Total));
         var claims = m.Single(x => x.Id == "claim");
         Assert.Equal("Claims", claims.Label);
-        Assert.Equal((3, 0, 1), (claims.Reached, claims.Waiting, claims.Held)); // everyone; the rejected claim holds one up
-        Assert.Equal(["cash 1", "requested 1", "approved 1", "not-requested 0"], claims.Phases!.Select(p => $"{p.Id} {p.Count}"));
+        Assert.Equal((4, 0, 1), (claims.Reached, claims.Waiting, claims.Held)); // everyone; the rejected claim holds one up
+        Assert.Equal(["cash 2", "requested 1", "approved 1", "not-requested 0"], claims.Phases!.Select(p => $"{p.Id} {p.Count}"));
         var fit = m.Single(x => x.Id == "anaesthesia");
         Assert.Equal((1, 1, 1), (fit.Reached, fit.Waiting, fit.Held));
-        Assert.Equal((1, 0), (m.Single(x => x.Id == "operated").Reached, m.Single(x => x.Id == "operated").Waiting));
+        Assert.Equal((2, 0), (m.Single(x => x.Id == "operated").Reached, m.Single(x => x.Id == "operated").Waiting));
         Assert.Equal((0, 1), (m.Single(x => x.Id == "on-ward").Reached, m.Single(x => x.Id == "on-ward").Waiting));
-        Assert.Equal(3, m.Single(x => x.Id == "planned").Reached);
+        Assert.Equal(4, m.Single(x => x.Id == "planned").Reached);
     }
 
     [Fact]

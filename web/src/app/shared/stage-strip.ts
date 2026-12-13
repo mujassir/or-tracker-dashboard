@@ -32,7 +32,7 @@ const SHORT: Record<string, string> = {
 const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiting', missing: 'Nothing in HIS yet' };
 
 /**
- * The patient journey graph: the 10 steps of the SME's OR flow as a row of dots (green done, amber waiting, dashed nothing in HIS yet).
+ * The patient journey graph: the 10 steps of the SME's OR flow as a row of dots (green done, amber waiting, red held up, dashed nothing in HIS yet).
  * Shown on each patient of the list and on top of the journey screen. Hovering a step bolds its name, rings its dot and shows
  * the step's full name in a tooltip. With `interactive` a dot is a button that emits `pick`.
  */
@@ -42,14 +42,14 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
     <div class="strip" role="list" aria-label="Journey stages" [style.--n]="stages().length">
       @for (s of stages(); track s.id) {
         @if (interactive()) {
-          <button type="button" class="mark" role="listitem" [class]="s.status" [class.alert]="!!s.warning" [class.sel]="selected() === s.id"
+          <button type="button" class="mark" role="listitem" [class]="s.status" [class.alert]="isHeld(s)" [class.sel]="selected() === s.id"
                   [attr.aria-label]="s.label + ': ' + statusText(s)" (click)="pick.emit(s.id)"
                   (mouseenter)="show($event, s)" (focus)="show($event, s)" (mouseleave)="hide()" (blur)="hide()">
             <span class="dot" aria-hidden="true"></span>
             <span class="lbl">{{ short(s) }}</span>
           </button>
         } @else {
-          <div class="mark" role="listitem" [class]="s.status" [class.alert]="!!s.warning" [attr.aria-label]="s.label + ': ' + statusText(s)"
+          <div class="mark" role="listitem" [class]="s.status" [class.alert]="isHeld(s)" [attr.aria-label]="s.label + ': ' + statusText(s)"
                (mouseenter)="show($event, s)" (mouseleave)="hide()">
             <span class="dot" aria-hidden="true"></span>
             <span class="lbl">{{ short(s) }}</span>
@@ -119,6 +119,11 @@ export class StageStrip {
   tipStage = signal<StripStage | null>(null);
 
   short = (s: StripStage) => SHORT[s.id] ?? s.label;
+  /**
+   * Red: a warning on a step that is not done (unfit, claim rejected): the patient is held up there. A done step stays green with its
+   * warning (a checklist item answered No, times out of order), which the tooltip and the step itself still show.
+   */
+  isHeld = (s: StripStage) => !!s.warning && s.status !== 'done';
   statusText = (s: StripStage) => STATUS_TEXT[s.status] + (s.warning ? `: ${s.warning}` : '');
   /** When, who and what, as one line under the status. */
   more = (s: StripStage) => [s.when ? fmtDateTime(s.when) : null, s.who, s.detail].filter(Boolean).join(' · ');
