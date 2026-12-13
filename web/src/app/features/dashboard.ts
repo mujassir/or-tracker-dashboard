@@ -37,7 +37,7 @@ class Section<T> {
 type SectionKey = 'patients';
 
 /**
- * The doctor's landing dashboard (issue #1): the journey funnel of the period's surgical patients as tiles (a tile filters the list),
+ * The doctor's landing dashboard (issue #1): the journey funnel of the period's surgical patients as tiles (a tile lists the patients it counts),
  * then each patient's journey graph, in-progress journeys first. Read from HIS.
  */
 @Component({
@@ -56,7 +56,7 @@ type SectionKey = 'patients';
       @if (head.error()) {
         <p class="notice bad" role="alert">{{ head.error() }} <button type="button" class="btn small-btn" (click)="load()">Try again</button></p>
       } @else {
-        <!-- The journey funnel: of the period's patients, how many reached each milestone. A tile filters the list to those not past it. -->
+        <!-- The journey funnel: of the period's patients, how many reached each milestone. A tile lists the patients it counts. -->
         @if (milestones(); as ms) {
           <section class="counts" aria-label="Patient journey milestones" [class.stale]="patients.loading()">
             <div class="grid tiles four">
@@ -78,7 +78,7 @@ type SectionKey = 'patients';
                   </div>
                 } @else {
                 <button type="button" class="stat tile" [class.on]="isOn(m)" [class.alert]="m.held > 0" [attr.aria-pressed]="isOn(m)"
-                        [attr.title]="m.hint + (m.stage ? '. Click: the patients not past this step.' : '. Click: every patient.')" (click)="pick(m)">
+                        [attr.title]="m.hint + '. Click: these ' + m.reached + ' patients.'" (click)="pick(m)">
                   <span class="faint">{{ m.label }}</span>
                   <strong class="val">{{ m.reached }}@if (m.stage) { <span class="of">of {{ m.total }}</span> }</strong>
                   <span class="small sub">
@@ -102,7 +102,7 @@ type SectionKey = 'patients';
             <ng-container *ngTemplateOutlet="failed; context: { msg: patients.error(), key: 'patients' }" />
           } @else if (ready(patients); as pl) {
             @if (pl.patients.length === 0) {
-              <p class="empty">@if (filter(); as f) { Every patient is past “{{ f.label }}”. } @else if (phase(); as ph) { No {{ ph }} surgery in this period. } @else { No surgical patient in this period. }</p>
+              <p class="empty">@if (filter(); as f) { No patient has reached “{{ f.label }}” yet. } @else if (phase(); as ph) { No {{ ph }} surgery in this period. } @else { No surgical patient in this period. }</p>
             } @else {
               <ul class="jr-list">
                 @for (p of pl.patients; track p.reservationId) {
@@ -281,12 +281,12 @@ export class DashboardPage {
   reload(key: SectionKey): void {
     switch (key) {
       case 'patients': {
-        const stage = this.filter()?.stage;
+        const milestone = this.filter()?.id;
         const phase = this.phase();
         // In-progress journeys first; the answer carries the funnel of every patient in the period (the tiles).
         void this.patients.load(async () => {
           const pl = await this.get<PatientList>('patients', true,
-            { tab: 'all', openFirst: 'true', page: this.page(), pageSize: this.PAGE_SIZE, ...(stage ? { stage } : {}), ...(phase ? { phase } : {}) });
+            { tab: 'all', openFirst: 'true', page: this.page(), pageSize: this.PAGE_SIZE, ...(milestone ? { milestone } : {}), ...(phase ? { phase } : {}) });
           if (pl.milestones) this.milestones.set(pl.milestones);
           return pl;
         });
@@ -321,7 +321,7 @@ export class DashboardPage {
     return `${fmtDate(p.orDate, true)}${p.orTime ? ' ' + fmtTime(p.orTime) : ''}`;
   }
 
-  /** A tile: filter the list to the patients not past its step; the same tile again, or Planned, shows everyone. */
+  /** A tile: list the patients its number counts; the same tile again, or Planned, shows everyone. */
   pick(m: JourneyMilestone): void {
     this.phase.set(null);
     this.filter.set(!m.stage || this.filter()?.id === m.id ? null : m);

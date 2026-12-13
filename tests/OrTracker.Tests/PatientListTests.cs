@@ -302,4 +302,35 @@ public sealed class PatientListServiceTests
         await svc.BuildAsync(Doctor, from.AddDays(1), to, "all", null, null, null, null, 1, 2, Now, CancellationToken.None, openFirst: true);
         Assert.Equal(2, f.ListReads);
     }
+
+    [Fact]
+    public async Task A_tile_click_lists_exactly_the_patients_the_tile_counts()
+    {
+        var op = Now.Date.AddDays(-2);
+        var f = new Fake();
+        // Operated and back on the ward.
+        f.Rows.Add(new PatientListRow { ReservationId = 1, AdmissionRequestNo = 11, AdmissionNo = 21, PatientType = 1, PatientId = 1,
+            OperationDate = op, TimeStart = "08:00", ActualStart = "08:05", ActualEnd = "09:00", RequestDate = op.AddDays(-5),
+            ConfirmedOn = op.AddDays(-3), AdmissionDate = op.AddDays(-1) });
+        f.Details.Add(new PatientDetailRow { ReservationId = 1, TransferredTo = "Ward", HasRecovery = true, RecoveryScore = 10,
+            RecoveryOn = op.AddHours(11), OpReportOn = op.AddHours(10) });
+        // Operated, not yet on the ward.
+        f.Rows.Add(new PatientListRow { ReservationId = 2, AdmissionRequestNo = 12, AdmissionNo = 22, PatientType = 1, PatientId = 2,
+            OperationDate = op, TimeStart = "10:00", ActualStart = "10:05", ActualEnd = "11:00", RequestDate = op.AddDays(-5),
+            ConfirmedOn = op.AddDays(-3), AdmissionDate = op.AddDays(-1) });
+        // Coming, not admitted.
+        f.Rows.Add(new PatientListRow { ReservationId = 3, AdmissionRequestNo = 13, PatientType = 1, PatientId = 3,
+            OperationDate = Now.Date.AddDays(3), TimeStart = "09:00", RequestDate = Now.Date.AddDays(-4) });
+        var svc = Service(f);
+        Task<PatientListDto> Ask(string? milestone) => svc.BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 20), "all",
+            null, null, null, null, 1, 10, Now, CancellationToken.None, openFirst: true, milestone: milestone);
+        var all = await Ask(null);
+        foreach (var m in all.Milestones!)
+        {
+            var listed = await Ask(m.Id);
+            Assert.True(m.Reached == listed.Total, $"{m.Label}: tile {m.Reached}, list {listed.Total}");
+        }
+        Assert.Equal([1, 2], (await Ask("operated")).Patients.Select(p => p.ReservationId).Order());
+        Assert.Equal([1], (await Ask("on-ward")).Patients.Select(p => p.ReservationId));
+    }
 }

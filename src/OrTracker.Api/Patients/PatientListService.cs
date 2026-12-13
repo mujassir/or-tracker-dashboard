@@ -21,8 +21,9 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     private readonly PlanningOptions _plan = planning.Value;
 
     public Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
-        bool? emergencyOnly, int? number, int page, int pageSize, CancellationToken ct, bool openFirst = false, string? phase = null) =>
-        BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct, openFirst, phase);
+        bool? emergencyOnly, int? number, int page, int pageSize, CancellationToken ct, bool openFirst = false, string? phase = null,
+        string? milestone = null) =>
+        BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct, openFirst, phase, milestone);
 
     /// <summary>
     /// <paramref name="number"/> searches in HIS for an MRN, admission request number or admission number, on any date (the period does not apply; the tab does). Tabs, theatre and emergency filter the list query's rows and the page
@@ -31,13 +32,15 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     /// <paramref name="openFirst"/> (the dashboard): journeys still in progress (a step of the OR flow not done) before completed ones,
     /// each in surgery order; like the stage filter it needs every row's stage strip, so the page is cut after.
     /// <paramref name="phase"/> keeps the patients of one <see cref="Phase"/> (upcoming, overdue, ongoing, completed); it needs the strips too.
+    /// <paramref name="milestone"/> keeps the patients a dashboard tile counts (<see cref="Reached"/>), so a tile and its list agree.
     /// </summary>
     public async Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
-        bool? emergencyOnly, int? number, int page, int pageSize, DateTime now, CancellationToken ct, bool openFirst = false, string? phase = null)
+        bool? emergencyOnly, int? number, int page, int pageSize, DateTime now, CancellationToken ct, bool openFirst = false, string? phase = null,
+        string? milestone = null)
     {
         // The stage filter, the phase filter and open-first need every row's strip: the heavy reads for all of them. The built rows are
         // kept a short while, so the dashboard's tile clicks and pages read HIS once (the key leaves out the filters applied after).
-        var heavy = !string.IsNullOrWhiteSpace(stage) || !string.IsNullOrWhiteSpace(phase) || openFirst;
+        var heavy = !string.IsNullOrWhiteSpace(stage) || !string.IsNullOrWhiteSpace(phase) || !string.IsNullOrWhiteSpace(milestone) || openFirst;
         var key = heavy && _o.CacheSeconds > 0
             ? $"patients:{doctor.DoctorId}:{tab.ToLowerInvariant()}:{from:yyyyMMdd}:{to:yyyyMMdd}:{theatre?.Trim().ToLowerInvariant()}:{emergencyOnly}:{number}:{now:yyyyMMdd}"
             : null;
@@ -92,6 +95,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             var milestones = openFirst ? Milestones(built, now) : null;
             var sorted = built
                 .Where(p => string.IsNullOrWhiteSpace(phase) || Phase(p, now).Equals(phase.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Where(p => string.IsNullOrWhiteSpace(milestone) || Reached(p, milestone.Trim()))
                 .Where(p => string.IsNullOrWhiteSpace(stage)
                     || p.CurrentStage?.Equals(stage, StringComparison.OrdinalIgnoreCase) == true
                     || p.Stages.Any(s => s.Id.Equals(stage, StringComparison.OrdinalIgnoreCase) && s.Status is "pending" or "missing"))
@@ -261,12 +265,11 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     /// </summary>
     public static IReadOnlyList<JourneyMilestone> Milestones(IReadOnlyList<PatientRow> rows, DateTime now)
     {
-        bool IsDone(PatientRow p, string step) => p.Stages.Any(s => s.Id == step && s.Status == OrFlow.Done);
-        int Done(string step) => rows.Count(p => IsDone(p, step));
         int Waiting(string step, Func<PatientRow, bool>? also = null) => rows.Count(p => p.WaitingStep == step && (also?.Invoke(p) ?? true));
         int Held(string step) => rows.Count(p => p.Stages.Any(s => s.Id == step && s.Warning is not null));
         var n = rows.Count;
-        JourneyMilestone Step(string id, string label, string step, string hint) => new(id, label, step, Done(step), Waiting(step), Held(step), n, hint);
+        JourneyMilestone Step(string id, string label, string step, string hint) =>
+            new(id, label, step, rows.Count(p => Reached(p, id)), Waiting(step), Held(step), n, hint);
         return
         [
             new("planned", "Planned", null, n, 0, 0, n, "Surgeries planned in the period (not cancelled)")
@@ -280,7 +283,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 ],
             },
             Step("requested", "OT requested", "admission-request", "Admission request with the procedure scheduled (OT booking request)"),
-            new("claim", "Claim approved", "coordinator", rows.Count(p => p.ClaimApproved), Waiting("coordinator", p => !p.ClaimApproved),
+            new("claim", "Claim approved", "coordinator", rows.Count(p => Reached(p, "claim")), Waiting("coordinator", p => !p.ClaimApproved),
                 Held("coordinator"), n, "The insurer approved the claim (fully or in part); cash patients need no claim"),
             Step("anaesthesia", "Fit for anaesthesia", "anaesthesia-eval", "Anaesthesia evaluation found the patient fit"),
             Step("admitted", "Admitted", "admitted", "Admitted as inpatient, general consent signed"),
@@ -289,6 +292,21 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             Step("on-ward", "Back on ward", "ward-handover", "Handed over to the ward with the procedure notes"),
         ];
     }
+
+    /// <summary>The OR flow step of each dashboard milestone; Claim approved is the insurer's part of the coordinator step.</summary>
+    public static readonly IReadOnlyDictionary<string, string> MilestoneSteps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["requested"] = "admission-request", ["claim"] = "coordinator", ["anaesthesia"] = "anaesthesia-eval", ["admitted"] = "admitted",
+        ["ot-reserved"] = "booking-confirmed", ["operated"] = "intra-op", ["on-ward"] = "ward-handover",
+    };
+
+    /// <summary>Whether the patient is counted by a milestone tile: Planned counts everyone, Claim approved the claim, the rest their step done.</summary>
+    public static bool Reached(PatientRow p, string milestone) => milestone.ToLowerInvariant() switch
+    {
+        "planned" => true,
+        "claim" => p.ClaimApproved,
+        var id => MilestoneSteps.TryGetValue(id, out var step) && p.Stages.Any(s => s.Id == step && s.Status == OrFlow.Done),
+    };
 
     private static string? BuildWaitText(StageMarker? lastDone, StageMarker? waiting, double? waitHours)
     {
