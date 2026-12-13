@@ -83,10 +83,13 @@ type SectionKey = 'patients';
                       <span class="small all-done">All done</span>
                     } @else {
                       <span class="small phases">
+                        <!-- Parts with nobody in them are left out (one still picked stays, to unpick it). -->
                         @for (ph of phases; track ph.id) {
-                          <button type="button" class="phase" [class]="ph.id" [class.on]="isPart(m, ph)" [class.zero]="ph.count === 0"
-                                  [attr.aria-pressed]="isPart(m, ph)" [attr.title]="ph.hint + '. Click: just these patients.'" (click)="pickPart(m, ph)">
-                            {{ ph.count }} {{ ph.label }}</button>
+                          @if (ph.count > 0 || isPart(m, ph)) {
+                            <button type="button" class="phase" [class]="ph.id" [class.on]="isPart(m, ph)"
+                                    [attr.aria-pressed]="isPart(m, ph)" [attr.title]="ph.hint + '. Click: just these patients.'" (click)="pickPart(m, ph)">
+                              {{ ph.count }} {{ ph.label }}</button>
+                          }
                         }
                       </span>
                     }
@@ -200,7 +203,6 @@ type SectionKey = 'patients';
     .phase.requested { color: var(--warn); }
     .phase.approved { color: var(--good); }
     .phase.not-requested { color: var(--bad); }
-    .phase.zero { color: var(--text-3); font-weight: 500; }
     .phase.on { color: #fff; background: var(--accent); border-color: var(--accent); }
     .phase.overdue.on { background: var(--bad); border-color: var(--bad); }
     .phase.ongoing.on { background: var(--warn); border-color: var(--warn); }
