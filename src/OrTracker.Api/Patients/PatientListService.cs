@@ -111,7 +111,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     }
 
     /// <summary>
-    /// Where the patient's surgery stands: completed (every step done), ongoing (surgery started, the journey not finished),
+    /// Where the patient's surgery stands: completed (back on the ward), ongoing (surgery started, the journey not finished),
     /// overdue (not started, the surgery date has passed) or upcoming (not started, today or later). Started: the intra-procedure step
     /// has anything recorded.
     /// </summary>
@@ -123,8 +123,11 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         return p.OrDate is { } d && d.Date < now.Date ? "overdue" : "upcoming";
     }
 
-    /// <summary>A journey is complete when every step of the OR flow is done.</summary>
-    public static bool IsComplete(PatientRow p) => p.Stages.Count > 0 && p.Stages.All(s => s.Status == "done");
+    /// <summary>
+    /// A journey is complete once the patient is back on the ward (the last step of the OR flow is done), even when HIS has a gap at an
+    /// earlier step: the gap stays on the strip, but the patient no longer waits anywhere.
+    /// </summary>
+    public static bool IsComplete(PatientRow p) => p.Stages.Any(s => s.Id == "ward-handover" && s.Status == OrFlow.Done);
 
     /// <summary>The heavy reads (names, procedures, evaluation, labs, the journey header's details) for these rows, then their stage strips.</summary>
     private async Task<List<PatientRow>> BuildRowsAsync(List<PatientListRow> rows, DateTime now, CancellationToken ct)
@@ -199,7 +202,8 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
 
         var stages = new List<StageMarker>
         {
-            M("admission-request", OrFlow.Request(r.RequestDate, r.BookingNo, r.BookingRequestDate, r.BookingStatus), r.RequestDate, r.RequestingDoctor),
+            // Every row is a live OR reservation (the list leaves out cancelled and postponed ones): the procedure is scheduled.
+            M("admission-request", OrFlow.Request(r.RequestDate, r.BookingNo, r.BookingRequestDate, r.BookingStatus, reserved: true), r.RequestDate, r.RequestingDoctor),
             M("coordinator", (coordinator, coordinatorText),
                 new[] { d.ApprovalOn, d.AppointmentBookedOn, preLabs.Max(l => l.ResultedOn), d.RadOn }.Max(), null,
                 kind is ApprovalKind.Rejected ? "Rejected by the insurer" : null),
@@ -231,7 +235,10 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             ?? before.LastOrDefault(s => s.Status == "done");
         var waitFrom = lastDone?.When;
         double? waitHours = waitFrom is { } w ? Math.Max(0, (now - w).TotalHours) : null;
-        var waitText = BuildWaitText(lastDone, waiting, waitHours);
+        var onWard = stages.Single(s => s.Id == "ward-handover");
+        var waitText = waiting is null && onWard.Status == OrFlow.Done
+            ? onWard.When is { } back && back <= now ? $"Back on ward {Humanize((now - back).TotalHours)} ago" : "Back on ward"
+            : BuildWaitText(lastDone, waiting, waitHours);
         var threshold = waiting is not null && _o.WaitThresholdHours.TryGetValue(waiting.Id, out var th) ? th : (double?)null;
         var warn = waitHours is { } h && threshold is { } t && h >= t;
 
@@ -269,7 +276,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                     new("upcoming", "upcoming", rows.Count(p => Phase(p, now) == "upcoming"), "Surgery today or later, not started yet"),
                     new("overdue", "overdue", rows.Count(p => Phase(p, now) == "overdue"), "The surgery date has passed and the surgery has not started"),
                     new("ongoing", "ongoing", rows.Count(p => Phase(p, now) == "ongoing"), "In surgery, or operated with the journey not finished (recovery, ward handover)"),
-                    new("completed", "completed", rows.Count(p => Phase(p, now) == "completed"), "Every step of the journey done"),
+                    new("completed", "completed", rows.Count(p => Phase(p, now) == "completed"), "Back on the ward: the OR journey is over"),
                 ],
             },
             Step("requested", "OT requested", "admission-request", "Admission request with the procedure scheduled (OT booking request)"),

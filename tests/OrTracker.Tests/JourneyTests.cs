@@ -116,8 +116,14 @@ public sealed class JourneyServiceTests
     public async Task Admission_request_is_done_once_the_procedure_is_scheduled()
     {
         var f = new Fake { Request = new AdmissionRequestDetailRow { AdmissionRequestNo = 10, RequestDate = OpDay.AddDays(-6), Diagnosis = "Gallstones" } };
+        // The OR reserved directly, with no OT booking request (day-case packages): scheduled all the same.
         f.Core = new JourneyCoreRow { ReservationId = 1, AdmissionRequestNo = 10, PatientType = 1, PatientId = 1, OperationDate = OpDay };
-        Assert.Equal("pending", Step(await Build(f), "admission-request").Status); // no OT booking request yet
+        var direct = Step(await Build(f), "admission-request");
+        Assert.Equal("done", direct.Status);
+        Assert.Contains("OR reserved without a booking request", direct.What);
+        // A cancelled reservation with no booking request: not scheduled.
+        f.Core = new JourneyCoreRow { ReservationId = 1, AdmissionRequestNo = 10, PatientType = 1, PatientId = 1, OperationDate = OpDay, Status = 4 };
+        Assert.Equal("pending", Step(await Build(f), "admission-request").Status);
 
         f.Core = SampleCore();
         var step = Step(await Build(f), "admission-request");

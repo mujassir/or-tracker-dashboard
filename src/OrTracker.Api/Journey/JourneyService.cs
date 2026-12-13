@@ -273,7 +273,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
     {
         const string id = "admission-request";
         if (r is null) return Missing(id);
-        var (status, text) = OrFlow.Request(r.RequestDate, core.BookingNo, core.BookingRequestDate, core.BookingStatus);
+        var (status, text) = OrFlow.Request(r.RequestDate, core.BookingNo, core.BookingRequestDate, core.BookingStatus,
+            reserved: core.ReservationId > 0 && core.Status is not (4 or 5));
         var fields = new List<JourneyField>
         {
             F("Request no.", r.AdmissionRequestNo.ToString(CultureInfo.InvariantCulture)),

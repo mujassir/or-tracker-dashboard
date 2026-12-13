@@ -151,15 +151,41 @@ public sealed class PatientListServiceTests
     }
 
     [Fact]
-    public void A_journey_is_complete_only_when_every_step_is_done()
+    public void A_journey_is_complete_once_the_patient_is_back_on_the_ward()
     {
         static StageMarker M(string id, string status) => new(id, id, status, null, null, null);
         static PatientRow Row(params StageMarker[] stages) => new(1, 1, 0, 1, null, null, null, null, null, null, null, null, null, false,
             stages, null, null, null, false, null);
-        Assert.True(PatientListService.IsComplete(Row(M("a", "done"), M("b", "done"))));
-        Assert.False(PatientListService.IsComplete(Row(M("a", "done"), M("b", "pending"))));
-        Assert.False(PatientListService.IsComplete(Row(M("a", "done"), M("b", "missing"))));
+        Assert.True(PatientListService.IsComplete(Row(M("coordinator", "done"), M("ward-handover", "done"))));
+        // A gap in HIS at an earlier step does not keep the journey open.
+        Assert.True(PatientListService.IsComplete(Row(M("coordinator", "pending"), M("holding", "pending"), M("ward-handover", "done"))));
+        Assert.False(PatientListService.IsComplete(Row(M("coordinator", "done"), M("ward-handover", "pending"))));
+        Assert.False(PatientListService.IsComplete(Row(M("coordinator", "done"), M("ward-handover", "missing"))));
         Assert.False(PatientListService.IsComplete(Row()));
+    }
+
+    [Fact]
+    public async Task A_direct_reservation_counts_as_requested_and_back_on_ward_says_so()
+    {
+        var op = Now.Date.AddDays(-2);
+        var f = new Fake();
+        // No OT booking request: the OR reserved directly. Operated, recovered and handed over to the ward; no approval in HIS.
+        f.Rows.Add(new PatientListRow { ReservationId = 9, AdmissionRequestNo = 19, AdmissionNo = 29, PatientType = 1, PatientId = 9,
+            OperationDate = op, TimeStart = "08:00", ActualStart = "08:05", ActualEnd = "09:00", RequestDate = op.AddDays(-5),
+            ConfirmedOn = op.AddDays(-3), AdmissionDate = op.AddDays(-1) });
+        f.Details.Add(new PatientDetailRow { ReservationId = 9, TransferredTo = "Ward", HasRecovery = true, RecoveryScore = 10,
+            RecoveryOn = op.AddHours(11), OpReportOn = op.AddHours(10), CompanyId = 301 });
+        var list = await Service(f).BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 6), "all", null, null, null, null,
+            1, 10, Now, CancellationToken.None, openFirst: true);
+        var p = Assert.Single(list.Patients);
+        Assert.Equal("done", Stage(p, "admission-request").Status);
+        Assert.NotEqual("done", Stage(p, "coordinator").Status); // the approval gap stays on the strip
+        Assert.Equal("done", Stage(p, "ward-handover").Status);
+        Assert.Equal("Back on ward 2 days ago", p.WaitText);
+        Assert.Equal("completed", PatientListService.Phase(p, Now));
+        var m = list.Milestones!.ToDictionary(x => x.Id);
+        Assert.Equal(1, m["requested"].Reached);
+        Assert.Equal(1, m["planned"].Phases!.Single(x => x.Id == "completed").Count);
     }
 
     [Fact]

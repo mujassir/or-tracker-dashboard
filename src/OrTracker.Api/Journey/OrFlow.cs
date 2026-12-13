@@ -51,12 +51,18 @@ public static class OrFlow
     // ── 1. Admission request ──────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>Done when the request has its OT booking request (the procedure is scheduled); pending without one.</summary>
-    public static (string Status, string Text) Request(DateTime? requestDate, int? bookingNo, DateTime? bookingRequestDate, int? bookingStatus)
+    /// <remarks>
+    /// <paramref name="reserved"/>: the OR reservation exists and is not cancelled or postponed. Some hospitals reserve the OR directly,
+    /// with no OT booking request (day-case packages); the procedure is scheduled all the same.
+    /// </remarks>
+    public static (string Status, string Text) Request(DateTime? requestDate, int? bookingNo, DateTime? bookingRequestDate, int? bookingStatus,
+        bool reserved = false)
     {
         if (requestDate is null) return (Missing, "No admission request");
         var booked = (bookingNo is > 0 || bookingRequestDate is not null) && bookingStatus is not 4;
-        return booked ? (Done, bookingNo is > 0 ? $"Procedure scheduled · OT booking {bookingNo}" : "Procedure scheduled")
-            : (Pending, bookingStatus is 4 ? "OT booking request cancelled" : "Procedure not yet scheduled");
+        if (booked) return (Done, bookingNo is > 0 ? $"Procedure scheduled · OT booking {bookingNo}" : "Procedure scheduled");
+        if (reserved) return (Done, "Procedure scheduled · OR reserved without a booking request");
+        return (Pending, bookingStatus is 4 ? "OT booking request cancelled" : "Procedure not yet scheduled");
     }
 
     // ── 2. OR coordinator follow-up ───────────────────────────────────────────────────────────────────────────
