@@ -315,7 +315,8 @@ export class DashboardPage {
         this.page.set(1);
         this.filter.set(null);
         this.part.set(null);
-        this.reload('patients');
+        this.milestones.set(null);
+        this.loadTilesThenList();
       });
     });
   }
@@ -323,7 +324,27 @@ export class DashboardPage {
   /** Every section at once, each on its own request, so each shows as soon as its own data is in. */
   load(): void {
     this.loadHead();
-    this.reload('patients');
+    this.loadTilesThenList();
+  }
+
+  /**
+   * The tiles first, then the list. The tiles' request (page size 0) builds every patient light on the server and keeps it; the
+   * list's request then reuses that and reads the full details of its page only, so the tiles show as soon as they can.
+   */
+  private loadTilesThenList(): void {
+    const scope = this.scope();
+    const key = `tiles|${scope}`;
+    const kept = this.cache.get<JourneyMilestone[]>(key);
+    if (kept) this.milestones.set(kept.data);
+    if (kept?.fresh) { this.reload('patients'); return; }
+    this.get<PatientList>('patients', true, { tab: 'all', openFirst: 'true', page: 1, pageSize: 0 })
+      .then(pl => {
+        if (!pl.milestones) return;
+        this.cache.set(key, pl.milestones);
+        if (this.scope() === scope) this.milestones.set(pl.milestones); // not after a switch to another doctor or period
+      })
+      .catch(() => { /* the list's request shows the error */ })
+      .finally(() => { if (this.scope() === scope) this.reload('patients'); });
   }
 
   /**

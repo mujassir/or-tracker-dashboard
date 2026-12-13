@@ -26,8 +26,13 @@ public sealed class PatientListServiceTests
             return Task.FromResult<IReadOnlyList<PatientListRow>>(Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number || (r.AdmissionNo > 0 && r.AdmissionNo == number)).ToList());
         }
         public List<PatientDetailRow> Details { get; } = [];
-        public Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<PatientDetailRow>>(Details.Where(x => reservationIds.Contains(x.ReservationId)).ToList());
+        /// <summary>The reservations each details read asked for, and whether it was light.</summary>
+        public List<(int Count, bool Light)> DetailReads { get; } = [];
+        public Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct, bool light = false)
+        {
+            DetailReads.Add((reservationIds.Count, light));
+            return Task.FromResult<IReadOnlyList<PatientDetailRow>>(Details.Where(x => reservationIds.Contains(x.ReservationId)).ToList());
+        }
         public Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<PatientLabFactRow>>(Labs.Where(l => reservationIds.Contains(l.ReservationId)).ToList());
     }
@@ -404,5 +409,30 @@ public sealed class PatientListServiceTests
         Assert.Equal((1, 1, 1), (operated["done"], operated["pending"], operated["missing"]));
         Assert.Equal(1, all.Milestones!.Single(m => m.Id == "anaesthesia").Phases!.Single(p => p.Id == "held").Count); // unfit
         Assert.Equal([2], (await Ask("operated:pending")).Patients.Select(p => p.ReservationId));
+    }
+
+    [Fact]
+    public async Task The_dashboard_builds_every_row_light_and_only_the_page_in_full()
+    {
+        var f = new Fake();
+        for (var i = 1; i <= 5; i++)
+        {
+            f.Rows.Add(new PatientListRow { ReservationId = i, AdmissionRequestNo = 10 + i, PatientType = 1, PatientId = i,
+                OperationDate = Now.Date.AddDays(i), TimeStart = "09:00", RequestDate = Now.Date.AddDays(-5) });
+            f.Details.Add(new PatientDetailRow { ReservationId = i, PatientName = $"Patient {i}" });
+        }
+        var svc = Service(f);
+        Task<PatientListDto> Ask(int pageSize) => svc.BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 20), "all",
+            null, null, null, null, 1, pageSize, Now, CancellationToken.None, openFirst: true);
+
+        var tiles = await Ask(0); // the tiles first: every row light, no page
+        Assert.Empty(tiles.Patients);
+        Assert.Equal(5, tiles.Total);
+        Assert.Equal(5, tiles.Milestones!.Single(m => m.Id == "planned").Reached);
+        Assert.Equal([(5, true)], f.DetailReads);
+
+        var list = await Ask(2); // then the list: the kept light rows, the page's 2 in full
+        Assert.Equal([(5, true), (2, false)], f.DetailReads);
+        Assert.Equal(["Patient 1", "Patient 2"], list.Patients.Select(p => p.PatientName));
     }
 }

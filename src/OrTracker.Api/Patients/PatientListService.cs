@@ -13,8 +13,11 @@ namespace OrTracker.Api.Patients;
 public sealed class PatientListService(IPatientListQueries q, IOptions<PatientListOptions> options, IOptions<JourneyOptions> journey,
     IOptions<PlanningOptions> planning, IMemoryCache cache)
 {
-    /// <summary>Every row of one list (strips built) and its theatres, kept for <see cref="PatientListOptions.CacheSeconds"/>.</summary>
-    private sealed record BuiltList(List<PatientRow> Rows, List<string> Theatres);
+    /// <summary>
+    /// Every row of one list, built light (strips, no display details), with the list query's rows to build a page in full, and its
+    /// theatres; kept for <see cref="PatientListOptions.CacheSeconds"/>.
+    /// </summary>
+    private sealed record BuiltList(List<PatientRow> Rows, Dictionary<int, PatientListRow> Source, List<string> Theatres);
 
     private readonly PatientListOptions _o = options.Value;
     private readonly JourneyOptions _journey = journey.Value;
@@ -48,7 +51,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             ? $"patients:{doctor.DoctorId}:{tab.ToLowerInvariant()}:{from:yyyyMMdd}:{to:yyyyMMdd}:{theatre?.Trim().ToLowerInvariant()}:{emergencyOnly}:{number}:{now:yyyyMMdd}"
             : null;
         if (key is not null && cache.TryGetValue(key, out BuiltList? hit) && hit is not null)
-            return FromBuilt(hit.Rows, hit.Theatres);
+            return await FromBuilt(hit);
 
         // Tabs may need a wider HIS window than the date filter the UI shows.
         var (queryFrom, queryTo) = TabWindow(tab, from, to, now);
@@ -87,16 +90,19 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             return Dto(onPage, pool.Count, theatres);
         }
 
-        var built = await BuildRowsAsync(filtered.ToList(), now, ct);
+        // Every row light: what the tiles, filters and order need, without the per-row display lookups (names, procedures).
+        var source = filtered.ToList();
+        var list = new BuiltList(await BuildRowsAsync(source, now, ct, light: true), source.ToDictionary(r => r.ReservationId), theatres);
         if (key is not null)
-            cache.Set(key, new BuiltList(built, theatres), TimeSpan.FromSeconds(_o.CacheSeconds));
-        return FromBuilt(built, theatres);
+            cache.Set(key, list, TimeSpan.FromSeconds(_o.CacheSeconds));
+        return await FromBuilt(list);
 
-        // Filters, order and the page on the built rows.
-        PatientListDto FromBuilt(List<PatientRow> built, List<string> theatres)
+        // Filters, order and the page on the built rows; the page's rows built again in full (names, procedures, header details).
+        // A page size of 0 gives the tiles only (the dashboard shows them before the list).
+        async Task<PatientListDto> FromBuilt(BuiltList list)
         {
-            var milestones = openFirst ? Milestones(built, now) : null;
-            var sorted = built
+            var milestones = openFirst ? Milestones(list.Rows, now) : null;
+            var sorted = list.Rows
                 .Where(p => string.IsNullOrWhiteSpace(phase) || Phase(p, now).Equals(phase.Trim(), StringComparison.OrdinalIgnoreCase))
                 .Where(p => string.IsNullOrWhiteSpace(milestone) || Reached(p, milestone.Trim()))
                 .Where(p => string.IsNullOrWhiteSpace(claim) || p.Claim.Equals(claim.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -109,8 +115,10 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 .ThenBy(p => p.OrTime ?? DateTime.MaxValue)
                 .ThenByDescending(p => p.WaitHours ?? 0)
                 .ToList();
-            if ((page - 1) * pageSize >= sorted.Count) page = 1;
-            return Dto(sorted.Skip((page - 1) * pageSize).Take(pageSize).ToList(), sorted.Count, theatres, milestones);
+            if (pageSize == 0 || (page - 1) * pageSize >= sorted.Count) page = 1;
+            var onPage = sorted.Skip((page - 1) * pageSize).Take(pageSize).Select(p => list.Source[p.ReservationId]).ToList();
+            var full = (await BuildRowsAsync(onPage, now, ct)).ToDictionary(p => p.ReservationId);
+            return Dto(onPage.Select(r => full[r.ReservationId]).ToList(), sorted.Count, list.Theatres, milestones);
         }
 
         PatientListDto Dto(List<PatientRow> shown, int total, List<string> theatres, IReadOnlyList<JourneyMilestone>? summary = null) => new(
@@ -138,12 +146,15 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     /// </summary>
     public static bool IsComplete(PatientRow p) => p.Stages.Any(s => s.Id == "ward-handover" && s.Status == OrFlow.Done);
 
-    /// <summary>The heavy reads (names, procedures, evaluation, labs, the journey header's details) for these rows, then their stage strips.</summary>
-    private async Task<List<PatientRow>> BuildRowsAsync(List<PatientListRow> rows, DateTime now, CancellationToken ct)
+    /// <summary>
+    /// The heavy reads (names, procedures, evaluation, labs, the journey header's details) for these rows, then their stage strips.
+    /// Light: without the display details, for rows that are counted and ordered but not shown.
+    /// </summary>
+    private async Task<List<PatientRow>> BuildRowsAsync(List<PatientListRow> rows, DateTime now, CancellationToken ct, bool light = false)
     {
         if (rows.Count == 0) return [];
         var ids = rows.Select(r => r.ReservationId).ToList();
-        var detailsT = q.DetailsAsync(ids, ct);
+        var detailsT = q.DetailsAsync(ids, ct, light);
         var labsT = q.LabsAsync(ids, ct);
         await Task.WhenAll(detailsT, labsT);
         var details = detailsT.Result.ToDictionary(x => x.ReservationId);

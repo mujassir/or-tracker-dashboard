@@ -157,7 +157,8 @@ public static class Endpoints
                 number = n;
             }
             var size = pageSize ?? 10;
-            if (size is < 1 or > 100) throw AppError.Invalid("Pick a page size from 1 to 100.");
+            // 0: the dashboard's tiles only, with openFirst (no rows).
+            if (size is < 0 or > 100 || (size == 0 && openFirst != true)) throw AppError.Invalid("Pick a page size from 1 to 100.");
             var pageNo = Math.Max(1, page ?? 1);
             var today = DateOnly.FromDateTime(DateTime.Today);
             var t = ParseDate(to, "to") ?? today;

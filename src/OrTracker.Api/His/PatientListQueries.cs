@@ -112,7 +112,11 @@ public interface IPatientListQueries
     Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct);
     Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
     /// <summary>For the patients on the page: names, procedures, evaluation, operative note, diagnosis, ward and bed, anaesthetist, ASA and allergies.</summary>
-    Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct);
+    /// <summary>
+    /// The step facts and display details of these reservations. Light: the step facts only, without the display details read
+    /// through per-row HIS functions (patient and doctor names, procedures, anaesthetist), for building every row of a list.
+    /// </summary>
+    Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct, bool light = false);
 }
 
 /// <summary>
@@ -191,27 +195,40 @@ public sealed class PatientListQueries(HisDb his, Microsoft.Extensions.Options.I
     }
 
 
-    public Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct)
+    public Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct, bool light = false)
     {
         if (reservationIds.Count == 0) return Task.FromResult<IReadOnlyList<PatientDetailRow>>([]);
         // The same sources as the journey header. Allergies and the evaluation: the anaesthesia forms, on the anaesthesia-clinic
         // reservation (OTID 999) of the same request first, else on the surgery's own.
-        var procedures = SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
+        // Light leaves out the per-row HIS functions and the anaesthetist's lookup: the display details, read for the page only.
+        string Show(string expr) => light ? "NULL" : expr;
+        var procedures = Show(SurgicalProcedures.Lines(his.Options, "o.OTReservationID"));
+        var anaesthetist = light ? "" : """
+            OUTER APPLY (
+                SELECT TOP 1 doc.DoctorName
+                FROM dbo.INP_OTMedicalStaffDetail t WITH (NOLOCK)
+                LEFT JOIN dbo.HIS_Doctor doc WITH (NOLOCK)
+                  ON doc.SetupID = t.SetupID AND doc.ProjectID = t.ProjectID AND doc.DoctorID = t.MedicalStaffID
+                WHERE t.SetupID = o.SetupID AND t.ProjectID = o.ProjectID AND t.OTReservationID = o.OTReservationID
+                  AND t.MedicalStaffType = 2 AND ISNULL(t.IsActive, 1) = 1
+                ORDER BY t.LineItemNo
+            ) an
+            """;
         var sql = $$"""
             SELECT o.OTReservationID AS ReservationId,
-                   dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, o.PatientType, o.PatientID, 0, 0) AS PatientName,
+                   {{Show("dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, o.PatientType, o.PatientID, 0, 0)")}} AS PatientName,
                    p.Gender, p.DateofBirth AS DateOfBirth,
                    {{procedures}} AS Procedures,
-                   dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0, 0) AS RequestingDoctor,
-                   dbo.fn_GetMemberName(@SetupId, o.BookedBy, 0) AS BookedByName,
-                   dbo.fn_GetMemberName(@SetupId, o.ConfirmedBy, 0) AS ConfirmedByName,
-                   dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, b.DoctorID, 0, 0) AS BookingDoctor,
+                   {{Show("dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0, 0)")}} AS RequestingDoctor,
+                   {{Show("dbo.fn_GetMemberName(@SetupId, o.BookedBy, 0)")}} AS BookedByName,
+                   {{Show("dbo.fn_GetMemberName(@SetupId, o.ConfirmedBy, 0)")}} AS ConfirmedByName,
+                   {{Show("dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, b.DoctorID, 0, 0)")}} AS BookingDoctor,
                    ev.ResultCode AS EvalResultCode, ev.Result AS EvalResult, ev.EvalOn,
                    CAST(CASE WHEN ev.Found = 1 OR pa.Found = 1 THEN 1 ELSE 0 END AS bit) AS HasEvalForm,
                    rep.CreatedOn AS OpReportOn,
                    r.Diagnosis,
                    NULLIF(LTRIM(RTRIM(a.RoomID)), '') AS RoomId, NULLIF(LTRIM(RTRIM(a.BedID)), '') AS BedId,
-                   an.DoctorName AS Anaesthetist, NULLIF(LTRIM(RTRIM(o.ASA)), '') AS Asa, pa.Allergies,
+                   {{Show("an.DoctorName")}} AS Anaesthetist, NULLIF(LTRIM(RTRIM(o.ASA)), '') AS Asa, pa.Allergies,
                    NULLIF(r.CompanyID, 0) AS CompanyId, am.Status AS ApprovalStatus,
                    CASE WHEN am.ApprovalNo IS NOT NULL THEN NULLIF(dbo.fn_GetParameterDescription(@SetupId, 4, 2, am.Status, 0, 0), '') END AS ApprovalLabel,
                    COALESCE(am.ReceiptOn, am.FeedbackStatusOn, am.SubmitOn, am.ApprovalDate) AS ApprovalOn,
@@ -238,15 +255,7 @@ public sealed class PatientListQueries(HisDb his, Microsoft.Extensions.Options.I
               ON r.SetupID = o.SetupID AND r.ProjectID = o.ProjectID AND r.AdmissionRequestNo = o.AdmissionRequestNo
             LEFT JOIN dbo.INP_Admission a WITH (NOLOCK)
               ON a.SetupID = o.SetupID AND a.ProjectID = o.ProjectID AND a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0
-            OUTER APPLY (
-                SELECT TOP 1 doc.DoctorName
-                FROM dbo.INP_OTMedicalStaffDetail t WITH (NOLOCK)
-                LEFT JOIN dbo.HIS_Doctor doc WITH (NOLOCK)
-                  ON doc.SetupID = t.SetupID AND doc.ProjectID = t.ProjectID AND doc.DoctorID = t.MedicalStaffID
-                WHERE t.SetupID = o.SetupID AND t.ProjectID = o.ProjectID AND t.OTReservationID = o.OTReservationID
-                  AND t.MedicalStaffType = 2 AND ISNULL(t.IsActive, 1) = 1
-                ORDER BY t.LineItemNo
-            ) an
+            {{anaesthetist}}
             OUTER APPLY (
                 SELECT TOP 1 x.Allergies, 1 AS Found
                 FROM dbo.INP_OTReservation o2 WITH (NOLOCK)
