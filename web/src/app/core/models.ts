@@ -190,6 +190,31 @@ export interface PatientList {
   total: number;
   page: number;
   pageSize: number;
+  /** The journey funnel over every matching patient (only when asked with openFirst). */
+  milestones?: JourneyMilestone[] | null;
+}
+
+/** One tile of the dashboard's journey funnel: of the period's patients, how many reached the milestone, wait at it, are held up at it. */
+export interface JourneyMilestone {
+  id: string;
+  label: string;
+  /** The OR flow step to filter the list by; null for Planned (everyone). */
+  stage: string | null;
+  reached: number;
+  waiting: number;
+  held: number;
+  total: number;
+  hint: string;
+  /** On the Planned tile: the patients split by where their surgery stands. */
+  phases?: JourneyPhase[] | null;
+}
+
+/** A part of the Planned tile; its id filters the list (upcoming, overdue, ongoing, completed). */
+export interface JourneyPhase {
+  id: string;
+  label: string;
+  count: number;
+  hint: string;
 }
 
 // ── Detailed journey (issue #4) ──

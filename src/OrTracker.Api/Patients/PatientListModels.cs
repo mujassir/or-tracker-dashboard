@@ -4,7 +4,24 @@ namespace OrTracker.Api.Patients;
 public sealed record PatientListDto(
     DoctorRef Doctor, string From, string To, string Tab, DateTime GeneratedAt,
     PatientListSettings Settings, IReadOnlyList<string> Theatres, IReadOnlyList<PatientRow> Patients,
-    int Total, int Page, int PageSize);
+    int Total, int Page, int PageSize)
+{
+    /// <summary>The journey milestones of every patient that matches (before the stage filter); only when the list built every row (openFirst).</summary>
+    public IReadOnlyList<JourneyMilestone>? Milestones { get; init; }
+}
+
+/// <summary>
+/// One tile of the dashboard's journey funnel: of the patients, how many reached the milestone, how many wait at it now and how
+/// many are held up there (unfit, rejected by the insurer). <see cref="Stage"/> is the OR flow step to filter the list by (none for Planned).
+/// </summary>
+public sealed record JourneyMilestone(string Id, string Label, string? Stage, int Reached, int Waiting, int Held, int Total, string Hint)
+{
+    /// <summary>On the Planned tile: the patients split by where their surgery stands (upcoming, overdue, ongoing, completed).</summary>
+    public IReadOnlyList<JourneyPhase>? Phases { get; init; }
+}
+
+/// <summary>A part of the Planned tile; <see cref="Id"/> is the list's phase filter.</summary>
+public sealed record JourneyPhase(string Id, string Label, int Count, string Hint);
 
 public sealed record DoctorRef(int DoctorId, string Name);
 
@@ -18,6 +35,9 @@ public sealed record PatientRow(
     double? WaitHours, bool WaitWarning, string? CurrentStage)
 {
     public PatientDetails? Details { get; init; }
+
+    /// <summary>The insurer approved the claim (fully or in part), or a cash patient needs none: the Claim approved milestone.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool ClaimApproved { get; init; }
 }
 
 /// <summary>The details of a patient row that the journey header also shows (filled for the rows on the page).</summary>
