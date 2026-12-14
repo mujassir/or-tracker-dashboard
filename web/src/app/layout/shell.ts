@@ -9,13 +9,23 @@ import { Viewing } from '../core/viewing';
 import { Icon } from '../shared/icon';
 
 interface NavItem { path: string; label: string; icon: string; }
+interface NavGroup { label: string; items: NavItem[]; }
 
-const NAV: NavItem[] = [
-  { path: '/doctors', label: 'Doctors', icon: 'doctors' },
-  { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
-  { path: '/missed', label: 'Missed opportunities', icon: 'eye-off' },
-  { path: '/missed-doctors', label: 'Missed by doctor', icon: 'bars' },
-  { path: '/patients', label: 'Patients', icon: 'list' },
+/** Admin/Director: every doctor (their surgeries, their missed opportunities). Doctor: the pages of the doctor being viewed. */
+const NAV: NavGroup[] = [
+  {
+    label: 'Admin/Director', items: [
+      { path: '/doctors', label: 'Surgeries', icon: 'doctors' },
+      { path: '/missed-doctors', label: 'Missed Opportunities', icon: 'bars' },
+    ],
+  },
+  {
+    label: 'Doctor', items: [
+      { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
+      { path: '/missed', label: 'Missed opportunities', icon: 'eye-off' },
+      { path: '/patients', label: 'Patients', icon: 'list' },
+    ],
+  },
 ];
 
 /** The app frame: menu on the left, and a "viewing as" banner when the admin has picked a doctor. */
@@ -35,11 +45,13 @@ const NAV: NavItem[] = [
           <button class="icon-btn close" type="button" (click)="menuOpen.set(false)" aria-label="Close menu"><v-icon name="close" /></button>
         </div>
         <div class="nav-scroll">
-          <div class="group" role="presentation"><span>Menu</span></div>
-          @for (i of nav; track i.path) {
-            <a [routerLink]="i.path" routerLinkActive="active" ariaCurrentWhenActive="page" [attr.title]="rail() ? i.label : null" (click)="menuOpen.set(false)">
-              <v-icon [name]="i.icon" /><span class="lbl">{{ i.label }}</span>
-            </a>
+          @for (g of nav; track g.label) {
+            <div class="group" role="presentation"><span>{{ g.label }}</span></div>
+            @for (i of g.items; track i.path) {
+              <a [routerLink]="i.path" routerLinkActive="active" ariaCurrentWhenActive="page" [attr.title]="rail() ? i.label : null" (click)="menuOpen.set(false)">
+                <v-icon [name]="i.icon" /><span class="lbl">{{ i.label }}</span>
+              </a>
+            }
           }
         </div>
         <div class="me">
