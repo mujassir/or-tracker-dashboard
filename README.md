@@ -20,7 +20,9 @@ The top bar holds the **From / To** period and the doctor being viewed. The peri
 
 ### SME OR flow (#7)
 
-The steps follow the hospital's Surgical & OR workflow as the SME shared it, with the SME's numbers (they skip 9; see #8).
+The steps follow the hospital's Surgical & OR workflow as the SME shared it, numbered in order. Two pairs of the SME's steps are
+one step here: admission and booking confirmation (Admission & OT Booking), intra-procedure and recovery room (Operation Room).
+The dashboard's Admitted, OT reserved and Operated tiles still count their own part of the merged step.
 The rules are in `src/OrTracker.Api/Journey/OrFlow.cs`, used by both the journey page and the patient list.
 
 | # | Step | Done when | HIS source |
@@ -28,15 +30,13 @@ The rules are in `src/OrTracker.Api/Journey/OrFlow.cs`, used by both the journey
 | 1 | Admission request | the request has its OT booking request | `INP_AdmissionRequest`, `INP_OTBookingRequest` |
 | 2 | OR coordinator follow-up | insurer decided (or cash), labs and radiology resulted, anaesthesia appointment booked | `HIS_ApprovalMain`, `LAB_*`, `HIS_RadReport`, OTID 999 reservation |
 | 3 | Anaesthesia evaluation | a fit result (an unfit result is flagged in red) | `His_PreAnesthesiaII` (result, consent, `IsNPOPerGuidlines`) |
-| 4 | Admission as inpatient | admitted with the general consent | `INP_Admission.IsPatientConsentTaken`, `EMR_ConsentFormLog` |
-| 5 | Booking confirmation | the OR reservation is confirmed | `INP_OTReservation.ConfirmedOn` |
-| 6 | Ward handover and OR reception | OR received the ward's handover (or the patient arrived) | `HIS_PreOperativeCheckList` endorsed / received, `ArrivedOn` |
-| 7 | Holding area / pre-op | surgeon and anaesthetist both confirmed (WHO sign-in) | `INP_SurgicalSafetyCheckList`, `HIS_AnesthesiaPreInduction`, care plan pre-medication |
-| 8 | Intra-procedure | Room Time Out (else the end of surgery, where HIS has no room times) | `HIS_AnesthesiaPreInduction.RoomInTime/RoomOutTime`, reservation times |
-| 10 | Recovery room | Aldrete at or above `Journey:AldreteDischargeMin` (9) | `INP_RecoveryRoom*` |
-| 11 | Handover to ward | transferred (or ward nurse recorded) and the operative report written | `INP_NursingOperativeReport`, `INP_RecoveryRoomNote`, `HIS_OperationalReport` |
+| 4 | Admission & OT Booking | admitted with the general consent, and the OR reservation confirmed | `INP_Admission.IsPatientConsentTaken`, `EMR_ConsentFormLog`, `INP_OTReservation.ConfirmedOn` |
+| 5 | Ward handover and OR reception | OR received the ward's handover (or the patient arrived) | `HIS_PreOperativeCheckList` endorsed / received (item wording: `HIS_PreOperativeCheckListSupport`), `ArrivedOn` |
+| 6 | Holding area / pre-op | surgeon and anaesthetist both confirmed (WHO sign-in) | `INP_SurgicalSafetyCheckList`, `HIS_AnesthesiaPreInduction`, care plan pre-medication |
+| 7 | Operation Room | out of theatre (Room Time Out, else the end of surgery) and Aldrete at or above `Journey:AldreteDischargeMin` (9); out of theatre with no recovery record also counts | `HIS_AnesthesiaPreInduction.RoomInTime/RoomOutTime`, reservation times, `INP_RecoveryRoom*` |
+| 8 | Handover to ward | transferred (or ward nurse recorded) and the operative report written | `INP_NursingOperativeReport`, `INP_RecoveryRoomNote`, `HIS_OperationalReport` |
 
-Settings under `Journey`: `AldreteDischargeMin`, `IdVerificationItemIds` (pre-op checklist item of the ID check), `GeneralConsentIds`
+Settings under `Journey`: `AldreteDischargeMin`, `AldreteCriteria` (names of the Aldrete criteria by `ScoreTypeID`; the default is the usual order: activity, respiration, circulation, consciousness, oxygen saturation), `IdVerificationItemIds` (pre-op checklist item of the ID check), `GeneralConsentIds`
 (consent forms of the general consent), `RadiologyLookbackDays`. The ids differ per hospital: confirm them with the HIS team.
 Not found in HIS yet (shown as "Not recorded in HIS"): IV access, "patient settled" on the ward.
 

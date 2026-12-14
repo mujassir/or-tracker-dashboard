@@ -35,6 +35,8 @@ public sealed record PatientListRow
     public DateTime? AdmissionDate { get; init; }
     public string? Surgeon { get; init; }
     public DateTime? ArrivedOn { get; init; }
+    /// <summary>The reservation was cancelled (status 4): counted apart, on the Planned tile, never in the list itself.</summary>
+    public bool Cancelled { get; init; }
     public int? EvalResultCode { get; init; }
     public string? EvalResult { get; init; }
     public DateTime? EvalOn { get; init; }
@@ -142,7 +144,8 @@ public sealed class PatientListQueries(HisDb his, Microsoft.Extensions.Options.I
                    CAST(CASE WHEN ISNULL(r.EmergencyAdmissionReq, 0) = 1 OR b.SurgeryPriority = 1 THEN 1 ELSE 0 END AS bit) AS Emergency,
                    r.AdmissionRequestDate AS RequestDate, o.BookedOn, o.ConfirmedOn, a.DischargeDate,
                    o.OTBookingRequestNo AS BookingNo, b.RequestDate AS BookingRequestDate, b.Status AS BookingStatus,
-                   a.AdmissionDate, d.DoctorName AS Surgeon, o.ArrivedOn
+                   a.AdmissionDate, d.DoctorName AS Surgeon, o.ArrivedOn,
+                   CAST(CASE WHEN ISNULL(o.Status, 0) = 4 THEN 1 ELSE 0 END AS bit) AS Cancelled
             FROM mine m
             JOIN dbo.INP_OTReservation o WITH (NOLOCK)
               ON o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTReservationID = m.OTReservationID
@@ -154,7 +157,8 @@ public sealed class PatientListQueries(HisDb his, Microsoft.Extensions.Options.I
             LEFT JOIN dbo.INP_Admission a WITH (NOLOCK)
               ON a.SetupID = o.SetupID AND a.ProjectID = o.ProjectID AND a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0
             LEFT JOIN dbo.HIS_Doctor d WITH (NOLOCK) ON d.SetupID = o.SetupID AND d.ProjectID = o.ProjectID AND d.DoctorID = o.PrimaryDoctorID
-            WHERE ISNULL(o.Status, 0) NOT IN (4, 5)
+            -- Postponed reservations (5) are left out; cancelled ones (4) come flagged, for the Planned tile's cancelled part.
+            WHERE ISNULL(o.Status, 0) <> 5
             ORDER BY o.OperationDate, o.TimeStart, o.OTReservationID;
             """;
         return his.QueryAsync<PatientListRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive, Number = number }, ct);

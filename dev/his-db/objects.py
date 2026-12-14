@@ -57,7 +57,7 @@ TABLES = [
     "INP_OTSpecimen", "INP_ImplantDetail", "INP_OTReservationReason", "INP_OTReservationReasonLog", "HIS_Procedure", "HIS_ProcedureCategory",
     "His_PreAnesthesiaI", "His_PreAnesthesiaII", "His_PreAnesthesiaIII", "INP_AnesthesiaCarePlan", "HIS_AnestheticTechnique",
     "INP_IntraOpAnesthesia", "His_POSTOPAnestethologistNotes",
-    "HIS_PreOperativeCheckList", "INP_SurgicalSafetyCheckList", "EMR_ConsentFormLog",
+    "HIS_PreOperativeCheckList", "HIS_PreOperativeCheckListSupport", "INP_SurgicalSafetyCheckList", "EMR_ConsentFormLog",
     "HIS_OperationalReport", "INP_NursingOperativeReport",
     "INP_RecoveryRoomAldreteScore", "INP_RecoveryRoomMedication", "INP_RecoveryRoomAirwayOxygenTherapy", "INP_RecoveryRoomNote",
     "INP_ProgNoteVitalSign", "HIS_ProgNoteVitalSign",

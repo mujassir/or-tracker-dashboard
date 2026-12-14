@@ -102,11 +102,12 @@ public sealed class JourneyServiceTests
         var f = new Fake();
         var j = await Build(f);
         Assert.Equal(OrFlow.Steps.Select(s => s.Id).Concat(OrFlow.AfterSteps.Select(s => s.Id)), j.Steps.Select(s => s.Id));
-        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13], j.Steps.Select(s => s.Number)); // the SME's numbers, which skip 9
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], j.Steps.Select(s => s.Number)); // admission and booking, theatre and recovery: one step each
         Assert.Equal(["postop-vitals", "postop-labs"], j.Steps.Where(s => s.AfterSurgery).Select(s => s.Id));
         Assert.All(j.Steps.Where(s => s.Status == "missing"), s => Assert.False(string.IsNullOrEmpty(s.MissingMessage)));
-        Assert.Equal("done", Step(j, "booking-confirmed").Status); // the reservation is confirmed
-        Assert.Equal("done", Step(j, "intra-op").Status);          // no room times in HIS: done at the end of surgery
+        Assert.NotEqual("done", Step(j, "admission-booking").Status); // reservation confirmed, but not admitted
+        Assert.Contains(Step(j, "admission-booking").Sections, s => s.Title == "OR reservation"); // the confirmed reservation is shown
+        Assert.Equal("done", Step(j, "or").Status);                // no room times in HIS: out of theatre at the end of surgery
         Assert.Equal("pending", Step(j, "ward-handover").Status);  // surgery ended, no handover or operative report yet
         Assert.Equal("missing", Step(j, "anaesthesia-eval").Status);
         Assert.Equal("Ahmed Example", j.Header.PatientName);
@@ -141,9 +142,9 @@ public sealed class JourneyServiceTests
             OperationDate = OpDay, BookingNo = 50001, BookingRequestDate = OpDay.AddDays(-5), BookingStatus = 79,
         } };
         var j = await Build(f);
-        Assert.Equal("pending", Step(j, "booking-confirmed").Status);
-        Assert.Contains("not yet confirmed", Step(j, "booking-confirmed").What);
-        Assert.Equal("missing", Step(j, "intra-op").Status);
+        Assert.NotEqual("done", Step(j, "admission-booking").Status);
+        Assert.Contains("not yet confirmed", Step(j, "admission-booking").What ?? Step(j, "admission-booking").MissingMessage);
+        Assert.Equal("missing", Step(j, "or").Status);
         Assert.Equal("missing", Step(j, "ward-handover").Status);
     }
 
@@ -204,21 +205,23 @@ public sealed class JourneyServiceTests
     }
 
     [Fact]
-    public async Task Admission_waits_on_the_general_consent()
+    public async Task Admission_and_booking_waits_on_the_general_consent()
     {
         var f = new Fake { Admission = new AdmissionDetailRow { AdmissionNo = 20, AdmissionDate = OpDay.AddDays(-1), RoomId = "STAY ROOM", BedId = "ppppp" } };
-        var admitted = Step(await Build(f), "admitted");
+        var admitted = Step(await Build(f), "admission-booking");
         Assert.Equal("pending", admitted.Status);
-        Assert.Equal("Room STAY ROOM, bed ppppp · general consent not signed", admitted.What);
+        Assert.Equal("Room STAY ROOM, bed ppppp · general consent not signed", admitted.What); // the booking part is done: not listed
 
         f.Consents.Add(new ConsentRow { ConsentId = 3, ConsentName = "General consent", SignedOn = OpDay.AddDays(-1) });
-        admitted = Step(await Build(f), "admitted");
+        admitted = Step(await Build(f), "admission-booking");
         Assert.Equal("done", admitted.Status);
-        Assert.Equal("Room STAY ROOM, bed ppppp", admitted.What);
+        Assert.StartsWith("Room STAY ROOM, bed ppppp · ", admitted.What);
+        Assert.Contains(admitted.Sections, s => s.Title == "Admission");      // the admission's sections
+        Assert.Contains(admitted.Sections, s => s.Title == "OR reservation"); // then the booking's
 
         f.Consents.Clear();
         f.Admission = new AdmissionDetailRow { AdmissionNo = 20, AdmissionDate = OpDay.AddDays(-1), RoomId = "W2-201", ConsentTaken = true };
-        Assert.Equal("Room W2-201", Step(await Build(f), "admitted").What);
+        Assert.StartsWith("Room W2-201 · ", Step(await Build(f), "admission-booking").What);
     }
 
     [Fact]
@@ -231,12 +234,15 @@ public sealed class JourneyServiceTests
             Checklist =
             {
                 new ChecklistRow { LineItemId = 1, IsYes = false, Comments = "Wristband missing", EndorsedOn = OpDay.AddHours(-6), EndorsedBy = "Nurse A" },
-                new ChecklistRow { LineItemId = 2, IsYes = true, EndorsedOn = OpDay.AddHours(-6), EndorsedBy = "Nurse A" },
+                new ChecklistRow { LineItemId = 2, ItemText = "Consent signed", ItemGroup = "Consent", IsYes = true, EndorsedOn = OpDay.AddHours(-6), EndorsedBy = "Nurse A" },
             },
         };
         var step = Step(await Build(f), "or-reception");
         Assert.Equal("pending", step.Status);
         Assert.Equal("Pre-op checklist: 1 item(s) answered No", step.Warning);
+        var items = step.Sections.Single(s => s.Title == "Pre-op checklist").Rows!;
+        Assert.Equal("Item 1 (ID check)", items[0]["Item"]);                  // no wording in HIS: the item number
+        Assert.Equal(("Consent signed", "Consent", "Yes"), (items[1]["Item"], items[1]["Group"], items[1]["Answer"]));
 
         f.Checklist[0] = new ChecklistRow { LineItemId = 1, IsYes = true, EndorsedOn = OpDay.AddHours(-6), ReceivedOn = OpDay.AddHours(7), ReceivedBy = "Nurse B" };
         step = Step(await Build(f), "or-reception");
@@ -263,11 +269,11 @@ public sealed class JourneyServiceTests
     public async Task Intra_procedure_has_five_times_and_is_done_at_room_out()
     {
         var f = new Fake { PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(8.5) } };
-        var step = Step(await Build(f), "intra-op");
+        var step = Step(await Build(f), "or");
         Assert.Equal("pending", step.Status); // surgery has ended, but with room times in HIS the step ends at room out
         Assert.Equal("Surgery ended, still in theatre", step.What);
         f.PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(8.5), RoomOut = OpDay.AddHours(11.75) };
-        step = Step(await Build(f), "intra-op");
+        step = Step(await Build(f), "or");
         Assert.Equal("done", step.Status);
         Assert.Equal(OpDay.AddHours(11.75), step.When);
         var times = step.Sections.Single(s => s.Title == "Times").Rows!;
@@ -276,7 +282,7 @@ public sealed class JourneyServiceTests
         Assert.Null(step.Warning);
 
         f.PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(9.5), RoomOut = OpDay.AddHours(11.75) }; // in the room after anaesthesia started
-        Assert.Equal("Anaesthesia start is before room time in", Step(await Build(f), "intra-op").Warning);
+        Assert.Equal("Anaesthesia start is before room time in", Step(await Build(f), "or").Warning);
     }
 
     [Fact]
@@ -289,25 +295,28 @@ public sealed class JourneyServiceTests
                 TimeStart = "09:00", ActualStart = "09:10", AnesthesiaStart = "08:55" },
             PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(8.75) },
         };
-        var step = Step(await Build(f), "intra-op");
+        var step = Step(await Build(f), "or");
         Assert.Equal("pending", step.Status);
         Assert.Equal("In surgery", step.What);
         _ = core;
     }
 
     [Fact]
-    public async Task Recovery_is_done_when_the_aldrete_discharge_criteria_are_met()
+    public async Task Operation_room_is_done_when_the_aldrete_discharge_criteria_are_met()
     {
         var f = new Fake { Rounds = { new AldreteRoundRow { Round = 1, Total = 8, At = OpDay.AddHours(11.8) } } };
-        var step = Step(await Build(f), "recovery");
+        var step = Step(await Build(f), "or");
         Assert.Equal("pending", step.Status);
-        Assert.Equal("Aldrete 8, below 9", step.What);
+        Assert.EndsWith("· Aldrete 8, below 9", step.What);
+        Assert.Contains(step.Sections, s => s.Title == "Times");          // the theatre's sections
+        Assert.Contains(step.Sections, s => s.Title == "Aldrete scores"); // then the recovery's
 
         f.Rounds.Add(new AldreteRoundRow { Round = 2, Total = 10, At = OpDay.AddHours(12.5) });
         f.RecoveryNote = new RecoveryNoteRow { DischargeScore = 10, NoteDate = OpDay.AddHours(13), Nurse = "Nurse C", AnalgesiaPlan = "Paracetamol" };
-        step = Step(await Build(f), "recovery");
+        step = Step(await Build(f), "or");
         Assert.Equal("done", step.Status);
-        Assert.Equal("Aldrete 10, discharge criteria met", step.What);
+        Assert.EndsWith("· Aldrete 10, discharge criteria met", step.What);
+        Assert.Equal(OpDay.AddHours(13), step.When);
     }
 
     [Fact]
@@ -364,6 +373,8 @@ public sealed class JourneyServiceTests
         var pulse = j.Comparison.Single(c => c.Key == "pulse");
         Assert.Equal("72", pulse.PreValue);
         Assert.Equal("88", pulse.PostValue);
+        Assert.DoesNotContain(j.Comparison, c => c.Key == "temperature"); // no value on either side: left out
+        Assert.All(j.Comparison, c => Assert.True(c.PreValue is not null || c.PostValue is not null));
     }
 
     [Fact]
@@ -381,6 +392,53 @@ public sealed class JourneyServiceTests
         var f = new Fake { Core = null };
         var ex = await Assert.ThrowsAsync<OrTracker.Api.AppError>(() => Build(f, requireCore: false));
         Assert.Equal(404, ex.Status);
+    }
+
+    [Fact]
+    public void Aldrete_scores_are_a_pivot_of_the_criteria_with_the_total_and_the_discharge_criteria()
+    {
+        var rows = JourneyService.AldretePivot(
+        [
+            new AldreteRoundRow { Round = 1, Time = "15:55", Total = 8, Score1 = 2, Score2 = 2, Score3 = 2, Score4 = 1, Score5 = 1 },
+            new AldreteRoundRow { Round = 2, Time = "16:40", Total = 10, Score1 = 2, Score2 = 2, Score3 = 2, Score4 = 2, Score5 = 2 },
+        ], new Dictionary<int, string> { [1] = "Activity", [4] = "Consciousness" }, 9);
+        Assert.Equal(["Criterion", "15:55", "16:40"], rows[0].Keys);
+        Assert.Equal(["Activity", "Criterion 2", "Criterion 3", "Consciousness", "Criterion 5", "Total", "Ready to leave (≥ 9)"], rows.Select(r => r["Criterion"]));
+        Assert.Equal(("1", "2"), (rows[3]["15:55"], rows[3]["16:40"]));
+        Assert.Equal(("8 / 10", "10 / 10"), (rows[5]["15:55"], rows[5]["16:40"]));
+        Assert.Equal(("No", "Yes"), (rows[6]["15:55"], rows[6]["16:40"]));
+
+        // No per-criterion scores (totals only): just the total and the discharge rows.
+        Assert.Equal(["Total", "Ready to leave (≥ 9)"], JourneyService.AldretePivot([new AldreteRoundRow { Round = 1, Total = 9 }],
+            new Dictionary<int, string>(), 9).Select(r => r["Criterion"]));
+    }
+
+    [Fact]
+    public void Lab_orders_list_their_tests_by_name()
+    {
+        Assert.Equal("Haemoglobin, Creatinine, K", JourneyService.LabTestNames(
+        [
+            new LabResultRow { LineItemNo = 2, TestCode = "CREAT", TestName = "Creatinine" },
+            new LabResultRow { LineItemNo = 1, TestCode = "HB", TestName = " Haemoglobin " },
+            new LabResultRow { LineItemNo = 3, TestCode = "K" },                              // no name in HIS: the code
+            new LabResultRow { LineItemNo = 4, TestCode = "HB", TestName = "Haemoglobin" },   // listed once
+        ]));
+        Assert.Null(JourneyService.LabTestNames([]));
+    }
+
+    [Fact]
+    public void Post_op_readings_are_a_pivot_with_the_times_across()
+    {
+        var at = new DateTime(2026, 12, 8, 14, 0, 0);
+        var rows = JourneyService.VitalsPivot(
+        [
+            (new JourneyVitalRow { Systolic = 120, Diastolic = 80, Pulse = 72, Nurse = "Ann" }, at),
+            (new JourneyVitalRow { Pulse = 76, Spo2 = 98, Nurse = "Ann" }, at.AddHours(2)),
+        ]);
+        Assert.Equal(["Type", "08 Dec 14:00", "08 Dec 16:00"], rows[0].Keys);
+        Assert.Equal(["Nurse", "BP", "Pulse", "SpO₂"], rows.Select(r => r["Type"]));   // measures never read are left out
+        Assert.Equal(["120/80", null], new[] { rows[1]["08 Dec 14:00"], rows[1]["08 Dec 16:00"] });
+        Assert.Equal(["72", "76"], new[] { rows[2]["08 Dec 14:00"], rows[2]["08 Dec 16:00"] });
     }
 
     [Fact]

@@ -63,16 +63,17 @@ public sealed class PatientListServiceTests
         Assert.Equal(OrFlow.Steps.Select(s => s.Id), p.Stages.Select(s => s.Id));
         Assert.Equal("done", Stage(p, "admission-request").Status);   // procedure scheduled
         Assert.Equal("pending", Stage(p, "coordinator").Status);       // labs awaiting results, no anaesthesia appointment
-        Assert.Equal("pending", Stage(p, "booking-confirmed").Status); // not yet confirmed
+        Assert.Equal("pending", Stage(p, "admission-booking").Status); // not admitted, OR not yet confirmed
+        Assert.Contains("not yet confirmed", Stage(p, "admission-booking").Detail);
         Assert.Equal("missing", Stage(p, "anaesthesia-eval").Status);
-        Assert.Equal("missing", Stage(p, "intra-op").Status);
+        Assert.Equal("missing", Stage(p, "or").Status);
         Assert.Equal("coordinator", p.WaitingStep); // the first step held up, not the next one due
         Assert.Contains("1 lab order(s) awaiting results", p.WaitText);
         Assert.Equal("Fatima Sample", p.PatientName);
     }
 
     [Fact]
-    public async Task After_surgery_waits_on_recovery_then_the_ward_handover()
+    public async Task After_surgery_waits_in_the_operation_room_until_recovery_is_done_then_on_the_ward_handover()
     {
         var op = Now.Date.AddDays(-1);
         var f = new Fake();
@@ -86,18 +87,19 @@ public sealed class PatientListServiceTests
         });
         var list = await Build(f, "in-hospital");
         var p = Assert.Single(list.Patients);
-        Assert.Equal("done", Stage(p, "intra-op").Status);
+        Assert.Equal("done", Stage(p, "or").Status); // out of theatre, no recovery record: the patient moves on
+        Assert.Contains("recovery not recorded", Stage(p, "or").Detail);
         Assert.Equal("done", Stage(p, "anaesthesia-eval").Status);
-        Assert.Equal("missing", Stage(p, "recovery").Status);
         Assert.Equal("pending", Stage(p, "ward-handover").Status);
         Assert.Equal("ward-handover", p.WaitingStep);
         Assert.True(p.WaitHours > 0);
 
         f.Details.Add(new PatientDetailRow { ReservationId = 2, HasRecovery = true, RecoveryScore = 8, RecoveryOn = op.AddHours(10.5) });
         p = Assert.Single((await Build(f, "in-hospital")).Patients);
-        Assert.Equal("pending", Stage(p, "recovery").Status);
-        Assert.Equal("recovery", p.WaitingStep);
-        Assert.Contains("discharge criteria not yet met", p.WaitText);
+        Assert.Equal("pending", Stage(p, "or").Status);
+        Assert.Equal("or", p.WaitingStep);
+        Assert.Contains("aldrete 8, below 9", p.WaitText);
+        Assert.Equal(1, PatientListService.Milestones([p], Now).Single(m => m.Id == "operated").Reached); // in recovery: operated
     }
 
     private static StageMarker Stage(PatientRow p, string id) => p.Stages.Single(s => s.Id == id);
@@ -215,8 +217,8 @@ public sealed class PatientListServiceTests
         var rows = new[]
         {
             // Operated, claim approved, waiting on the ward handover.
-            Row("ward-handover", "approved", M("admission-request", "done"), M("coordinator", "done"), M("anaesthesia-eval", "done"), M("admitted", "done"),
-                M("booking-confirmed", "done"), M("intra-op", "done"), M("ward-handover", "pending")),
+            Row("ward-handover", "approved", M("admission-request", "done"), M("coordinator", "done"), M("anaesthesia-eval", "done"), M("admission-booking", "done"),
+                M("or", "done"), M("ward-handover", "pending")),
             // Claim rejected: held at the coordinator.
             Row("coordinator", "requested", M("admission-request", "done"), M("coordinator", "pending", "Rejected by the insurer"), M("anaesthesia-eval", "missing")),
             // Unfit: held at the anaesthesia evaluation, claim approved.
@@ -224,7 +226,7 @@ public sealed class PatientListServiceTests
         };
         var m = PatientListService.Milestones(rows.Append(
             // Operated with its times out of order: a warning on a done step holds nobody up.
-            Row(null, "cash", M("admission-request", "done"), M("intra-op", "done", "Anaesthesia start is before room time in"))).ToArray(), Now);
+            Row(null, "cash", M("admission-request", "done"), M("or", "done", "Anaesthesia start is before room time in"))).ToArray(), Now);
         Assert.Equal(0, m.Single(x => x.Id == "operated").Held);
         Assert.Equal(["planned", "requested", "claim", "anaesthesia", "admitted", "ot-reserved", "operated", "on-ward"], m.Select(x => x.Id));
         Assert.True(m.Count <= 8);
@@ -260,12 +262,12 @@ public sealed class PatientListServiceTests
         static PatientRow Row(DateTime? orDate, params StageMarker[] stages) => new(1, 1, 0, 1, null, null, null, null, null, null, orDate, null, null, false,
             stages, null, null, null, false, null);
         var today = Now.Date;
-        Assert.Equal("completed", PatientListService.Phase(Row(today.AddDays(-3), M("intra-op", "done"), M("ward-handover", "done")), Now));
-        Assert.Equal("ongoing", PatientListService.Phase(Row(today.AddDays(-3), M("intra-op", "done"), M("ward-handover", "pending")), Now));
-        Assert.Equal("ongoing", PatientListService.Phase(Row(today, M("intra-op", "pending"), M("ward-handover", "missing")), Now)); // in surgery
-        Assert.Equal("overdue", PatientListService.Phase(Row(today.AddDays(-1), M("intra-op", "missing")), Now));
-        Assert.Equal("upcoming", PatientListService.Phase(Row(today, M("intra-op", "missing")), Now));          // later today
-        Assert.Equal("upcoming", PatientListService.Phase(Row(today.AddDays(5), M("intra-op", "missing")), Now));
+        Assert.Equal("completed", PatientListService.Phase(Row(today.AddDays(-3), M("or", "done"), M("ward-handover", "done")), Now));
+        Assert.Equal("ongoing", PatientListService.Phase(Row(today.AddDays(-3), M("or", "done"), M("ward-handover", "pending")), Now));
+        Assert.Equal("ongoing", PatientListService.Phase(Row(today, M("or", "pending"), M("ward-handover", "missing")), Now)); // in surgery
+        Assert.Equal("overdue", PatientListService.Phase(Row(today.AddDays(-1), M("or", "missing")), Now));
+        Assert.Equal("upcoming", PatientListService.Phase(Row(today, M("or", "missing")), Now));          // later today
+        Assert.Equal("upcoming", PatientListService.Phase(Row(today.AddDays(5), M("or", "missing")), Now));
     }
 
     [Fact]
@@ -287,6 +289,30 @@ public sealed class PatientListServiceTests
         var overdue = await Service(f).BuildAsync(Doctor, from, to, "all", null, null, null, null, 1, 10, Now, CancellationToken.None, openFirst: true, phase: "overdue");
         Assert.Equal([1], overdue.Patients.Select(p => p.ReservationId));
         Assert.Equal(3, overdue.Milestones!.Single(m => m.Id == "planned").Reached); // the tiles still count everyone
+    }
+
+    [Fact]
+    public async Task Cancelled_surgeries_are_a_part_of_Planned_outside_its_number_and_out_of_every_other_list()
+    {
+        var f = new Fake();
+        f.Rows.Add(new PatientListRow { ReservationId = 1, AdmissionRequestNo = 11, PatientType = 1, PatientId = 1, OperationDate = Now.Date.AddDays(2), TimeStart = "09:00" });
+        f.Rows.Add(new PatientListRow { ReservationId = 2, AdmissionRequestNo = 12, PatientType = 1, PatientId = 2, OperationDate = Now.Date.AddDays(3), TimeStart = "09:00", Cancelled = true });
+        var from = new DateOnly(2026, 11, 7);
+        var to = new DateOnly(2026, 12, 20);
+        var all = await Service(f).BuildAsync(Doctor, from, to, "all", null, null, null, null, 1, 10, Now, CancellationToken.None, openFirst: true);
+        var planned = all.Milestones!.Single(m => m.Id == "planned");
+        Assert.Equal(1, planned.Reached);
+        Assert.Equal(1, planned.Phases!.Single(p => p.Id == "cancelled").Count);
+        Assert.Equal([1], all.Patients.Select(p => p.ReservationId));
+        Assert.All(all.Milestones!.Where(m => m.Id != "planned"), m => Assert.Equal(1, m.Total));
+
+        var cancelled = await Service(f).BuildAsync(Doctor, from, to, "all", null, null, null, null, 1, 10, Now, CancellationToken.None,
+            openFirst: true, part: "planned:cancelled");
+        Assert.Equal([2], cancelled.Patients.Select(p => p.ReservationId));
+        Assert.True(cancelled.Patients[0].Cancelled);
+
+        var patientsPage = await Service(f).BuildAsync(Doctor, from, to, "all", null, null, null, null, 1, 10, Now, CancellationToken.None);
+        Assert.Equal([1], patientsPage.Patients.Select(p => p.ReservationId)); // the Patients page leaves them out
     }
 
     [Fact]

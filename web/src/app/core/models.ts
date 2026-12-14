@@ -161,6 +161,8 @@ export interface PatientRow {
   waitHours: number | null;
   waitWarning: boolean;
   currentStage: string | null;
+  /** A cancelled reservation: only listed under the Planned tile's cancelled part. */
+  cancelled: boolean;
   /** As the journey header shows them; filled for the rows on the page. */
   details: PatientDetails | null;
 }

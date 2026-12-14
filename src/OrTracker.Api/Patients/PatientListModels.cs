@@ -36,6 +36,12 @@ public sealed record PatientRow(
 {
     public PatientDetails? Details { get; init; }
 
+    /// <summary>The status of each part of a merged step (OrFlow part ids: admission, booking, theatre), for the tiles that count one part.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public IReadOnlyDictionary<string, string>? Parts { get; init; }
+
+    /// <summary>The reservation was cancelled: only in the list of the Planned tile's cancelled part.</summary>
+    public bool Cancelled { get; init; }
+
     /// <summary>Where the claim stands, for the Claims tile: cash, requested, approved or not-requested (<see cref="PatientListService.ClaimState"/>).</summary>
     [System.Text.Json.Serialization.JsonIgnore] public string Claim { get; init; } = "not-requested";
 }

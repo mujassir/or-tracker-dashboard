@@ -7,6 +7,7 @@ import { toApiError } from '../core/auth';
 import { Journey, JourneyStep, StageStatus } from '../core/models';
 import { Viewing } from '../core/viewing';
 import { fmtDate, fmtDateTime } from '../shared/format';
+import { OrTimes } from '../shared/or-times';
 import { StageStrip, StripStage } from '../shared/stage-strip';
 
 /** Where the chosen journey view (list or wizard) is kept between visits. */
@@ -16,7 +17,7 @@ const VIEW_KEY = 'ortracker.journeyView';
 @Component({
   selector: 'v-journey',
   host: { '[class.wiz-fill]': "view() === 'wizard' && !!data()" },
-  imports: [RouterLink, StageStrip, NgTemplateOutlet],
+  imports: [RouterLink, StageStrip, OrTimes, NgTemplateOutlet],
   template: `
     @if (!viewing.doctor()) {
       <div class="card"><p class="notice warn">Pick a doctor on the <a routerLink="/doctors">Doctors</a> page first.</p></div>
@@ -48,7 +49,10 @@ const VIEW_KEY = 'ortracker.journeyView';
           </header>
 
           <section class="card wizard" aria-labelledby="h-wiz">
-            <v-stage-strip [stages]="wizardStages()" [interactive]="true" [selected]="wizStep()?.id ?? null" (pick)="wizGo($event)" />
+            <!-- Kept in view under the top bar while the step below scrolls, as the list view's journey graph is. -->
+            <div class="wiz-strip">
+              <v-stage-strip [stages]="wizardStages()" [interactive]="true" [selected]="wizStep()?.id ?? null" (pick)="wizGo($event)" />
+            </div>
             @if (wizStep(); as w) {
               <div class="wiz-head" [class]="w.status">
                 <span class="num" aria-hidden="true">{{ w.step?.number ?? '' }}</span>
@@ -56,7 +60,7 @@ const VIEW_KEY = 'ortracker.journeyView';
                   <h2 id="h-wiz">{{ w.title }}</h2>
                   @if (w.step; as s) {
                     @if (s.warning) { <span class="chip bad">{{ s.warning }}</span> }
-                    <span>
+                    <span class="status-line">
                       @if (s.status === 'missing') { <span class="chip warn">{{ s.missingMessage }}</span> }
                       @else if (s.status === 'pending') { <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span> }
                       @else { <span class="chip good">Done</span> <span class="muted">{{ s.what || 'Recorded in HIS' }}</span> }
@@ -79,7 +83,7 @@ const VIEW_KEY = 'ortracker.journeyView';
                         <span class="po-dot" aria-hidden="true"></span>
                         <div class="body">
                           <h3 [id]="'po-' + s.id">{{ s.title }}</h3>
-                          <span>
+                          <span class="status-line">
                             @if (s.status === 'missing') { <span class="chip warn">{{ s.missingMessage }}</span> }
                             @else if (s.status === 'pending') { <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span> }
                             @else { <span class="chip good">Done</span> <span class="muted">{{ s.what || 'Recorded in HIS' }}</span> }
@@ -145,13 +149,15 @@ const VIEW_KEY = 'ortracker.journeyView';
                 <span class="body">
                   <strong>{{ s.title }}</strong>
                   @if (s.warning) { <span class="chip bad">{{ s.warning }}</span> }
-                  @if (s.status === 'missing') {
-                    <span class="chip warn">{{ s.missingMessage }}</span>
-                  } @else if (s.status === 'pending') {
-                    <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span>
-                  } @else {
-                    <span class="muted">{{ s.what || 'Recorded in HIS' }}</span>
-                  }
+                  <span class="status-line">
+                    @if (s.status === 'missing') {
+                      <span class="chip warn">{{ s.missingMessage }}</span>
+                    } @else if (s.status === 'pending') {
+                      <span class="chip info">Pending</span> <span class="muted">{{ s.what }}</span>
+                    } @else {
+                      <span class="muted">{{ s.what || 'Recorded in HIS' }}</span>
+                    }
+                  </span>
                   <span class="faint small">@if (s.when) { {{ dateTime(s.when) }} } @if (s.who) { · {{ s.who }} }</span>
                 </span>
                 <span class="chev" aria-hidden="true">{{ openId() === s.id ? '▾' : '▸' }}</span>
@@ -195,6 +201,9 @@ const VIEW_KEY = 'ortracker.journeyView';
     </ng-template>
 
     <ng-template #comparison let-j>
+      @if (j.comparison.length === 0) {
+        <p class="faint">No pre-op or post-op value recorded in HIS for these measures.</p>
+      } @else {
       <div class="table-wrap">
         <table class="data cmp">
           <thead><tr><th>Measure</th><th>Pre-op</th><th></th><th>Post-op</th><th>Change</th></tr></thead>
@@ -202,13 +211,10 @@ const VIEW_KEY = 'ortracker.journeyView';
             @for (c of j.comparison; track c.key) {
               <tr [class.hi]="c.highlight">
                 <td>{{ c.label }} @if (c.unit) { <span class="faint">{{ c.unit }}</span> }</td>
-                <td>{{ c.preValue ?? '—' }}
-                  @if (c.preAt) { <div class="faint small">{{ dateTime(c.preAt) }}</div> }
-                </td>
+                <!-- The value only; when it was taken shows on hover. -->
+                <td [attr.title]="c.preAt ? dateTime(c.preAt) : null">{{ c.preValue ?? '—' }}</td>
                 <td class="arrow" aria-hidden="true">→</td>
-                <td>{{ c.postValue ?? '—' }}
-                  @if (c.postAt) { <div class="faint small">{{ dateTime(c.postAt) }}</div> }
-                </td>
+                <td [attr.title]="c.postAt ? dateTime(c.postAt) : null">{{ c.postValue ?? '—' }}</td>
                 <td [class.up]="c.direction === 'up'" [class.down]="c.direction === 'down'">
                   {{ c.change || c.detail || '—' }}
                 </td>
@@ -217,6 +223,7 @@ const VIEW_KEY = 'ortracker.journeyView';
           </tbody>
         </table>
       </div>
+      }
     </ng-template>
 
     <ng-template #stepDetail let-s>
@@ -230,13 +237,23 @@ const VIEW_KEY = 'ortracker.journeyView';
               }
             </dl>
           }
-          @if (sec.rows?.length) {
+          @if (s.id === 'or' && sec.title === 'Times' && sec.rows?.length) {
+            <!-- The OR times as a journey along the time they took. -->
+            <v-or-times [rows]="sec.rows" />
+          } @else if (sec.rows?.length) {
             <div class="table-wrap">
               <table class="data sec-table">
                 <thead><tr>@for (k of keys(sec.rows[0]); track k) { <th>{{ k }}</th> }</tr></thead>
                 <tbody>
                   @for (row of sec.rows; track $index) {
-                    <tr>@for (k of keys(row); track k) { <td>{{ row[k] || '—' }}</td> }</tr>
+                    <tr>@for (k of keys(row); track k) {
+                      <td [class.long]="(row[k]?.length ?? 0) > 40" [class.date]="isDate(row[k])">
+                        <!-- A checklist answer as a tag: Yes green, No red. -->
+                        @if (row[k] === 'Yes') { <span class="chip good">Yes</span> }
+                        @else if (row[k] === 'No') { <span class="chip bad">No</span> }
+                        @else { {{ row[k] || '—' }} }
+                      </td>
+                    }</tr>
                   }
                 </tbody>
               </table>
@@ -263,6 +280,8 @@ const VIEW_KEY = 'ortracker.journeyView';
     .pt-name { margin: 0; font-size: 17px; }
     .proc.sm { margin: 0; padding: 1px 8px; font-size: 12.5px; }
     .wizard { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+    .wiz-strip { position: sticky; top: var(--ctx-h, 63px); z-index: 5; margin: -20px -22px 0; padding: 16px 22px 8px;
+                 background: var(--surface-solid); border-radius: var(--radius) var(--radius) 0 0; box-shadow: 0 8px 18px -12px rgba(15, 23, 42, .35); }
     .wiz-head { display: grid; grid-template-columns: 36px 1fr; gap: 12px; align-items: start; padding-top: 12px; border-top: 1px solid var(--border); }
     .wiz-head h2 { margin: 0; }
     .wiz-head.missing .num { background: var(--surface-2); color: var(--text-3); }
@@ -330,12 +349,19 @@ const VIEW_KEY = 'ortracker.journeyView';
     .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     /* A warning chip (unfit, checklist No) is as wide as its text, not the column. */
     .body > .chip { align-self: flex-start; max-width: 100%; white-space: normal; }
+    /* A step's status chip and its summary on one line, apart (Angular drops the space between them); the summary wraps under it. */
+    .status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+    .status-line > .chip { flex: none; }
+    .status-line > .muted { min-width: 0; }
     .chev { color: var(--text-3); padding-top: 4px; }
     .detail { padding: 0 16px 16px 64px; display: grid; gap: 14px; border-top: 1px solid var(--border); }
     .block h3 { margin: 12px 0 8px; }
     /* A wide table (the intra-op monitoring pivot, one column a time) scrolls sideways with its first column kept in view. */
     .sec-table th:first-child, .sec-table td:first-child { position: sticky; left: 0; white-space: nowrap; box-shadow: 1px 0 0 var(--border); }
     .sec-table th:first-child { z-index: 2; }
+    /* A date and time stays on one line (it wraps badly at its hyphens); long text (test lists, findings) gets room to read. */
+    .sec-table td.date { white-space: nowrap; }
+    .sec-table td.long { min-width: 200px; white-space: normal; } /* also a long first column (checklist item text) */
     .sec-table td:first-child { z-index: 1; background: var(--surface-solid); font-weight: 600; }
     @media (max-width: 640px) {
       .detail { padding-left: 16px; }
@@ -484,6 +510,9 @@ export class JourneyPage {
   }
 
   keys = (row: Record<string, string | null>) => Object.keys(row);
+
+  /** A table cell holding a date (yyyy-MM-dd, with or without a time), kept on one line. */
+  isDate = (v: string | null | undefined) => !!v && /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(v);
   date = (v: string | null) => fmtDate(v, true);
   dateTime = fmtDateTime;
   /** "030202 - Arthroscopic meniscectomy; ..." (code - name, as HIS lists them) into code and name. */

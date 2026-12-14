@@ -40,8 +40,17 @@ public sealed class JourneyOptions
     /// <summary>Labels of INP_OTReservation.AnesthesiaType (shared with the dashboard when configured there).</summary>
     public Dictionary<int, string> AnesthesiaTypes { get; set; } = [];
 
-    /// <summary>The Aldrete score at or above which the patient meets the discharge criteria from recovery (step 10).</summary>
+    /// <summary>The Aldrete score at or above which the patient meets the discharge criteria from recovery (the Operation Room step).</summary>
     public int AldreteDischargeMin { get; set; } = 9;
+
+    /// <summary>
+    /// Names of the Aldrete criteria by INP_RecoveryRoomAldreteScore.ScoreTypeID (each scored 0–2). The default is the modified
+    /// Aldrete score's usual order; HIS names them on its screen, not in a table, so confirm the order with the HIS team.
+    /// </summary>
+    public Dictionary<int, string> AldreteCriteria { get; set; } = new()
+    {
+        [1] = "Activity", [2] = "Respiration", [3] = "Circulation (BP)", [4] = "Consciousness", [5] = "Oxygen saturation",
+    };
 
     /// <summary>
     /// HIS_PreOperativeCheckList.LineItemID of the patient identity check (wristband / ID verified) at OR reception (step 6).

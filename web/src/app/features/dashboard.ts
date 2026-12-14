@@ -79,20 +79,18 @@ type SectionKey = 'patients';
                       <span class="faint">{{ m.label }}</span>
                       <strong class="val">{{ m.reached }}@if (m.stage) { <span class="of">of {{ m.total }}</span> }</strong>
                     </button>
-                    @if (allDone(m)) {
-                      <span class="small all-done">All done</span>
-                    } @else {
-                      <span class="small phases">
-                        <!-- Parts with nobody in them are left out (one still picked stays, to unpick it). -->
-                        @for (ph of phases; track ph.id) {
-                          @if (ph.count > 0 || isPart(m, ph)) {
-                            <button type="button" class="phase" [class]="ph.id" [class.on]="isPart(m, ph)"
-                                    [attr.aria-pressed]="isPart(m, ph)" [attr.title]="ph.hint + '. Click: just these patients.'" (click)="pickPart(m, ph)">
-                              {{ ph.count }} {{ ph.label }}</button>
-                          }
+                    <span class="small phases">
+                      <!-- All done: the done parts give way to "All done"; a part outside the number (cancelled) still shows. -->
+                      @if (allDone(m)) { <span class="all-done">All done</span> }
+                      <!-- Parts with nobody in them are left out (one still picked stays, to unpick it). -->
+                      @for (ph of phases; track ph.id) {
+                        @if ((ph.count > 0 || isPart(m, ph)) && (!allDone(m) || ph.id === 'cancelled')) {
+                          <button type="button" class="phase" [class]="ph.id" [class.on]="isPart(m, ph)"
+                                  [attr.aria-pressed]="isPart(m, ph)" [attr.title]="ph.hint + '. Click: just these patients.'" (click)="pickPart(m, ph)">
+                            {{ ph.count }} {{ ph.label }}</button>
                         }
-                      </span>
-                    }
+                      }
+                    </span>
                   </div>
                 } @else {
                 <button type="button" class="stat tile" [class.on]="isOn(m)" [class.alert]="m.held > 0" [attr.aria-pressed]="isOn(m)"
@@ -128,6 +126,7 @@ type SectionKey = 'patients';
                       (click)="open(p)" (keyup.enter)="open(p)">
                     <div class="who">
                       <strong>{{ p.patientName || 'Patient ' + p.patientId }}</strong>
+                      @if (p.cancelled) { <span class="chip bad">Cancelled</span> }
                       @if (p.emergency) { <span class="chip bad">Emergency</span> }
                       <span class="faint small">MRN {{ p.mrn || p.patientId }}@if (p.ageYears !== null || p.sex) { · {{ p.ageYears ?? '—' }}{{ p.sex ? ', ' + p.sex : '' }} }</span>
                       <span class="proc small">{{ firstProcedure(p) }}</span>
@@ -135,7 +134,7 @@ type SectionKey = 'patients';
                     </div>
                     <div class="graph">
                       <v-stage-strip [stages]="p.stages" />
-                      @if (p.waitText) { <span class="wait small" [class.late]="p.waitWarning">{{ p.waitText }}</span> }
+                      @if (p.waitText && !p.cancelled) { <span class="wait small" [class.late]="p.waitWarning">{{ p.waitText }}</span> }
                     </div>
                   </li>
                 }
@@ -191,6 +190,8 @@ type SectionKey = 'patients';
     .phase.overdue { color: var(--bad); }
     .phase.ongoing { color: var(--warn); }
     .phase.completed { color: var(--good); }
+    .phase.cancelled { color: var(--text-2); }
+    .phase.cancelled.on { background: var(--text-2); border-color: var(--text-2); }
     .phase.done { color: var(--good); }
     .phase.held { color: var(--bad); }
     .phase.pending { color: var(--warn); }

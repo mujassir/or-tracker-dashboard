@@ -31,6 +31,7 @@ public static class HisObjects
         "HIS_OperationalReport",
         "HIS_Patient",
         "HIS_PreOperativeCheckList",
+        "HIS_PreOperativeCheckListSupport",
         "HIS_Procedure",
         "HIS_RadReport",
         "HIS_ProcedureCategory",

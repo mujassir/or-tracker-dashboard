@@ -267,6 +267,18 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
     # Anaesthesia evaluation results (His_PreAnesthesiaII.EvaluationResult): HIS parameter group 1, type 143. Labels made up.
     for code, name in EVAL_RESULTS.items():
         add("STP_Parameter", ParameterGroup=1, ParameterType=143, ParameterCode=code, Description=name, DescriptionN=name)
+    # The pre-op checklist's items (HIS_PreOperativeCheckList.LineItemID = SrNo), with their group. Wording made up; item 1 is the
+    # patient ID check (Journey:IdVerificationItemIds).
+    for no, header, item in [
+        (1, "Patient identification", "Patient identity confirmed, ID band on"),
+        (2, "Consent", "Surgical and anaesthesia consent signed"),
+        (3, "Preparation", "NPO status, site marking and pre-op orders checked"),
+        (4, "Preparation", "Jewellery, dentures and prosthesis removed"),
+        (5, "Investigations", "Lab and radiology reports with the file"),
+    ]:
+        add("HIS_PreOperativeCheckListSupport", SrNo=no, CheckList=item, IsYes=1, Comments="", OperativeCheckListType=1,
+            CheckListHeaderID={"Patient identification": 1, "Consent": 2, "Preparation": 3, "Investigations": 4}[header],
+            CheckListHeader=header, IsCommentsMandatory=0, ErrorMessageToDisplay="")
     # HIS books the anaesthesia evaluation as a reservation in this pseudo-theatre (as INP_GetORJourneySummary reads it).
     add("INP_OTMain", OTID=ANAESTHESIA_CLINIC_OT, BuildingID=1, FloorID=1, Description="Anaesthesia clinic", DescriptionN="Anaesthesia clinic", OTtype=2)
 

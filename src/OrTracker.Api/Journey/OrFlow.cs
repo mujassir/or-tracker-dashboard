@@ -6,6 +6,9 @@ namespace OrTracker.Api.Journey;
 /// <summary>
 /// The hospital's Surgical and OR workflow, as the SME shared it (issue #7): the steps, their numbers (the SME's, which skip 9) and
 /// the rule that says whether each is done, pending (started, waiting on something) or missing (nothing in HIS yet).
+/// Two pairs of the SME's steps are one step here: admission (4) and booking confirmation (5) are Admission &amp; OT Booking; intra-procedure
+/// (8) and recovery room (10) are the Operation Room. The steps are numbered in order.
+/// A merged step's parts are kept apart too (<see cref="AdmissionPart"/>, <see cref="BookingPart"/>, <see cref="TheatrePart"/>), for the dashboard tiles that count one part (Admitted, OT reserved, Operated).
 /// The journey page and the patient list both use these ids and rules, so the two always agree.
 /// After these steps the journey page adds the post-op vitals and labs (<see cref="AfterSteps"/>).
 /// </summary>
@@ -16,21 +19,22 @@ public static class OrFlow
         ("admission-request", 1, "Admission request"),          // clinical details, procedure scheduled (OT booking request)
         ("coordinator", 2, "OR coordinator follow-up"),          // insurance approval, labs and radiology, anaesthesia appointment
         ("anaesthesia-eval", 3, "Anaesthesia evaluation"),      // fit / unfit, consent, NPO
-        ("admitted", 4, "Admission as inpatient"),               // admission details, general consent
-        ("booking-confirmed", 5, "Booking confirmation"),        // OT reservation confirmed
-        ("or-reception", 6, "Ward handover and OR reception"),   // ID check, final pre-op checklist, handover from the ward
-        ("holding", 7, "Holding area / pre-op room"),           // pre-medication, final confirmation with surgeon and anaesthetist
-        ("intra-op", 8, "Intra-procedure"),                      // room in, anaesthesia start, surgery start, anaesthesia end, room out
-        ("recovery", 10, "Recovery room"),                       // vitals, pain and nausea, Aldrete discharge criteria
-        ("ward-handover", 11, "Handover from recovery to ward"), // summary, procedure notes, medications, handover to the ward nurse
+        ("admission-booking", 4, "Admission & OT Booking"),     // admitted with the general consent; OT reservation confirmed
+        ("or-reception", 5, "Ward handover and OR reception"),   // ID check, final pre-op checklist, handover from the ward
+        ("holding", 6, "Holding area / pre-op room"),           // pre-medication, final confirmation with surgeon and anaesthetist
+        ("or", 7, "Operation Room"),                             // theatre (room in to room out), then recovery (Aldrete discharge criteria)
+        ("ward-handover", 8, "Handover from recovery to ward"),  // summary, procedure notes, medications, handover to the ward nurse
     ];
 
     /// <summary>The steps the journey page shows after the OR flow.</summary>
     public static readonly IReadOnlyList<(string Id, int Number, string Label)> AfterSteps =
     [
-        ("postop-vitals", 12, "Post-op vitals"),
-        ("postop-labs", 13, "Post-op labs"),
+        ("postop-vitals", 9, "Post-op vitals"),
+        ("postop-labs", 10, "Post-op labs"),
     ];
+
+    /// <summary>The parts of the merged steps, by part id: admission and booking (Admission &amp; OT Booking), theatre (Operation Room).</summary>
+    public const string AdmissionPart = "admission", BookingPart = "booking", TheatrePart = "theatre";
 
     private static IEnumerable<(string Id, int Number, string Label)> All => Steps.Concat(AfterSteps);
     public static string Label(string id) => All.First(s => s.Id == id).Label;
@@ -117,7 +121,21 @@ public static class OrFlow
     public static string Evaluation(int? resultCode, bool hasForm, bool unfit = false) =>
         unfit ? Pending : resultCode is > 0 ? Done : hasForm ? Pending : Missing;
 
-    // ── 4. Admission as inpatient ─────────────────────────────────────────────────────────────────────────────
+    // ── 4. Admission & OT Booking ─────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Admission &amp; OT Booking from its two parts, which can happen in either order: done when both are (admitted with the general
+    /// consent, OR reservation confirmed); missing when neither has started; else pending, saying what is left.
+    /// </summary>
+    public static (string Status, string Text) AdmissionBooking((string Status, string Text) admission, (string Status, string Text) booking)
+    {
+        var status = Combine(admission.Status, booking.Status);
+        var text = status == Done ? $"{admission.Text} · {booking.Text}"
+            : string.Join(" · ", new[] { admission, booking }.Where(x => x.Status != Done).Select(x => x.Text));
+        return (status, text);
+    }
+
+    // ── Admission as inpatient (part of Admission & OT Booking) ─────────────────────────────────────────────────────────────────────────────
 
     /// <summary>Done when admitted with the general consent; pending when admitted without it.</summary>
     public static (string Status, string Text) Admission(DateTime? admissionDate, bool generalConsent) =>
@@ -125,7 +143,7 @@ public static class OrFlow
         : generalConsent ? (Done, "Admitted, general consent signed")
         : (Pending, "Admitted, general consent not signed");
 
-    // ── 5. Booking confirmation ───────────────────────────────────────────────────────────────────────────────
+    // ── Booking confirmation (part of Admission & OT Booking) ───────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Approval of the OT booking request, from INP_OTBookingRequest.Status (79 requested, 2 active, 4 cancelled, 42 confirmed,
@@ -167,7 +185,7 @@ public static class OrFlow
         return confirmedOn is not null ? (Done, "OR reservation confirmed") : (Pending, "OR reservation not yet confirmed");
     }
 
-    // ── 6. Ward handover and OR reception ─────────────────────────────────────────────────────────────────────
+    // ── 5. Ward handover and OR reception ─────────────────────────────────────────────────────────────────────
 
     /// <summary>Done when the patient arrived in OR or OR reception received the handover; pending when the ward handed over only.</summary>
     public static (string Status, string Text) Reception(DateTime? arrivedOn, DateTime? endorsedOn, DateTime? receivedOn) =>
@@ -175,7 +193,7 @@ public static class OrFlow
         : endorsedOn is not null ? (Pending, "Handed over by the ward, not yet received in OR")
         : (Missing, "Not handed over");
 
-    // ── 7. Holding area ───────────────────────────────────────────────────────────────────────────────────────
+    // ── 6. Holding area ───────────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>Done when surgeon and anaesthetist both confirmed (WHO sign-in); pending when only one did or the pre-induction check is in.</summary>
     public static (string Status, string Text) Holding(bool surgeonConfirmed, bool anaesthetistConfirmed, bool preInduction) =>
@@ -185,7 +203,7 @@ public static class OrFlow
         : preInduction ? (Pending, "Pre-induction check done, final confirmation awaited")
         : (Missing, "Not recorded");
 
-    // ── 8. Intra-procedure ────────────────────────────────────────────────────────────────────────────────────
+    // ── Intra-procedure (part of the Operation Room) ────────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Done at Room Time Out (or, where HIS has no room times, at the end of surgery); pending from the first of the five times;
@@ -213,7 +231,25 @@ public static class OrFlow
         return list;
     }
 
-    // ── 10. Recovery room ─────────────────────────────────────────────────────────────────────────────────────
+    // ── 7. Operation Room: theatre then recovery ──────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The Operation Room step from its two parts: the theatre (<see cref="IntraOp"/>) and the recovery room (<see cref="Recovery"/>).
+    /// Until the patient is out of theatre, the theatre part says where it stands; then the recovery part: pending until the discharge
+    /// criteria are met. Out of theatre with no recovery record counts as done, so the patient moves on to the ward handover.
+    /// </summary>
+    public static (string Status, string Text) OperationRoom((string Status, string Text) theatre, (string Status, string Text) recovery)
+    {
+        if (theatre.Status != Done) return theatre;
+        return recovery.Status switch
+        {
+            Done => (Done, $"{theatre.Text} · {recovery.Text}"),
+            Pending => (Pending, $"{theatre.Text} · {recovery.Text}"),
+            _ => (Done, $"{theatre.Text} · recovery not recorded"),
+        };
+    }
+
+    // ── Recovery room (part of the Operation Room) ─────────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>Done when the discharge criteria are met (Aldrete at or above the minimum); pending while in recovery; missing before.</summary>
     public static (string Status, string Text) Recovery(int? score, int minimum, bool anyRecord) =>
@@ -222,7 +258,7 @@ public static class OrFlow
         : anyRecord ? (Pending, "In recovery, not yet scored")
         : (Missing, "Not recorded");
 
-    // ── 11. Handover from recovery to the ward ────────────────────────────────────────────────────────────────
+    // ── 8. Handover from recovery to the ward ────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Done when the patient was transferred (or handed to a ward nurse) and the procedure notes (operative report) are written;

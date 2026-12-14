@@ -17,7 +17,14 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     /// Every row of one list, built light (strips, no display details), with the list query's rows to build a page in full, and its
     /// theatres; kept for <see cref="PatientListOptions.CacheSeconds"/>.
     /// </summary>
-    private sealed record BuiltList(List<PatientRow> Rows, Dictionary<int, PatientListRow> Source, List<string> Theatres);
+    private sealed record BuiltList(List<PatientRow> Rows, Dictionary<int, PatientListRow> Source, List<string> Theatres)
+    {
+        /// <summary>The rows that are live reservations: everything but the cancelled ones, which only the Planned tile's cancelled part shows.</summary>
+        public List<PatientRow> Live { get; } = Rows.Where(p => !p.Cancelled).ToList();
+    }
+
+    /// <summary>The Planned tile's part for the period's cancelled surgeries (left out of every other count, as on the Doctors page).</summary>
+    public const string CancelledPart = "planned:cancelled";
 
     private readonly PatientListOptions _o = options.Value;
     private readonly JourneyOptions _journey = journey.Value;
@@ -60,7 +67,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         var rows = await q.ListAsync(doctor.DoctorId, queryFrom.ToDateTime(TimeOnly.MinValue),
             queryTo.AddDays(1).ToDateTime(TimeOnly.MinValue), number, ct);
 
-        var theatres = rows.Select(r => Tidy(r.Theatre)).Where(t => t is not null).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t).Cast<string>().ToList();
+        var theatres = rows.Where(r => !r.Cancelled).Select(r => Tidy(r.Theatre)).Where(t => t is not null).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t).Cast<string>().ToList();
 
         // Tabs, theatre and emergency work on the list query's plain columns, so only the page's rows need the heavy reads.
         static DateTime? End(PatientListRow r) => HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd).End;
@@ -81,6 +88,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         if (!heavy)
         {
             var pool = filtered
+                .Where(r => !r.Cancelled)
                 .OrderBy(r => r.OperationDate.Date)
                 .ThenBy(r => HisTime.At(r.OperationDate, r.ActualStart) ?? HisTime.At(r.OperationDate, r.TimeStart) ?? DateTime.MaxValue)
                 .ThenBy(r => r.ReservationId)
@@ -101,12 +109,13 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         // A page size of 0 gives the tiles only (the dashboard shows them before the list).
         async Task<PatientListDto> FromBuilt(BuiltList list)
         {
-            var milestones = openFirst ? Milestones(list.Rows, now) : null;
-            var sorted = list.Rows
+            var milestones = openFirst ? Milestones(list.Live, now, list.Rows.Count - list.Live.Count) : null;
+            var cancelledPart = string.Equals(part?.Trim(), CancelledPart, StringComparison.OrdinalIgnoreCase);
+            var sorted = (cancelledPart ? list.Rows.Where(p => p.Cancelled) : list.Live)
+                .Where(p => cancelledPart || string.IsNullOrWhiteSpace(part) || InPart(p, part.Trim(), now))
                 .Where(p => string.IsNullOrWhiteSpace(phase) || Phase(p, now).Equals(phase.Trim(), StringComparison.OrdinalIgnoreCase))
                 .Where(p => string.IsNullOrWhiteSpace(milestone) || Reached(p, milestone.Trim()))
                 .Where(p => string.IsNullOrWhiteSpace(claim) || p.Claim.Equals(claim.Trim(), StringComparison.OrdinalIgnoreCase))
-                .Where(p => string.IsNullOrWhiteSpace(part) || InPart(p, part.Trim(), now))
                 .Where(p => string.IsNullOrWhiteSpace(stage)
                     || p.CurrentStage?.Equals(stage, StringComparison.OrdinalIgnoreCase) == true
                     || p.Stages.Any(s => s.Id.Equals(stage, StringComparison.OrdinalIgnoreCase) && s.Status is "pending" or "missing"))
@@ -135,7 +144,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     public static string Phase(PatientRow p, DateTime now)
     {
         if (IsComplete(p)) return "completed";
-        var started = p.Stages.Any(s => s.Id == "intra-op" && s.Status != OrFlow.Missing);
+        var started = p.Stages.Any(s => s.Id == "or" && s.Status != OrFlow.Missing);
         if (started) return "ongoing";
         return p.OrDate is { } d && d.Date < now.Date ? "overdue" : "upcoming";
     }
@@ -217,8 +226,10 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         var unfit = OrFlow.IsUnfit(r.EvalResultCode, r.EvalResult);
         var evalStatus = OrFlow.Evaluation(r.EvalResultCode, r.HasEvalForm, unfit);
         var intraOp = OrFlow.IntraOp(d.RoomIn, anaesthesia.Start, surgeryStart, surgeryEnd, anaesthesia.End, d.RoomOut);
+        var operationRoom = OrFlow.OperationRoom(intraOp, OrFlow.Recovery(d.RecoveryScore, _journey.AldreteDischargeMin, d.HasRecovery));
         var surgeryDone = surgeryEnd is not null || d.RoomOut is not null;
         var booking = OrFlow.BookingConfirmation(true, r.ConfirmedOn, r.BookingStatus);
+        var admission = OrFlow.Admission(r.AdmissionDate, d.GeneralConsent);
 
         var stages = new List<StageMarker>
         {
@@ -230,14 +241,15 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             M("anaesthesia-eval", (evalStatus, evalStatus == OrFlow.Done ? r.EvalResult ?? $"Result code {r.EvalResultCode}"
                 : unfit ? $"Unfit: {r.EvalResult}" : evalStatus == OrFlow.Pending ? "Result not recorded" : "Not evaluated"),
                 r.EvalOn, null, unfit ? $"Unfit for surgery: {r.EvalResult}" : null),
-            M("admitted", OrFlow.Admission(r.AdmissionDate, d.GeneralConsent), r.AdmissionDate),
-            M("booking-confirmed", booking.Status == OrFlow.Done ? (booking.Status, $"{Tidy(r.Theatre) ?? "OR"} {r.OperationDate:d MMM} {r.TimeStart}".Trim()) : booking,
-                r.ConfirmedOn ?? r.BookedOn ?? planned ?? r.OperationDate, Tidy(r.Surgeon) ?? r.ConfirmedByName ?? r.BookedByName),
+            M("admission-booking", OrFlow.AdmissionBooking(admission,
+                    booking.Status == OrFlow.Done ? (booking.Status, $"{Tidy(r.Theatre) ?? "OR"} {r.OperationDate:d MMM} {r.TimeStart}".Trim()) : booking),
+                new[] { r.AdmissionDate, r.ConfirmedOn ?? r.BookedOn ?? planned ?? r.OperationDate }.Max(),
+                Tidy(r.Surgeon) ?? r.ConfirmedByName ?? r.BookedByName),
             M("or-reception", OrFlow.Reception(r.ArrivedOn, d.HandedOverOn, d.ReceivedOn), r.ArrivedOn ?? d.ReceivedOn ?? d.HandedOverOn),
             M("holding", OrFlow.Holding(d.SurgeonConfirmedOn is not null, d.AnaesthetistConfirmedOn is not null, d.HasPreInduction),
                 new[] { d.SurgeonConfirmedOn, d.AnaesthetistConfirmedOn }.Max() ?? d.PreInductionOn),
-            M("intra-op", intraOp, intraOp.Status == OrFlow.Done ? d.RoomOut ?? surgeryEnd : surgeryStart ?? anaesthesia.Start ?? d.RoomIn, r.Surgeon),
-            M("recovery", OrFlow.Recovery(d.RecoveryScore, _journey.AldreteDischargeMin, d.HasRecovery), d.RecoveryOn),
+            M("or", operationRoom,
+                intraOp.Status == OrFlow.Done ? d.RecoveryOn ?? d.RoomOut ?? surgeryEnd : surgeryStart ?? anaesthesia.Start ?? d.RoomIn, r.Surgeon),
             M("ward-handover", OrFlow.WardHandover(d.TransferredTo, d.HasWardNurse ? "ward nurse" : null, r.OpReportOn is not null, surgeryDone),
                 d.RecoveryOn ?? r.OpReportOn),
         };
@@ -272,21 +284,31 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             r.OperationDate, surgeryStart ?? planned,
             r.Priority is 1 || r.Emergency ? "Emergency" : r.Priority is 2 ? "Elective" : r.Priority?.ToString(),
             r.Emergency || r.Priority is 1, stages, waiting?.Id, waitText, waitHours, warn, current)
-        { Claim = ClaimState(d.CompanyId is > 0 || kind is not null, kind) };
+        { Claim = ClaimState(d.CompanyId is > 0 || kind is not null, kind), Cancelled = r.Cancelled,
+            Parts = new Dictionary<string, string>
+            {
+                [OrFlow.AdmissionPart] = admission.Status, [OrFlow.BookingPart] = booking.Status, [OrFlow.TheatrePart] = intraOp.Status,
+            },
+        };
     }
 
     /// <summary>
     /// The dashboard's journey funnel over these patients, in journey order: eight milestones of the OR flow (the dashboard shows eight
     /// tiles at most). Reached: the step is done (Claim approved: the insurer's part of the coordinator step). Waiting: the patient's waiting step is this one. Held: the step carries a warning.
     /// </summary>
-    public static IReadOnlyList<JourneyMilestone> Milestones(IReadOnlyList<PatientRow> rows, DateTime now)
+    /// <paramref name="cancelled"/>: the period's cancelled surgeries, a part of the Planned tile that its number leaves out.
+    public static IReadOnlyList<JourneyMilestone> Milestones(IReadOnlyList<PatientRow> rows, DateTime now, int cancelled = 0)
     {
-        int Waiting(string step, Func<PatientRow, bool>? also = null) => rows.Count(p => p.WaitingStep == step && (also?.Invoke(p) ?? true));
+        // A tile that counts one part of a merged step (Operated: the theatre) leaves out the patients whose part is done: a patient in
+        // recovery is operated, not waiting there.
+        static bool PartOpen(string id, PatientRow p) => !MilestoneSteps.TryGetValue(id, out var ms) || ms.Part is null || StatusOf(p, id) != OrFlow.Done;
+        int Waiting(string id, string step) => rows.Count(p => p.WaitingStep == step && PartOpen(id, p));
         // Held up: a warning on a step not done (unfit, claim rejected). A done step with a warning (checklist No) does not hold anyone.
-        int Held(string step) => rows.Count(p => p.Stages.Any(s => s.Id == step && s.Warning is not null && s.Status != OrFlow.Done));
+        int Held(string step, string? id = null) => rows.Count(p => p.Stages.Any(s => s.Id == step && s.Warning is not null && s.Status != OrFlow.Done)
+            && (id is null || PartOpen(id, p)));
         var n = rows.Count;
         JourneyMilestone Step(string id, string label, string step, string hint) =>
-            new(id, label, step, rows.Count(p => Reached(p, id)), Waiting(step), Held(step), n, hint)
+            new(id, label, step, rows.Count(p => Reached(p, id)), Waiting(id, step), Held(step, id), n, hint)
             {
                 Phases = StepParts[id].Select(sp => new JourneyPhase(sp.Id, sp.Label, rows.Count(p => PartOf(p, id, now) == sp.Id), sp.Hint)).ToList(),
             };
@@ -300,6 +322,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                     new("overdue", "overdue", rows.Count(p => Phase(p, now) == "overdue"), "The surgery date has passed and the surgery has not started"),
                     new("ongoing", "ongoing", rows.Count(p => Phase(p, now) == "ongoing"), "In surgery, or operated with the journey not finished (recovery, ward handover)"),
                     new("completed", "completed", rows.Count(p => Phase(p, now) == "completed"), "Back on the ward: the OR journey is over"),
+                    new("cancelled", "cancelled", cancelled, "Surgeries of the period that were cancelled: not counted in Planned"),
                 ],
             },
             Step("requested", "OT requested", "admission-request", "Admission request with the procedure scheduled (OT booking request)"),
@@ -314,9 +337,9 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 ],
             },
             Step("anaesthesia", "Fit for anaesthesia", "anaesthesia-eval", "Anaesthesia evaluation found the patient fit"),
-            Step("admitted", "Admitted", "admitted", "Admitted as inpatient, general consent signed"),
-            Step("ot-reserved", "OT reserved", "booking-confirmed", "The OR reservation is confirmed"),
-            Step("operated", "Operated", "intra-op", "Out of theatre (room time out, or the end of surgery)"),
+            Step("admitted", "Admitted", "admission-booking", "Admitted as inpatient, general consent signed"),
+            Step("ot-reserved", "OT reserved", "admission-booking", "The OR reservation is confirmed"),
+            Step("operated", "Operated", "or", "Out of theatre (room time out, or the end of surgery)"),
             Step("on-ward", "Back on ward", "ward-handover", "Handed over to the ward with the procedure notes"),
         ];
     }
@@ -362,8 +385,9 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             case "planned": return Phase(p, now);
             case "claim": return p.Claim;
         }
-        if (!MilestoneSteps.TryGetValue(tile, out var step)) return "";
-        var s = p.Stages.FirstOrDefault(x => x.Id == step);
+        if (!MilestoneSteps.TryGetValue(tile, out var ms)) return "";
+        if (ms.Part is not null) return StatusOf(p, tile); // a part of a merged step: its own status (no warnings)
+        var s = p.Stages.FirstOrDefault(x => x.Id == ms.Step);
         if (s is null) return "missing";
         if (s.Status == OrFlow.Done) return "done";
         if (s.Warning is not null && StepParts.TryGetValue(tile, out var parts) && parts.Any(x => x.Id == "held")) return "held";
@@ -378,18 +402,32 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     }
 
     /// <summary>The OR flow step of each dashboard milestone; Claim approved is the insurer's part of the coordinator step.</summary>
-    public static readonly IReadOnlyDictionary<string, string> MilestoneSteps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    /// Admitted, OT reserved and Operated count one part of a merged step (OrFlow.AdmissionPart, BookingPart, TheatrePart).
+    public static readonly IReadOnlyDictionary<string, (string Step, string? Part)> MilestoneSteps =
+        new Dictionary<string, (string Step, string? Part)>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["requested"] = ("admission-request", null), ["claim"] = ("coordinator", null), ["anaesthesia"] = ("anaesthesia-eval", null),
+            ["admitted"] = ("admission-booking", OrFlow.AdmissionPart), ["ot-reserved"] = ("admission-booking", OrFlow.BookingPart),
+            ["operated"] = ("or", OrFlow.TheatrePart), ["on-ward"] = ("ward-handover", null),
+        };
+
+    /// <summary>
+    /// Where the patient stands on a milestone tile's step, or on its part of a merged step (the part's status; the step's when the row
+    /// carries no parts).
+    /// </summary>
+    public static string StatusOf(PatientRow p, string tile)
     {
-        ["requested"] = "admission-request", ["claim"] = "coordinator", ["anaesthesia"] = "anaesthesia-eval", ["admitted"] = "admitted",
-        ["ot-reserved"] = "booking-confirmed", ["operated"] = "intra-op", ["on-ward"] = "ward-handover",
-    };
+        if (!MilestoneSteps.TryGetValue(tile, out var ms)) return OrFlow.Missing;
+        if (ms.Part is not null && p.Parts?.TryGetValue(ms.Part, out var part) == true) return part;
+        return p.Stages.FirstOrDefault(s => s.Id == ms.Step)?.Status ?? OrFlow.Missing;
+    }
 
     /// <summary>Whether the patient is counted by a milestone tile: Planned counts everyone, Claim approved the claim, the rest their step done.</summary>
     public static bool Reached(PatientRow p, string milestone) => milestone.ToLowerInvariant() switch
     {
         "planned" => true,
         "claim" => true, // the Claims tile counts everyone; its parts split them
-        var id => MilestoneSteps.TryGetValue(id, out var step) && p.Stages.Any(s => s.Id == step && s.Status == OrFlow.Done),
+        var id => MilestoneSteps.ContainsKey(id) && StatusOf(p, id) == OrFlow.Done,
     };
 
     private static string? BuildWaitText(StageMarker? lastDone, StageMarker? waiting, double? waitHours)
@@ -409,12 +447,10 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         "admission-request" => "procedure not yet scheduled",
         "coordinator" => (waiting.Detail ?? "coordinator follow-up pending").ToLowerInvariant(),
         "anaesthesia-eval" => waiting.Warning is not null ? "patient found unfit for surgery" : "anaesthesia evaluation result awaited",
-        "admitted" => "general consent not signed",
-        "booking-confirmed" => "OR not yet confirmed",
+        "admission-booking" => (waiting.Detail ?? "admission or OR confirmation pending").ToLowerInvariant(),
         "or-reception" => "not yet received in OR",
         "holding" => "final confirmation awaited",
-        "intra-op" => (waiting.Detail ?? "in theatre").ToLowerInvariant(),
-        "recovery" => "discharge criteria not yet met",
+        "or" => (waiting.Detail ?? "in the operation room").ToLowerInvariant(),
         "ward-handover" => (waiting.Detail ?? "handover pending").ToLowerInvariant(),
         _ => $"{waiting.Label.ToLowerInvariant()} pending",
     };

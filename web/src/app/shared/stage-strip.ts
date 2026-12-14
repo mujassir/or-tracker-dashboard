@@ -19,12 +19,10 @@ const SHORT: Record<string, string> = {
   'admission-request': 'Request',
   coordinator: 'Coord',
   'anaesthesia-eval': 'Anaes',
-  admitted: 'Admit',
-  'booking-confirmed': 'Confirm',
+  'admission-booking': 'Admit',
   'or-reception': 'Reception',
   holding: 'Holding',
-  'intra-op': 'Theatre',
-  recovery: 'Recovery',
+  or: 'OR',
   'ward-handover': 'Ward',
   postop: 'Post-Op',
 };
@@ -32,7 +30,7 @@ const SHORT: Record<string, string> = {
 const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiting', missing: 'Nothing in HIS yet' };
 
 /**
- * The patient journey graph: the 10 steps of the SME's OR flow as a row of dots (green done, amber waiting, red held up, dashed nothing in HIS yet).
+ * The patient journey graph: the 8 steps of the OR flow (the SME's, with admission and booking as one, theatre and recovery as one) as a row of dots (green done, amber waiting, red held up, dashed nothing in HIS yet).
  * Shown on each patient of the list and on top of the journey screen. Hovering a step bolds its name, rings its dot and shows
  * the step's full name in a tooltip. With `interactive` a dot is a button that emits `pick`.
  */

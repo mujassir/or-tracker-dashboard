@@ -18,12 +18,10 @@ public sealed class PatientListOptions
         ["admission-request"] = 72,  // to schedule the procedure (OT booking request)
         ["coordinator"] = 72,        // insurer, labs and radiology, anaesthesia appointment
         ["anaesthesia-eval"] = 48,
-        ["admitted"] = 24,           // general consent
-        ["booking-confirmed"] = 48,
+        ["admission-booking"] = 48,  // admission with the general consent, OR reservation confirmed
         ["or-reception"] = 4,
         ["holding"] = 2,
-        ["intra-op"] = 6,
-        ["recovery"] = 3,
+        ["or"] = 9,                  // theatre and recovery
         ["ward-handover"] = 24,
     };
 }

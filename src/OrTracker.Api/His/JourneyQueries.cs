@@ -141,6 +141,9 @@ public sealed class JourneyVitalRow
 public sealed class ChecklistRow
 {
     public int LineItemId { get; init; }
+    /// <summary>The item's wording and its group, from HIS_PreOperativeCheckListSupport (SrNo = LineItemID); null when HIS has none.</summary>
+    public string? ItemText { get; init; }
+    public string? ItemGroup { get; init; }
     public string? Comments { get; init; }
     public bool? IsYes { get; init; }
     public DateTime? EndorsedOn { get; init; }
@@ -325,6 +328,12 @@ public sealed class AldreteRoundRow
 {
     public int Round { get; init; }
     public int Total { get; init; }
+    /// <summary>The assessment's score on each criterion, by ScoreTypeID (see JourneyOptions.AldreteCriteria).</summary>
+    public int? Score1 { get; init; }
+    public int? Score2 { get; init; }
+    public int? Score3 { get; init; }
+    public int? Score4 { get; init; }
+    public int? Score5 { get; init; }
     public string? Time { get; init; }
     public DateTime? At { get; init; }
 }
@@ -594,10 +603,13 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
     public Task<IReadOnlyList<ChecklistRow>> PreOpChecklistAsync(int reservationId, CancellationToken ct)
     {
         const string sql = """
-            SELECT c.LineItemID AS LineItemId, c.Comments, CAST(c.IsYes AS bit) AS IsYes,
+            SELECT c.LineItemID AS LineItemId, s.CheckList AS ItemText, s.CheckListHeader AS ItemGroup, c.Comments, CAST(c.IsYes AS bit) AS IsYes,
                    c.EndorsedOn, dbo.fn_GetMemberName(@SetupId, c.EndorsedBy, 0) AS EndorsedBy,
                    c.ReceivedOn, dbo.fn_GetMemberName(@SetupId, c.ReceivedBy, 0) AS ReceivedBy
             FROM dbo.HIS_PreOperativeCheckList c WITH (NOLOCK)
+            -- The item's wording, as the HIS screen shows it (the support table has no setup columns; one row per item number).
+            OUTER APPLY (SELECT TOP 1 x.CheckList, x.CheckListHeader FROM dbo.HIS_PreOperativeCheckListSupport x WITH (NOLOCK)
+                         WHERE x.SrNo = c.LineItemID ORDER BY x.OperativeCheckListType) s
             WHERE c.SetupID = @SetupId AND c.ProjectID = @ProjectId AND c.OTReservationID = @Id AND ISNULL(c.IsActive, 1) = 1
             ORDER BY c.LineItemID
             """;
@@ -897,7 +909,12 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
     public Task<IReadOnlyList<AldreteRoundRow>> AldreteRoundsAsync(int reservationId, CancellationToken ct)
     {
         const string sql = """
-            SELECT a.LineItemNo AS [Round], SUM(CAST(a.Score AS int)) AS Total, MAX(a.[Time]) AS [Time], MAX(a.CreatedOn) AS [At]
+            SELECT a.LineItemNo AS [Round], SUM(CAST(a.Score AS int)) AS Total, MAX(a.[Time]) AS [Time], MAX(a.CreatedOn) AS [At],
+                   MAX(CASE WHEN a.ScoreTypeID = 1 THEN CAST(a.Score AS int) END) AS Score1,
+                   MAX(CASE WHEN a.ScoreTypeID = 2 THEN CAST(a.Score AS int) END) AS Score2,
+                   MAX(CASE WHEN a.ScoreTypeID = 3 THEN CAST(a.Score AS int) END) AS Score3,
+                   MAX(CASE WHEN a.ScoreTypeID = 4 THEN CAST(a.Score AS int) END) AS Score4,
+                   MAX(CASE WHEN a.ScoreTypeID = 5 THEN CAST(a.Score AS int) END) AS Score5
             FROM dbo.INP_RecoveryRoomAldreteScore a WITH (NOLOCK)
             WHERE a.SetupID = @SetupId AND a.ProjectID = @ProjectId AND a.OTReservationID = @Id
             GROUP BY a.LineItemNo
