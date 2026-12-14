@@ -13,7 +13,12 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 - **Dashboard** (`/dashboard`, #1): for the doctor being viewed and the period, eight journey tiles (Planned, split into upcoming / overdue / ongoing / completed, then OT requested, Claims, split into cash / requested / approved / not requested, Fit for anaesthesia, Admitted, OT reserved, Operated, Back on ward: how many reached each, wait there, or are held up), and each patient's journey graph, in-progress journeys first. Every tile splits its patients into clickable parts that add up to its total (a step tile by where they stand on the step, e.g. Operated: operated / in theatre / not yet), or says All done. A tile lists the patients it counts; a part lists just those patients. Coming back to the dashboard shows the last data at once (kept a minute in the browser, refreshed in the background, cleared on sign-out).
 - **Patients** (`/patients`, #3): the doctor's surgical patients, with the journey header's details and where each patient waits in the OR flow.
 - **Missed opportunities** (`/missed`): missed opportunities, see below. The dashboard shows their count above the tiles (can be closed for the day).
-- **Missed by doctor** (`/missed-doctors`): every doctor's missed opportunities in counts, for the same periods: in all, by where they
+- **Loaded ahead:** once signed in, the app loads the Dashboard (tiles and first page) and Missed opportunities of the doctor viewed in
+  the background, on every change of doctor or period and every 5 minutes, so both open at once; data shown is refreshed quietly when
+  older than a minute (dashboard) or 5 minutes (missed). The server logs these requests as `prefetched`, not `viewed`.
+- **Doctors and Missed Summary** (every doctor, not the one viewed): going back to either shows it at once as it was left (search, sort,
+  page, period tab, stage), refreshed quietly when older than a minute (Doctors) or 5 minutes (Missed Summary).
+- **Missed Summary** (`/missed-doctors`, the Admin/Director menu's Missed Opportunities): every doctor's missed opportunities in counts, for the same periods: in all, by where they
   stopped, and by contact with the patient. A doctor's numbers are those of their own Missed opportunities page (a request counts for
   each doctor with a part in it). A stage tile keeps the doctors with requests stopped there; a doctor opens their page on the same period.
 - **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 10 steps of the SME's OR flow (#7) and the steps after surgery, and the pre-op vs post-op comparison.

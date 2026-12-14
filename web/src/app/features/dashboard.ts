@@ -5,6 +5,7 @@ import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { DashboardCache, TilePart } from '../core/dashboard-cache';
+import { MissedStore } from '../core/missed-store';
 import { DashboardHeader, JourneyMilestone, JourneyPhase, MissedOpportunities, PatientList, PatientRow } from '../core/models';
 import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
@@ -329,7 +330,7 @@ export class DashboardPage {
   private router = inject(Router);
   readonly Math = Math;
   page = signal(1);
-  readonly PAGE_SIZE = 10;
+  readonly PAGE_SIZE = DashboardCache.PAGE_SIZE;
 
   hd = () => this.head.data();
   periodText = () => { const h = this.head.data(); return h ? `${h.from} to ${h.to}` : ''; };
@@ -338,10 +339,10 @@ export class DashboardPage {
 
   private readonly all = [this.head, this.patients, this.missed];
   private cache = inject(DashboardCache);
+  private missedStore = inject(MissedStore);
   /** The doctor and period the data is for: the cache's scope. */
   private scope(): string {
-    const r = this.period.range();
-    return `${this.viewing.doctor()?.doctorId}|${r.from}|${r.to}`;
+    return DashboardCache.scope(this.viewing.doctor()?.doctorId, this.period.range());
   }
   /** The funnel tile that filters the list (null: every patient). */
   filter = signal<JourneyMilestone | null>(null);
@@ -392,7 +393,12 @@ export class DashboardPage {
   load(): void {
     this.loadHead();
     this.loadTilesThenList();
-    void this.missed.load(() => this.get<MissedOpportunities>('missed', false));
+    // Missed opportunities (the default period): kept from Missed opportunities or the background preload, shown at once, refreshed quietly.
+    const doctorId = this.viewing.doctor()?.doctorId;
+    if (!doctorId) return;
+    const kept = this.missedStore.cached(doctorId);
+    if (kept) this.missed.show(kept.data);
+    if (!kept?.fresh) void this.missed.load(() => this.missedStore.fetch(doctorId), !!kept);
   }
 
   /**
@@ -401,16 +407,13 @@ export class DashboardPage {
    */
   private loadTilesThenList(): void {
     const scope = this.scope();
-    const key = `tiles|${scope}`;
+    const key = DashboardCache.tilesKey(scope);
     const kept = this.cache.get<JourneyMilestone[]>(key);
     if (kept) this.milestones.set(kept.data);
     if (kept?.fresh) { this.reload('patients'); return; }
-    this.get<PatientList>('patients', true, { tab: 'all', openFirst: 'true', page: 1, pageSize: 0 })
-      .then(pl => {
-        if (!pl.milestones) return;
-        this.cache.set(key, pl.milestones);
-        if (this.scope() === scope) this.milestones.set(pl.milestones); // not after a switch to another doctor or period
-      })
+    this.cache.fetchOnce(key, () => this.get<PatientList>('patients', true, { tab: 'all', openFirst: 'true', page: 1, pageSize: 0 })
+      .then(pl => { if (!pl.milestones) throw new Error('No tiles.'); return pl.milestones; }))
+      .then(ms => { if (this.scope() === scope) this.milestones.set(ms); }) // not after a switch to another doctor or period
       .catch(() => { /* the list's request shows the error */ })
       .finally(() => { if (this.scope() === scope) this.reload('patients'); });
   }
@@ -420,7 +423,7 @@ export class DashboardPage {
    * dashboard view from this request.
    */
   private loadHead(): void {
-    const key = `head|${this.scope()}`;
+    const key = DashboardCache.headKey(this.scope());
     const kept = this.cache.get<DashboardHeader>(key);
     if (kept) this.head.show(kept.data);
     void this.head.load(() => this.get<DashboardHeader>('dashboard', true), !!kept)
@@ -436,7 +439,7 @@ export class DashboardPage {
         const partParam: Record<string, string> = part ? { part: `${part.tile}:${part.id}` } : {};
         const page = this.page();
         // Kept from earlier: shown at once; asked for again in the background only once it is older than a minute.
-        const key = `patients|${this.scope()}|${milestone ?? ''}|${part ? part.tile + ':' + part.id : ''}|${page}`;
+        const key = DashboardCache.listKey(this.scope(), milestone, part ? `${part.tile}:${part.id}` : null, page);
         const kept = this.cache.get<PatientList>(key);
         if (kept) {
           this.patients.show(kept.data);
@@ -444,12 +447,8 @@ export class DashboardPage {
           if (kept.fresh) break;
         }
         // In-progress journeys first; the answer carries the funnel of every patient in the period (the tiles).
-        void this.patients.load(async () => {
-          const pl = await this.get<PatientList>('patients', true,
-            { tab: 'all', openFirst: 'true', page, pageSize: this.PAGE_SIZE, ...(milestone ? { milestone } : {}), ...partParam });
-          this.cache.set(key, pl);
-          return pl;
-        }, !!kept).then(pl => { if (pl?.milestones) this.milestones.set(pl.milestones); }); // only a load still current
+        void this.patients.load(() => this.cache.fetchOnce(key, () => this.get<PatientList>('patients', true,
+            { tab: 'all', openFirst: 'true', page, pageSize: this.PAGE_SIZE, ...(milestone ? { milestone } : {}), ...partParam })), !!kept).then(pl => { if (pl?.milestones) this.milestones.set(pl.milestones); }); // only a load still current
         break;
       }
     }

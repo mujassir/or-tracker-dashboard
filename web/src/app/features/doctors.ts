@@ -5,10 +5,13 @@ import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { DoctorList, DoctorRow } from '../core/models';
+import { PageCache } from '../core/page-cache';
 import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
 
 type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 'requested' | 'admitted' | 'cancelled' | 'emergency' | 'upcomingOperations';
+/** What the page showed, to come back to it. */
+interface DoctorsView { query: string; applied: string; sort: { key: SortKey; desc: boolean }; page: number; pageSize: number; }
 
 /** Issue #2: every doctor with surgical patients in the period, counted as the Patients list counts them. Pick one to view the app as that doctor. */
 @Component({
@@ -117,6 +120,9 @@ type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 're
 export class DoctorsPage {
   private api = inject(Api);
   private router = inject(Router);
+  private cache = inject(PageCache);
+  /** An answer this young is shown without asking the server again. */
+  private static readonly FRESH_MS = 60_000;
   viewing = inject(Viewing);
 
   period = inject(Period);
@@ -145,6 +151,13 @@ export class DoctorsPage {
 
   /** Loads now and again whenever the period, search, sort or page changes; a new period starts at page 1. */
   constructor() {
+    // Back on the page: the search, sort, page and page size it was left on.
+    const v = this.cache.view<DoctorsView>('doctors');
+    if (v) { this.query.set(v.query); this.applied.set(v.applied); this.sort.set(v.sort); this.page.set(v.page); this.pageSize.set(v.pageSize); }
+    effect(() => {
+      const view: DoctorsView = { query: this.query(), applied: this.applied(), sort: this.sort(), page: this.page(), pageSize: this.pageSize() };
+      untracked(() => this.cache.keepView('doctors', view));
+    });
     let lastRange: unknown = null;
     effect(() => {
       const range = this.period.range();
@@ -155,20 +168,29 @@ export class DoctorsPage {
     });
   }
 
+  /** Kept from earlier (same period, search, sort and page): shown at once, and asked for again quietly once a minute old. */
   async load(): Promise<void> {
     const seq = ++this.seq;
-    this.busy.set(true); this.error.set(null);
     const { key, desc } = this.sort();
+    const params = { ...this.period.range(), q: this.applied(), sort: key, desc, page: this.page(), pageSize: this.pageSize() };
+    const cacheKey = `doctors|${JSON.stringify(params)}`;
+    const kept = this.cache.get<DoctorList>(cacheKey, DoctorsPage.FRESH_MS);
+    this.error.set(null);
+    if (kept) this.show(kept.data);
+    if (kept?.fresh) { this.busy.set(false); return; }
+    this.busy.set(!kept);
     try {
-      const d = await firstValueFrom(this.api.get<DoctorList>('doctors', {
-        ...this.period.range(), q: this.applied(), sort: key, desc, page: this.page(), pageSize: this.pageSize(),
-      }));
+      const d = await this.cache.fetchOnce(cacheKey, () => firstValueFrom(this.api.get<DoctorList>('doctors', params)));
       if (seq !== this.seq) return; // a newer request is on its way
-      this.data.set(d);
-      if (d.page !== this.page()) this.page.set(d.page);
+      this.show(d);
     }
-    catch (e) { if (seq === this.seq) this.error.set(toApiError(e).message); }
+    catch (e) { if (seq === this.seq && !kept) this.error.set(toApiError(e).message); }
     finally { if (seq === this.seq) this.busy.set(false); }
+  }
+
+  private show(d: DoctorList): void {
+    this.data.set(d);
+    if (d.page !== this.page()) this.page.set(d.page);
   }
 
   search(text: string): void {

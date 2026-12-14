@@ -144,7 +144,7 @@ public static class Endpoints
 
         // Patient list with stage strip (issue #3). Admin names the doctor; every view is logged.
         app_.MapGet("/patients", async (int? doctorId, string? from, string? to, string? tab, string? stage, string? theatre,
-            bool? emergency, bool? openFirst, string? phase, string? milestone, string? claim, string? part, string? q, int? page, int? pageSize, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
+            bool? emergency, bool? openFirst, string? phase, string? milestone, string? claim, string? part, string? q, int? page, int? pageSize, bool? prefetch, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
             ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
@@ -167,9 +167,10 @@ public static class Endpoints
             if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
             var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
             var which = string.IsNullOrWhiteSpace(tab) ? "all" : tab.Trim();
+            // prefetch: the app loading the dashboard in the background, before anyone opens it (logged apart, not as a view).
             logs.CreateLogger("OrTracker.Audit").LogInformation(
-                "AUDIT patients viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), tab {Tab}, period {From} to {To}",
-                user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, which, f, t);
+                "AUDIT patients {Action}: user {User} viewing as doctor {DoctorId} ({DoctorName}), tab {Tab}, period {From} to {To}",
+                prefetch == true ? "prefetched" : "viewed", user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, which, f, t);
             if (phase is { Length: > 20 }) throw AppError.Invalid("Unknown phase.");
             if (!string.IsNullOrWhiteSpace(milestone) && milestone.Trim() != "planned" && !PatientListService.MilestoneSteps.ContainsKey(milestone.Trim()))
                 throw AppError.Invalid("Unknown milestone.");
@@ -218,15 +219,15 @@ public static class Endpoints
             return await missed.ByDoctorAsync(days, ct);
         });
 
-        app_.MapGet("/missed", async (int? doctorId, int? days, ClaimsPrincipal user, IDashboardQueries doctors,
+        app_.MapGet("/missed", async (int? doctorId, int? days, bool? prefetch, ClaimsPrincipal user, IDashboardQueries doctors,
             OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
             if (days is < 30 or > 730) throw AppError.Invalid("Look back between 30 and 730 days.");
             var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
             logs.CreateLogger("OrTracker.Audit").LogInformation(
-                "AUDIT missed opportunities viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), {Days} days",
-                user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, days);
+                "AUDIT missed opportunities {Action}: user {User} viewing as doctor {DoctorId} ({DoctorName}), {Days} days",
+                prefetch == true ? "prefetched" : "viewed", user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, days);
             return await missed.BuildAsync(doctor, days, ct);
         });
     }

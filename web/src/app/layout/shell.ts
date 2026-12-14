@@ -4,6 +4,7 @@ import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } fro
 import { filter, map } from 'rxjs';
 import { Auth } from '../core/auth';
 import { Period } from '../core/period';
+import { Preload } from '../core/preload';
 import { Theme } from '../core/theme';
 import { Viewing } from '../core/viewing';
 import { Icon } from '../shared/icon';
@@ -195,6 +196,8 @@ export class Shell {
   private ctx = viewChild<ElementRef<HTMLElement>>('ctx');
 
   constructor() {
+    // Signed in: keep the dashboard and Missed opportunities of the doctor viewed loaded in the background.
+    inject(Preload);
     // The top bar's height as --ctx-h, so a page can pin something just below it (the journey graph). It grows when the bar wraps.
     afterNextRender(() => {
       const el = this.ctx()?.nativeElement;

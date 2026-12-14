@@ -19,7 +19,7 @@ export const routes: Routes = [
       { path: 'patients', component: PatientsPage, title: 'Patients · OR Tracker' },
       { path: 'journey', component: JourneyPage, title: 'Journey · OR Tracker' },
       { path: 'missed', component: MissedPage, title: 'Missed opportunities · OR Tracker' },
-      { path: 'missed-doctors', component: MissedDoctorsPage, title: 'Missed by doctor · OR Tracker' },
+      { path: 'missed-doctors', component: MissedDoctorsPage, title: 'Missed Summary · OR Tracker' },
     ],
   },
   { path: '**', redirectTo: '' },

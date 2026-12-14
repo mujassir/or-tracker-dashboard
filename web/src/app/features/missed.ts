@@ -1,9 +1,8 @@
 import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { firstValueFrom } from 'rxjs';
-import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { MissedCase, MissedOpportunities } from '../core/models';
+import { MissedStore } from '../core/missed-store';
 import { Viewing } from '../core/viewing';
 import { fmtDate, fmtTime } from '../shared/format';
 import { StageStrip } from '../shared/stage-strip';
@@ -204,8 +203,8 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
   `,
 })
 export class MissedPage {
-  private api = inject(Api);
   private router = inject(Router);
+  private store = inject(MissedStore);
   viewing = inject(Viewing);
 
   /** Look back (days of requests). */
@@ -242,7 +241,7 @@ export class MissedPage {
   });
 
   constructor() {
-    // ?days= picks the period tab (Missed by doctor opens a doctor's page on its own period).
+    // ?days= picks the period tab (Missed Summary opens a doctor's page on its own period).
     const fromUrl = Number(inject(ActivatedRoute).snapshot.queryParamMap.get('days'));
     if (this.lookbacks.some(l => l.days === fromUrl)) this.days.set(fromUrl);
     effect(() => {
@@ -268,18 +267,30 @@ export class MissedPage {
     void this.load();
   }
 
+  /**
+   * Kept from an earlier visit, the dashboard or the background preload: shown at once, and asked for again quietly (no loader) once
+   * older than a few minutes. Otherwise loaded with the loader.
+   */
   async load(): Promise<void> {
     const doctor = this.viewing.doctor();
     if (!doctor) return;
     const seq = ++this.seq;
-    this.busy.set(true); this.error.set(null);
+    const days = this.days();
+    const kept = this.store.cached(doctor.doctorId, days);
+    this.error.set(null);
+    if (kept) this.show(kept.data);
+    if (kept?.fresh) { this.busy.set(false); return; }
+    this.busy.set(!kept);
     try {
-      const d = await firstValueFrom(this.api.get<MissedOpportunities>('missed', { doctorId: doctor.doctorId, days: this.days() }));
-      if (seq !== this.seq) return;
-      this.data.set(d);
-      if (this.stage() && !d.stages.some(s => s.id === this.stage() && s.count > 0)) this.stage.set(null);
-    } catch (e) { if (seq === this.seq) this.error.set(toApiError(e).message); }
+      const d = await this.store.fetch(doctor.doctorId, days);
+      if (seq === this.seq) this.show(d);
+    } catch (e) { if (seq === this.seq && !kept) this.error.set(toApiError(e).message); }
     finally { if (seq === this.seq) this.busy.set(false); }
+  }
+
+  private show(d: MissedOpportunities): void {
+    this.data.set(d);
+    if (this.stage() && !d.stages.some(s => s.id === this.stage() && s.count > 0)) this.stage.set(null);
   }
 
   /** The full journey: of the request's OR reservation, else of the request itself (it stopped before the OR). */

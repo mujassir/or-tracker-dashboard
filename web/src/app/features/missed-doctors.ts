@@ -1,16 +1,19 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { MissedByDoctor, MissedDoctorCounts } from '../core/models';
+import { PageCache } from '../core/page-cache';
 import { Viewing } from '../core/viewing';
 import { fmtDate } from '../shared/format';
 
 type SortKey = 'doctorName' | 'total' | 'notContacted' | 'noResponse' | 'responded' | 'emergency' | `stage:${string}`;
+/** What the page showed, to come back to it. */
+interface SummaryView { days: number; stage: string | null; query: string; sort: { key: SortKey; desc: boolean }; }
 
 /**
- * Missed by doctor: every doctor's missed opportunities in counts, as each doctor's own Missed opportunities page counts them, for the
+ * Missed Summary: every doctor's missed opportunities in counts, as each doctor's own Missed opportunities page counts them, for the
  * same periods (1, 3, 6 or 12 months). A stage filters the doctors to those with requests stopped there; a doctor opens their page.
  */
 @Component({
@@ -18,7 +21,7 @@ type SortKey = 'doctorName' | 'total' | 'notContacted' | 'noResponse' | 'respond
   template: `
     <div class="head">
       <div>
-        <h1>Missed by doctor</h1>
+        <h1>Missed Summary</h1>
         <p class="muted">Each doctor's surgery requests that never happened, and nothing is booked ahead, as their Missed opportunities page counts them.</p>
       </div>
       <div class="look">
@@ -151,6 +154,9 @@ type SortKey = 'doctorName' | 'total' | 'notContacted' | 'noResponse' | 'respond
 export class MissedDoctorsPage {
   private api = inject(Api);
   private router = inject(Router);
+  private cache = inject(PageCache);
+  /** An answer this young is shown without asking the server again (the list changes slowly: requests at least 14 days old). */
+  private static readonly FRESH_MS = 5 * 60_000;
   viewing = inject(Viewing);
 
   /** Look back (days of requests), as on Missed opportunities. */
@@ -185,7 +191,16 @@ export class MissedDoctorsPage {
       });
   });
 
-  constructor() { void this.load(); }
+  constructor() {
+    // Back on the page: the period tab, stage, search and sort it was left on.
+    const v = this.cache.view<SummaryView>('missed-doctors');
+    if (v) { this.days.set(v.days); this.stage.set(v.stage); this.query.set(v.query); this.sort.set(v.sort); }
+    effect(() => {
+      const view: SummaryView = { days: this.days(), stage: this.stage(), query: this.query(), sort: this.sort() };
+      untracked(() => this.cache.keepView('missed-doctors', view));
+    });
+    void this.load();
+  }
 
   setDays(n: number): void {
     if (n === this.days()) return;
@@ -193,16 +208,26 @@ export class MissedDoctorsPage {
     void this.load();
   }
 
+  /** Kept from earlier (same period tab): shown at once, and asked for again quietly (no loader) once 5 minutes old. */
   async load(): Promise<void> {
     const seq = ++this.seq;
-    this.busy.set(true); this.error.set(null);
+    const days = this.days();
+    const key = `missed-doctors|${days}`;
+    const kept = this.cache.get<MissedByDoctor>(key, MissedDoctorsPage.FRESH_MS);
+    this.error.set(null);
+    if (kept) this.show(kept.data);
+    if (kept?.fresh) { this.busy.set(false); return; }
+    this.busy.set(!kept);
     try {
-      const d = await firstValueFrom(this.api.get<MissedByDoctor>('missed/doctors', { days: this.days() }));
-      if (seq !== this.seq) return;
-      this.data.set(d);
-      if (this.stage() && !d.stages.some(s => s.id === this.stage() && s.count > 0)) this.pickStage(null);
-    } catch (e) { if (seq === this.seq) this.error.set(toApiError(e).message); }
+      const d = await this.cache.fetchOnce(key, () => firstValueFrom(this.api.get<MissedByDoctor>('missed/doctors', { days })));
+      if (seq === this.seq) this.show(d);
+    } catch (e) { if (seq === this.seq && !kept) this.error.set(toApiError(e).message); }
     finally { if (seq === this.seq) this.busy.set(false); }
+  }
+
+  private show(d: MissedByDoctor): void {
+    this.data.set(d);
+    if (this.stage() && !d.stages.some(s => s.id === this.stage() && s.count > 0)) this.pickStage(null);
   }
 
   /** A stage keeps its doctors, most first; no stage goes back to the most missed first. */
