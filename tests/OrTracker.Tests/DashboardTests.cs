@@ -21,6 +21,10 @@ public sealed class HisTimeTests
     [InlineData("")]
     [InlineData("soon")]
     [InlineData("25:00")]
+    [InlineData("00:00")]      // HIS's blank time
+    [InlineData("0:00")]
+    [InlineData("00:00:00")]
+    [InlineData("12:00 AM")]
     public void An_unreadable_time_is_missing_not_guessed(string? text) => Assert.Null(HisTime.Parse(text));
 
     [Fact]
@@ -30,6 +34,17 @@ public sealed class HisTimeTests
         Assert.Equal(new DateTime(2026, 12, 1, 23, 0, 0), s);
         Assert.Equal(new DateTime(2026, 12, 2, 1, 30, 0), e);
         Assert.Equal(150, HisTime.Minutes((s, e)));
+    }
+
+    [Fact]
+    public void A_surgery_end_of_00_00_is_not_recorded_not_the_next_midnight()
+    {
+        var (s, e) = HisTime.Span(new DateTime(2026, 12, 9), "14:20", "00:00");
+        Assert.Equal(new DateTime(2026, 12, 9, 14, 20, 0), s);
+        Assert.Null(e);
+        Assert.Equal("16:30", HisTime.Text("16:30:00"));
+        Assert.Null(HisTime.Clock(new DateTime(2026, 12, 9)));
+        Assert.Equal(new DateTime(2026, 12, 9, 14, 40, 0), HisTime.Clock(new DateTime(2026, 12, 9, 14, 40, 0)));
     }
 }
 

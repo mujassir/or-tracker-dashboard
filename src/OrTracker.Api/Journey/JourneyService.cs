@@ -83,11 +83,11 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
         var induction = inductionT.Result;
         var surgery = core.OperationDate is { } od ? HisTime.Span(od, core.ActualStart, core.ActualEnd) : ((DateTime?)null, (DateTime?)null);
-        var surgeryStart = surgery.Item1 ?? induction?.SurgeryStart;
-        var surgeryEnd = surgery.Item2 ?? induction?.SurgeryEnd;
+        var surgeryStart = surgery.Item1 ?? HisTime.Clock(induction?.SurgeryStart);
+        var surgeryEnd = surgery.Item2 ?? HisTime.Clock(induction?.SurgeryEnd);
         var anaes = core.OperationDate is { } od3 ? HisTime.Span(od3, core.AnesthesiaStart, core.AnesthesiaEnd) : ((DateTime?)null, (DateTime?)null);
-        var times = new OrTimes(induction?.RoomIn, anaes.Item1 ?? induction?.AnaesthesiaStart, surgeryStart, surgeryEnd,
-            anaes.Item2 ?? induction?.AnaesthesiaEnd, induction?.RoomOut);
+        var times = new OrTimes(HisTime.Clock(induction?.RoomIn), anaes.Item1 ?? HisTime.Clock(induction?.AnaesthesiaStart), surgeryStart, surgeryEnd,
+            anaes.Item2 ?? HisTime.Clock(induction?.AnaesthesiaEnd), HisTime.Clock(induction?.RoomOut));
 
         var (orders, results) = labsT.Result;
         var resultsByOrder = results.GroupBy(r => r.OrderNo).ToDictionary(g => g.Key, g => (IReadOnlyList<LabResultRow>)g.ToList());
@@ -630,7 +630,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
                 F("In the OR (room in to out)", Mins(t.RoomIn, t.RoomOut)), F("Anaesthesia", Mins(t.AnaesthesiaStart, t.AnaesthesiaEnd)),
                 F("Surgery", Mins(t.SurgeryStart, t.SurgeryEnd)), F("Anaesthesia to incision", Mins(t.AnaesthesiaStart, t.SurgeryStart)),
                 F("Room in to incision", Mins(t.RoomIn, t.SurgeryStart)),
-                F("Planned", core.TimeStart is null ? null : $"{core.TimeStart}–{core.TimeEnd ?? "—"}"),
+                F("Planned", HisTime.Text(core.TimeStart) is { } plannedStart ? $"{plannedStart}–{HisTime.Text(core.TimeEnd) ?? "—"}" : null),
             ]),
             new("Anaesthesia", [F("Type", typeLabel), F("ASA class", core.Asa), F("Anaesthetist", core.Anaesthetist)]),
         };
@@ -894,7 +894,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
     {
         var text = Tidy(time);
         if (text is null) return null;
-        if (HisTime.Parse(text) is { } t) return $"{t.Hours:00}:{t.Minutes:00}";
+        if (HisTime.Text(text) is { } hhmm) return hhmm;
         return text.All(char.IsAsciiDigit) ? $"at {text}" : text;
     }
 
