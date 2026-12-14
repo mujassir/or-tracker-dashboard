@@ -54,6 +54,13 @@ Surgery the doctor requested that never happened: surgical admission requests (`
 last month (tabs: 1, 3, 6 or 12 months), with no surgery done and nothing ahead (no OR reservation or OT booking dated today or later, not in hospital on it).
 Cancelled requests are included and shown apart.
 
+No surgery done: no OR reservation of the request, or of the admission it led to, shows anything HIS records only once surgery happened,
+whatever the reservation's status: an actual surgery start or end on the reservation, a surgery or room-out time on the pre-induction form
+(`HIS_AnesthesiaPreInduction`), an operative report, a nursing operative report, or a recovery room note or Aldrete score.
+
+Each request is listed as on the dashboard, with its journey graph: the steps it reached, the one where it stopped in red, and the
+steps of surgery itself empty. A request with an OR reservation opens its journey.
+
 Each request is placed where it stopped, the furthest point it reached: no OT booking, no approval request (insured patients), insurer
 pending, insurer rejected, never booked in the OR, OR booking cancelled, surgery date passed, request cancelled.
 

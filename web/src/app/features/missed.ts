@@ -1,11 +1,12 @@
 import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { MissedCase, MissedOpportunities } from '../core/models';
 import { Viewing } from '../core/viewing';
 import { fmtDate, fmtTime } from '../shared/format';
+import { StageStrip } from '../shared/stage-strip';
 
 type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
 
@@ -15,7 +16,7 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
  */
 @Component({
   selector: 'v-missed',
-  imports: [RouterLink],
+  imports: [RouterLink, StageStrip],
   template: `
     <div class="head">
       <div>
@@ -69,75 +70,66 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
           (at least {{ d.settings.staleDays }} days ago) @if (busy()) { · <span role="status">Loading…</span> }
         </p>
 
-        <div class="table-wrap">
-          <table class="data mlist">
-            <thead><tr><th>Patient</th><th>Requested</th><th>Stopped at</th><th>Contact with the patient</th><th><span class="sr-only">Actions</span></th></tr></thead>
-            <tbody>
-              @for (c of rows(); track c.admissionRequestNo) {
-                <tr>
-                  <td class="pt">
-                    <strong class="name">{{ c.patientName || 'Patient ' + c.patientId }}</strong>
-                    <div class="faint small nowrap">MRN {{ c.mrn }}@if (c.ageYears !== null || c.sex) { · {{ c.ageYears ?? '—' }}{{ c.sex ? ', ' + c.sex : '' }} }</div>
-                    @if (c.mobile) { <div class="small nowrap">{{ c.mobile }}</div> }
-                    @if (c.emergency) { <span class="chip bad">Emergency</span> }
-                  </td>
-                  <td>
-                    <div class="nowrap">{{ date(c.requestDate) }} <span class="faint">· {{ c.daysSince }} days ago</span></div>
-                    <div class="faint small">Request {{ c.admissionRequestNo }}@if (c.requestingDoctor) { · {{ c.requestingDoctor }} }</div>
-                    @if (c.procedures || c.diagnosis) { <div class="small">{{ c.procedures || c.diagnosis }}</div> }
-                  </td>
-                  <td class="stop">
-                    <strong>{{ stageLabel(c.stage) }}</strong>
-                    <div class="small">{{ c.detail }}</div>
-                    <div class="faint small">{{ c.payer === 'cash' ? 'Cash' : (c.insurer || 'Insured') }}@if (c.approval) { · {{ c.approval }} }</div>
-                  </td>
-                  <td class="ct">
-                    @switch (c.contact.status) {
-                      @case ('none') { <span class="chip bad">Not contacted</span> }
-                      @case ('no-response') { <span class="chip warn">No response · {{ c.contact.count }} {{ c.contact.count === 1 ? 'try' : 'tries' }}</span> }
-                      @default { <span class="chip info">Responded</span> }
-                    }
-                    @if (c.contact.feedback) { <div class="feedback">“{{ c.contact.feedback }}”</div> }
-                    @if (c.contact.last) {
-                      <div class="faint small">Last: {{ date(c.contact.last) }}, {{ c.contact.lastType }}@if (c.contact.lastBy) { · {{ c.contact.lastBy }} }</div>
-                    }
-                  </td>
-                  <td class="acts">
-                    @if (c.contacts.length) {
-                      <button type="button" class="btn sm" [attr.aria-expanded]="open() === c.admissionRequestNo"
-                              (click)="open.set(open() === c.admissionRequestNo ? null : c.admissionRequestNo)">
-                        {{ open() === c.admissionRequestNo ? 'Hide' : 'Contacts' }} ({{ c.contacts.length }})
-                      </button>
-                    }
-                    @if (c.reservationId) {
-                      <a class="btn sm" routerLink="/journey" [queryParams]="{ reservation: c.reservationId, patient: c.patientId, admission: c.admissionNo }">Journey</a>
-                    }
-                  </td>
-                </tr>
+        <!-- Each request as a row with its journey graph, as on the dashboard: the step it stopped at is red. A row with an OR
+             reservation opens the full journey. -->
+        @if (rows().length === 0) {
+          <p class="empty">
+            @if (d.cases.length === 0) { No missed opportunities: every surgery requested in this period went ahead or is booked. }
+            @else { No request matches these filters. }
+          </p>
+        } @else {
+          <ul class="jr-list" aria-label="Missed requests">
+            @for (c of rows(); track c.admissionRequestNo) {
+              <li class="jr" [class.link]="!!c.reservationId" [attr.tabindex]="c.reservationId ? 0 : null" [attr.role]="c.reservationId ? 'link' : null"
+                  [attr.aria-label]="c.reservationId ? 'Open the journey of ' + (c.patientName || 'patient ' + c.patientId) : null"
+                  (click)="openJourney(c)" (keyup.enter)="openJourney(c)">
+                <div class="who">
+                  <strong>{{ c.patientName || 'Patient ' + c.patientId }}</strong>
+                  @if (c.stage === 'request-cancelled') { <span class="chip bad">Cancelled</span> }
+                  @if (c.emergency) { <span class="chip bad">Emergency</span> }
+                  <span class="faint small">MRN {{ c.mrn }}@if (c.ageYears !== null || c.sex) { · {{ c.ageYears ?? '—' }}{{ c.sex ? ', ' + c.sex : '' }} }@if (c.mobile) { · {{ c.mobile }} }</span>
+                  <span class="proc small">{{ firstProcedure(c) }}</span>
+                  <span class="faint small">Requested {{ date(c.requestDate) }} · {{ c.daysSince }} days ago</span>
+                </div>
+                <div class="graph">
+                  <v-stage-strip [stages]="c.journey" />
+                  <span class="stop small"><strong>{{ stageLabel(c.stage) }}:</strong> {{ c.detail }}
+                    <span class="faint">· {{ c.payer === 'cash' ? 'Cash' : (c.insurer || 'Insured') }}@if (c.approval) { · {{ c.approval }} }</span></span>
+                </div>
+                <div class="ct">
+                  @switch (c.contact.status) {
+                    @case ('none') { <span class="chip bad">Not contacted</span> }
+                    @case ('no-response') { <span class="chip warn">No response · {{ c.contact.count }} {{ c.contact.count === 1 ? 'try' : 'tries' }}</span> }
+                    @default { <span class="chip info">Responded</span> }
+                  }
+                  @if (c.contact.feedback) { <span class="feedback small">“{{ c.contact.feedback }}”</span> }
+                  @if (c.contact.last) {
+                    <span class="faint small">Last: {{ date(c.contact.last) }}, {{ c.contact.lastType }}@if (c.contact.lastBy) { · {{ c.contact.lastBy }} }</span>
+                  }
+                  @if (c.contacts.length) {
+                    <button type="button" class="btn sm" [attr.aria-expanded]="open() === c.admissionRequestNo"
+                            (click)="toggle(c, $event)" (keyup.enter)="$event.stopPropagation()">
+                      {{ open() === c.admissionRequestNo ? 'Hide' : 'Contacts' }} ({{ c.contacts.length }})
+                    </button>
+                  }
+                </div>
                 @if (open() === c.admissionRequestNo) {
-                  <tr class="history"><td colspan="5">
-                    <ol class="hist" [attr.aria-label]="'Contacts with ' + (c.patientName || 'the patient')">
-                      @for (h of c.contacts; track $index) {
-                        <li [class.ok]="h.responded">
-                          <span class="when nowrap">{{ date(h.at) }} {{ time(h.at) }}</span>
-                          <span class="what"><strong>{{ h.type }}</strong>@if (h.coordinator) { · {{ h.coordinator }} } ·
-                            {{ h.responded ? 'Patient responded' : 'No response' }}</span>
-                          @if (h.feedback) { <span class="feedback">“{{ h.feedback }}”</span> }
-                          @if (h.notes) { <span class="faint small">{{ h.notes }}</span> }
-                        </li>
-                      }
-                    </ol>
-                  </td></tr>
+                  <ol class="hist" [attr.aria-label]="'Contacts with ' + (c.patientName || 'the patient')" (click)="$event.stopPropagation()">
+                    @for (h of c.contacts; track $index) {
+                      <li [class.ok]="h.responded">
+                        <span class="when nowrap">{{ date(h.at) }} {{ time(h.at) }}</span>
+                        <span class="what"><strong>{{ h.type }}</strong>@if (h.coordinator) { · {{ h.coordinator }} } ·
+                          {{ h.responded ? 'Patient responded' : 'No response' }}</span>
+                        @if (h.feedback) { <span class="feedback">“{{ h.feedback }}”</span> }
+                        @if (h.notes) { <span class="faint small">{{ h.notes }}</span> }
+                      </li>
+                    }
+                  </ol>
                 }
-              } @empty {
-                <tr><td colspan="5"><p class="empty">
-                  @if (d.cases.length === 0) { No missed opportunities: every surgery requested in this period went ahead or is booked. }
-                  @else { No request matches these filters. }
-                </p></td></tr>
-              }
-            </tbody>
-          </table>
-        </div>
+              </li>
+            }
+          </ul>
+        }
       } @else if (busy()) {
         <p class="muted" role="status">Loading from HIS…</p>
       }
@@ -171,28 +163,37 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
     .cf.on { box-shadow: inset 0 0 0 2px currentColor; }
     .small { font-size: 12.5px; }
     .nowrap { white-space: nowrap; }
-    .mlist td { vertical-align: top; }
-    .mlist .name { display: block; }
-    .mlist .chip { margin-top: 4px; }
-    .pt { min-width: 160px; }
-    .stop { min-width: 200px; }
-    .ct { min-width: 190px; }
-    .feedback { font-style: italic; margin-top: 4px; }
-    .acts { white-space: nowrap; text-align: right; }
-    .acts .btn + .btn { margin-left: 6px; }
+    /* The dashboard's journey rows, with the contact with the patient on the right. */
+    ul.jr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    li.jr { display: grid; grid-template-columns: minmax(200px, 260px) 1fr minmax(170px, 210px); gap: 18px; align-items: center; padding: 10px 14px;
+            border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-solid); transition: background var(--fast), border-color var(--fast); }
+    li.jr.link { cursor: pointer; }
+    li.jr.link:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+    li.jr:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .who { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .who .chip { align-self: flex-start; margin: 2px 0; }
+    .proc { color: var(--accent-strong); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .graph { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .stop { color: var(--text-2); padding-left: 4px; }
+    .stop strong { color: var(--bad); }
+    .ct { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
+    .ct .btn { margin-top: 2px; }
+    .feedback { font-style: italic; }
     .btn.sm { padding: 4px 10px; font-size: 12.5px; }
-    tr.history td { background: var(--surface-2); }
+    ol.hist { grid-column: 1 / -1; cursor: default; }
+    @media (max-width: 900px) { li.jr { grid-template-columns: 1fr; gap: 8px; } }
     .hist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
     .hist li { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 6px 10px; border-left: 3px solid var(--warn);
                background: var(--surface-solid); border-radius: 4px; }
     .hist li.ok { border-left-color: var(--good); }
     .hist .when { font-variant-numeric: tabular-nums; color: var(--text-2); font-size: 12.5px; }
-    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .empty { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); }
   `,
 })
 export class MissedPage {
   private api = inject(Api);
+  private router = inject(Router);
   viewing = inject(Viewing);
 
   /** Look back (days of requests). */
@@ -264,6 +265,25 @@ export class MissedPage {
       if (this.stage() && !d.stages.some(s => s.id === this.stage() && s.count > 0)) this.stage.set(null);
     } catch (e) { if (seq === this.seq) this.error.set(toApiError(e).message); }
     finally { if (seq === this.seq) this.busy.set(false); }
+  }
+
+  /** A request with an OR reservation opens its full journey. */
+  openJourney(c: MissedCase): void {
+    if (!c.reservationId) return;
+    void this.router.navigate(['/journey'], { queryParams: { reservation: c.reservationId, patient: c.patientId, admission: c.admissionNo } });
+  }
+
+  /** Opens or closes the request's contact history (without opening the journey). */
+  toggle(c: MissedCase, e: Event): void {
+    e.stopPropagation();
+    this.open.set(this.open() === c.admissionRequestNo ? null : c.admissionRequestNo);
+  }
+
+  /** The first procedure (else the diagnosis), and how many more, as the dashboard shows it. */
+  firstProcedure(c: MissedCase): string {
+    const list = (c.procedures ?? '').split(';').map(x => x.trim()).filter(Boolean).map(x => (x.indexOf(' - ') > 0 ? x.slice(x.indexOf(' - ') + 3).trim() : x));
+    if (list.length === 0) return c.diagnosis || 'Procedure not recorded';
+    return list.length > 1 ? `${list[0]} +${list.length - 1} more` : list[0];
   }
 
   stageLabel = (id: string) => this.data()?.stages.find(s => s.id === id)?.label ?? id;

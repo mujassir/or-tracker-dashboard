@@ -45,6 +45,16 @@ room in/out times and NPO (`HIS_AnesthesiaPreInduction`, left out for a few surg
 an unfit evaluation for some coming surgeries and one planned patient, general consents (form 3) with some admitted patients unsigned,
 checklists handed over but not yet received in OR, a missing wristband, and the ward nurse on older surgeries.
 
+## Missed opportunities data
+
+- Requests `20262000xx`: one per stopping point (no OT booking, no approval request, insurer pending or rejected, never booked in the OR,
+  OR booking cancelled, date passed, request cancelled), with the OR coordinator's contacts.
+- Requests `20263000xx`, requested 15 to 29 days ago so they show on the page's default month:
+  - Missed: approved with a fit anaesthesia evaluation but never reserved; admitted and reserved, then discharged without surgery;
+    reserved with the actual start left at `00:00:00` (not a surgery).
+  - Operated, so the page must leave them out: the surgery is recorded in one place only (the actual end time, the pre-induction form,
+    the operative report or a recovery room note), or the OR was reserved under the admission rather than the request.
+
 ## Rebuild (after you have `HISGENX_script.sql`)
 
 ```bash

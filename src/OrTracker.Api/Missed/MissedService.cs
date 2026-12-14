@@ -2,6 +2,8 @@ using System.Globalization;
 using Microsoft.Extensions.Options;
 using OrTracker.Api.Dashboard;
 using OrTracker.Api.His;
+using OrTracker.Api.Journey;
+using StageMarker = OrTracker.Api.Patients.StageMarker;
 using OrTracker.Api.Planning;
 
 namespace OrTracker.Api.Missed;
@@ -33,7 +35,11 @@ public sealed record MissedCase(
     int AdmissionRequestNo, DateTime RequestDate, int DaysSince, int PatientId, string Mrn, string? PatientName, int? AgeYears, string? Sex,
     string? Mobile, string? Diagnosis, string? Procedures, string? RequestingDoctor, bool Emergency, string Payer, string? Insurer, string? Approval,
     string Stage, string Detail, DateTime? StoppedOn, int? ReservationId, int AdmissionNo, MissedContactSummary Contact,
-    IReadOnlyList<MissedContact> Contacts);
+    IReadOnlyList<MissedContact> Contacts)
+{
+    /// <summary>The request's journey graph, as the dashboard draws it: the OR flow's steps, the one it stopped at in red.</summary>
+    public IReadOnlyList<StageMarker> Journey { get; init; } = [];
+}
 
 public sealed record MissedStage(string Id, string Label, string Hint, int Count);
 
@@ -135,6 +141,60 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
         return ("not-booked", $"Cash patient, OT booking made, never reserved in the OR{planned}", r.BookingRequestDate);
     }
 
+    /// <summary>The OR flow step each stopping point belongs to: the step shown in red on the journey graph.</summary>
+    private static readonly IReadOnlyDictionary<string, string> StoppedStep = new Dictionary<string, string>
+    {
+        ["no-booking"] = "admission-request", ["request-cancelled"] = "admission-request",
+        ["no-approval"] = "coordinator", ["insurer"] = "coordinator", ["rejected"] = "coordinator",
+        ["not-booked"] = "admission-booking", ["or-cancelled"] = "admission-booking",
+        ["date-passed"] = "or",
+    };
+
+    /// <summary>
+    /// The request's journey graph, by the OR flow's rules (<see cref="OrFlow"/>) as far as the request got: the request, the insurer and
+    /// the anaesthesia appointment, the evaluation, the admission and the OR reservation. Never operated, the steps of surgery itself are
+    /// missing. The step where the request stopped carries the stop as its warning (red).
+    /// </summary>
+    public IReadOnlyList<StageMarker> Journey(MissedRow r)
+    {
+        var (stage, detail, stoppedOn) = Place(r);
+        var stopAt = StoppedStep[stage];
+        StageMarker M(string id, (string Status, string Text) s, DateTime? when, string? who = null) =>
+            new(id, OrFlow.Label(id), id == stopAt && s.Status == OrFlow.Done ? OrFlow.Pending : s.Status, when ?? (id == stopAt ? stoppedOn : null),
+                Tidy(who), s.Text) { Warning = id == stopAt ? detail : null };
+
+        var cancelledRes = r.ReservationStatus is 4 or 5;
+        var liveRes = r.ReservationId is not null && !cancelledRes;
+        var insured = r.CompanyId is > 0 || r.ApprovalNo is > 0;
+        var kind = r.ApprovalNo is > 0 ? InsuranceApproval.Classify(r.ApprovalStatus, r.ApprovalStatusLabel, _p) : (ApprovalKind?)null;
+        var request = r.RequestStatus == 4 ? (OrFlow.Pending, "Surgery request cancelled")
+            : OrFlow.Request(r.RequestDate, r.BookingNo, r.BookingRequestDate, r.BookingStatus, liveRes);
+        var approval = OrFlow.Approval(insured, kind, Tidy(r.ApprovalStatusLabel));
+        var appointment = OrFlow.Appointment(r.AppointmentDate, r.AppointmentTime, r.EvalResultCode is > 0);
+        var coordinator = OrFlow.Combine(approval.Status, appointment.Status);
+        var coordinatorText = coordinator == OrFlow.Done ? "Approval and anaesthesia appointment in place"
+            : string.Join("; ", new[] { approval, appointment }.Where(x => x.Status != OrFlow.Done).Select(x => x.Text));
+        var unfit = OrFlow.IsUnfit(r.EvalResultCode, r.EvalResult);
+        var evaluation = OrFlow.Evaluation(r.EvalResultCode, r.EvalOn is not null, unfit);
+        var admission = r.AdmissionDate is { } adm ? (OrFlow.Done, $"Admitted {adm:d MMM}") : (OrFlow.Missing, "Not admitted");
+        var booking = cancelledRes ? (OrFlow.Missing, "OR reservation cancelled")
+            : OrFlow.BookingConfirmation(r.ReservationId is not null, r.ConfirmedOn, r.BookingStatus);
+        var notOperated = (OrFlow.Missing, "Not operated");
+
+        return
+        [
+            M("admission-request", request, r.RequestDate, r.RequestingDoctor),
+            M("coordinator", (coordinator, coordinatorText), r.DecidedOn ?? r.SubmittedOn),
+            M("anaesthesia-eval", (evaluation, evaluation == OrFlow.Done ? Tidy(r.EvalResult) ?? $"Result code {r.EvalResultCode}"
+                : unfit ? $"Unfit: {r.EvalResult}" : evaluation == OrFlow.Pending ? "Result not recorded" : "Not evaluated"), r.EvalOn),
+            M("admission-booking", OrFlow.AdmissionBooking(admission, booking), r.ConfirmedOn ?? r.AdmissionDate ?? r.OperationDate),
+            M("or-reception", notOperated, null),
+            M("holding", notOperated, null),
+            M("or", notOperated, null),
+            M("ward-handover", notOperated, null),
+        ];
+    }
+
     private MissedCase Case(MissedRow r, List<ContactRow> contacts, DateTime today)
     {
         var (stage, detail, stoppedOn) = Place(r);
@@ -152,7 +212,7 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
         return new MissedCase(r.AdmissionRequestNo, r.RequestDate, (int)(today - r.RequestDate.Date).TotalDays, r.PatientId,
             r.PatientId.ToString(CultureInfo.InvariantCulture), Tidy(r.PatientName), age, r.Gender switch { 1 => "Male", 2 => "Female", _ => null },
             Tidy(r.Mobile), Tidy(r.Diagnosis), Lines(r.Procedures), Tidy(r.RequestingDoctor), r.Emergency, insured ? "insurance" : "cash",
-            Tidy(r.Insurer), approval, stage, detail, stoppedOn, r.ReservationId, r.AdmissionNo, summary, list);
+            Tidy(r.Insurer), approval, stage, detail, stoppedOn, r.ReservationId, r.AdmissionNo, summary, list) { Journey = Journey(r) };
     }
 
     private string ContactType(int type) => _o.ContactTypes.TryGetValue(type, out var label) ? label : $"Contact type {type}";

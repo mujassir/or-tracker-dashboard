@@ -57,6 +57,38 @@ public sealed class MissedTests
         Assert.Equal(stage, Service(new Fake()).Place(Row(1, booking: booking, bookingStatus: bookingStatus, approvalNo: approvalNo, approval: approval,
             reservation: reservation, reservationStatus: reservationStatus, requestStatus: requestStatus)).Stage);
 
+    [Theory]
+    [InlineData("admission-request", null, null, null, null, null, null, 1)]   // no OT booking
+    [InlineData("admission-request", 50001, 42, 11, 9, 70001, 2, 4)]          // request cancelled
+    [InlineData("coordinator", 50001, 79, 11, 67, null, null, 1)]             // insurer pending
+    [InlineData("coordinator", 50001, 79, 11, 10, null, null, 1)]             // rejected
+    [InlineData("admission-booking", 50001, 79, 11, 9, null, null, 1)]        // approved, never reserved
+    [InlineData("admission-booking", 50001, 42, 11, 9, 70001, 4, 1)]          // OR reservation cancelled
+    [InlineData("or", 50001, 42, 11, 9, 70001, 2, 1)]                         // surgery date passed
+    public void The_journey_shows_where_the_request_stopped_in_red(string step, int? booking, int? bookingStatus, int? approvalNo, int? approval,
+        int? reservation, int? reservationStatus, int requestStatus)
+    {
+        var r = Row(1, booking: booking, bookingStatus: bookingStatus, approvalNo: approvalNo, approval: approval,
+            reservation: reservation, reservationStatus: reservationStatus, requestStatus: requestStatus);
+        var j = Service(new Fake()).Journey(r);
+        Assert.Equal(OrTracker.Api.Journey.OrFlow.Steps.Select(s => s.Id), j.Select(s => s.Id));
+        var red = Assert.Single(j, s => s.Warning is not null);
+        Assert.Equal(step, red.Id);
+        Assert.NotEqual("done", red.Status);
+        // Never operated: the steps of surgery itself have nothing in HIS.
+        Assert.All(j.SkipWhile(s => s.Id != "or-reception"), s => Assert.Equal("missing", s.Status));
+    }
+
+    [Fact]
+    public void The_journey_marks_what_the_request_reached()
+    {
+        var r = Row(1, bookingStatus: 42, approvalNo: 11, approval: 9, reservation: 70001, reservationStatus: 2);
+        var j = Service(new Fake()).Journey(r).ToDictionary(s => s.Id);
+        Assert.Equal("done", j["admission-request"].Status);   // booked
+        Assert.Equal("pending", j["coordinator"].Status);      // approved, no anaesthesia appointment
+        Assert.Equal("missing", j["anaesthesia-eval"].Status);
+    }
+
     [Fact]
     public void A_cash_patient_needs_no_approval()
     {

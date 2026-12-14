@@ -828,7 +828,110 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
                 IsPatientResponsed=1 if answered else 0, PatientFeedback=feedback, Status=1, CreatedBy=who, CreatedOn=day(req_day + after, 11, 30))
         m_req += 1
 
-    hisgenx = "USE HISGENX;\nGO\nSET NOCOUNT ON;\n" + "\n".join(rows) + "\nGO\n"
+    # ── Missed opportunities, further along and inside the page's default month (requested 15 to 29 days ago), and requests that WERE
+    # operated with the surgery recorded only in one place: the page must leave those out (README, "No surgery done") ──
+    # Each: (doctor index, days ago requested, kind, contacts)
+    #   missed:  "eval-fit" (approved, anaesthesia appointment, fit, never reserved), "admitted-passed" (admitted, reserved, date passed,
+    #            discharged without surgery), "midnight" (reserved, date passed, actual start left at 00:00:00: not a surgery)
+    #   operated (hidden): "end-only" (actual end only), "preinduction" (times on the pre-induction form only), "op-report" (operative
+    #            report only), "recovery" (recovery room note only), "by-admission" (reserved under the admission, not the request)
+    MISSED_MORE = [
+        (0, 16, "eval-fit", [(2, 1, False, "", NO_ANSWER), (5, 1, False, "", NO_ANSWER)]),
+        (0, 19, "admitted-passed", [(9, 1, True, "Fever on the day, wants a new date", "Told the doctor")]),
+        (0, 23, "midnight", []),
+        (0, 27, "eval-fit", [(3, 4, True, "Wants to wait for the school holidays", "")]),
+        (1, 18, "eval-fit", []),
+        (1, 25, "admitted-passed", [(10, 2, False, "", "SMS sent")]),
+        (2, 22, "midnight", [(8, 1, True, "Will call back", "")]),
+        (0, 17, "end-only", []),
+        (0, 20, "preinduction", []),
+        (0, 24, "op-report", []),
+        (1, 21, "recovery", []),
+        (1, 26, "by-admission", []),
+        (2, 18, "preinduction", []),
+    ]
+    x_req, x_book, x_res, x_adm, x_eval = 2026300001, 53001, 73001, 960001, 79501
+    for k, (di, ago, kind, contacts) in enumerate(MISSED_MORE):
+        doc = DOCTORS[di]
+        did, spec, clinic = doc[0], doc[2], doc[3]
+        patient = patients[(k * 5 + 3) % len(patients)]
+        company = INSURERS[k % len(INSURERS)][0]
+        anaes = ANAESTHETISTS[k % 2][0]
+        req_day, planned = -ago, -ago + 8
+        add("INP_AdmissionRequest", AdmissionRequestNo=x_req, CompanyID=company, AdmissionRequestDate=day(req_day, 10), AppointmentNo=471000 + k,
+            ExpectedAdmissionDate=day(planned - 1, 8), PatientType=PATIENT_TYPE, PatientID=patient, ClinicID=clinic, DoctorID=did,
+            AdmittingClinicID=clinic, AdmittingDoctorID=did, RoomCategoryID=1, DaysToStay=2, EmergencyAdmissionReq=0, FloorID=2,
+            Diagnosis=["Umbilical hernia", "Carpal tunnel syndrome", "Fibroid uterus", "Renal stone"][k % 4], PlanofCare="Surgery",
+            MainLineOfTreatement="Operative management", TypeOfAdmission="Surgical", PreOperativeOrders="", PastMedicalHistory="",
+            PastSurgicalHistory="", OtherRiskFactors="", EstimatedCost=18000, Status=1, IsAnesthesiaReferred=1)
+        add("INP_OTBookingRequest", OTBookingRequestNo=x_book, AdmissionRequestNo=x_req, PatientType=PATIENT_TYPE, PatientID=patient,
+            RequestDate=day(req_day + 1, 11), DoctorID=did, SurgeryPriority=2, PlannedSurgeryDateTime=day(planned, 9), AssistanceDoctorIDs="",
+            Remarks="", Status=42)
+        add_set("HIS_ApprovalMain", ApprovalNo=approval_no, ApprovalDate=day(req_day + 2, 9), PatientType=PATIENT_TYPE, PatientID=patient,
+                CompanyID=company, SubCategoryID=1, DoctorID=did, ClinicID=clinic, ApprovalType=2, ValidFrom=day(req_day + 4),
+                ValidTo=day(req_day + 34), RequestedAmount=18000.0, ActualApprovedAmount=18000.0, CompanyApprovalNo=f"INS-{approval_no}",
+                SubmitOn=day(req_day + 2, 10), ReceiptOn=day(req_day + 4, 15), Remarks1="", Remarks2="", Status=9,
+                AdmissionRequestNo=x_req, AdmissionNo=0, CreatedOn=day(req_day + 2, 9))
+        approval_no += 1
+        # The anaesthesia appointment and a fit evaluation (anaesthesia clinic's reservation of the request).
+        add("INP_OTReservation", OTReservationID=x_eval, OTReservationDate=day(req_day + 3, 9), OTReservationDateN="",
+            OTID=ANAESTHESIA_CLINIC_OT, AdmissionRequestNo=x_req, AdmissionNo=0, PrimaryDoctorID=anaes, PatientType=PATIENT_TYPE,
+            PatientID=patient, PatientStatusType=42, ClinicID=106, DoctorID=anaes, OperationDate=day(req_day + 5), OperationType=1,
+            EndDate=day(req_day + 5), TimeStart="10:00", TimeEnd="10:30", ReservationStatus=1, BookedBy=STAFF_USER[0],
+            BookedOn=day(req_day + 3, 9), Remarks="", Status=2)
+        add("His_PreAnesthesiaII", OTReservationID=x_eval, ASAPhysicalStatus="ASA 2", IsNPOPerGuidlines=1, Evalutor=NAMES[anaes],
+            EvaluatorDate1=day(req_day + 5, 10, 15), Evaluator2="", EvaluatorComment1="Airway Mallampati II", EvaluationResult=1,
+            AnesthesiaConsentFormTaken=1, HighRiskConsentFormTaken=0, IsActive=1, CreateBy=member_of[anaes], CreatedOn=day(req_day + 5, 10, 15))
+        x_eval += 1
+        adm = 0
+        if kind in ("admitted-passed", "by-admission"):
+            adm = x_adm
+            add("INP_Admission", AdmissionNo=adm, AdmissionDate=day(planned - 1, 8, 30), AdmissionRequestNo=x_req, AdmissionType=1,
+                PatientType=PATIENT_TYPE, PatientID=patient, ClinicID=clinic, DoctorID=did, AdmittingClinicID=clinic, AdmittingDoctorID=did,
+                PerformingClinicID=clinic, PerformingDoctorID=did, CategoryID=1, RoomID=f"W3-{300 + k}", BedID="B1",
+                DischargeDate=day(planned + 1, 12), Status=2, AdmissionStatus=1, IsPatientConsentTaken=1)
+            x_adm += 1
+        if kind != "eval-fit":
+            start, end = "", ""
+            if kind == "midnight":
+                start, end = "00:00:00", "00:00"
+            elif kind == "end-only":
+                end = "11:40"
+            add("INP_OTReservation", OTReservationID=x_res, OTReservationDate=day(req_day + 6, 11), OTReservationDateN="", OTID=1 + k % 3,
+                AdmissionRequestNo=0 if kind == "by-admission" else x_req, AdmissionNo=adm, PrimaryDoctorID=did, PatientType=PATIENT_TYPE,
+                PatientID=patient, PatientStatusType=42, ClinicID=clinic, DoctorID=did, OperationDate=day(planned), OperationType=1,
+                EndDate=day(planned), TimeStart="10:00", TimeEnd="11:30", ASA="2", ReservationStatus=1, BookedBy=STAFF_USER[0],
+                BookedOn=day(req_day + 6, 11), ConfirmedBy=STAFF_USER[0], ConfirmedOn=day(req_day + 6, 12), Remarks="", Status=2,
+                OTBookingRequestNo=x_book, ActualSugeryStartTime="10:05" if kind == "by-admission" else start,
+                ActualSurgeryEndTime="11:20" if kind == "by-admission" else end)
+            for n, pr in enumerate(procs_by_spec[spec][:1], 1):
+                add("INP_OTProcedureMapping", OTReservationID=x_res, LineItemNo=n, ProcedureID=pr, Remarks="")
+            if kind == "preinduction":
+                add("HIS_AnesthesiaPreInduction", OTReservationID=x_res, Date=day(planned), Anesthetist=NAMES[anaes], Surgeons=NAMES[did],
+                    AnesthetistID=anaes, RoomInTime=day(planned, 9, 40), RoomOutTime=day(planned, 11, 50),
+                    AnesthesiaStartTime=day(planned, 9, 50), AnesthesiaEndTime=day(planned, 11, 40),
+                    SurgeryStartTime=day(planned, 10, 0), SurgeryEndTime=day(planned, 11, 30), IsPatientReassessedpriortoanesthesia=1,
+                    IsChartReviewed=1, IsConsentSigned=1, IsNPO=1, IsNPOsince="Midnight", IsFullStomach=0, Pulse=76, Resp=16, SpO2=98,
+                    BPH=124, BPL=79, Temp="36.8")
+            if kind == "op-report":
+                add("HIS_OperationalReport", ReservationNo=x_res, PatientID=patient, AdmissionID=0, SurgeryDate=day(planned),
+                    CreatedBy=member_of[did], CreatedOn=day(planned, 12, 30), PreOpDiagnosis="As on the admission request",
+                    PostOpDiagnosis="As pre-op", Surgeon=NAMES[did], Assistant="", Anasthetist=NAMES[anaes], Operation="As booked",
+                    Inasion="Standard", Finding="As expected", SurgeryProcedure="Completed without event", PostOpInstruction="Routine",
+                    ComplicationDetail="None", BloodLossDetail="100 ml", ScrubNurse=NURSES[0][1], CirculatingNurse=NURSES[1][1])
+            if kind == "recovery":
+                try_add("INP_RecoveryRoomNote", OTReservationID=x_res, PatientType=PATIENT_TYPE, PatientID=patient,
+                        CreatedOn=day(planned, 12, 0), DischargeAldreteScore=10)
+            x_res += 1
+        for n, (after, typ, answered, feedback, notes) in enumerate(contacts, 1):
+            who = NURSES[(k + n) % len(NURSES)][0]
+            add("INP_ORPatientCommunication", AdmissionRequestNo=x_req, LineItemNo=n, PatientType=PATIENT_TYPE, PatientID=patient,
+                ORCommunicationDateTime=day(req_day + after, 11, 30), ORCommunicationType=typ, ORCoordinatorID=who, ORCoordinatorNotes=notes,
+                IsPatientResponsed=1 if answered else 0, PatientFeedback=feedback, Status=1, CreatedBy=who, CreatedOn=day(req_day + after, 11, 30))
+        x_book += 1
+        x_req += 1
+
+    hisgenx ="USE HISGENX;\nGO\nSET NOCOUNT ON;\n" + "\n".join(rows) + "\nGO\n"
 
     # SENTRY: the HIS users behind the IDs above (doctors, nurses, the clerk who books).
     sentry = ["USE SENTRY;", "GO", "SET NOCOUNT ON;"]

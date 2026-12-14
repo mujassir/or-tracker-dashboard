@@ -304,6 +304,8 @@ export interface MissedCase {
   requestingDoctor: string | null; emergency: boolean; payer: 'insurance' | 'cash'; insurer: string | null; approval: string | null;
   stage: string; detail: string; stoppedOn: string | null; reservationId: number | null; admissionNo: number;
   contact: MissedContactSummary; contacts: MissedContact[];
+  /** The request's journey graph, the step it stopped at in red. */
+  journey: StageMarker[];
 }
 export interface MissedStage { id: string; label: string; hint: string; count: number; }
 export interface MissedOpportunities {
