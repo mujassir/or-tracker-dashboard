@@ -453,20 +453,24 @@ export class JourneyPage {
   /** The graph's dots: the same as the wizard's (Post-Op leads to the steps after surgery in the list). */
   flowStages = computed<StripStage[]>(() => this.wizardStages());
 
+  /** The viewed doctor's id: a new object for the same doctor does not reload the journey. */
+  private viewedDoctorId = computed(() => this.viewing.doctor()?.doctorId ?? null);
+  /** The latest load: an earlier one that answers late is dropped (it would send the wizard back to step 1). */
+  private loadSeq = 0;
+
   constructor() {
+    // The URL sets the reservation; the effect below loads it, once per doctor and reservation.
     this.route.queryParamMap.subscribe(p => {
       const id = Number(p.get('reservation'));
       this.reservationId.set(Number.isFinite(id) && id > 0 ? id : null);
-      this.data.set(null);
-      this.openId.set(null);
-      if (this.viewing.doctor() && this.reservationId()) void this.load();
     });
     effect(() => {
-      const doctor = this.viewing.doctor();
+      const doctorId = this.viewedDoctorId();
       const id = this.reservationId();
       untracked(() => {
         this.data.set(null);
-        if (doctor && id) void this.load();
+        this.openId.set(null);
+        if (doctorId && id) void this.load();
       });
     });
   }
@@ -475,10 +479,11 @@ export class JourneyPage {
     const doctor = this.viewing.doctor();
     const id = this.reservationId();
     if (!doctor || !id) return;
+    const seq = ++this.loadSeq;
     this.busy.set(true); this.error.set(null);
     try {
       const j = await firstValueFrom(this.api.get<Journey>('journey', { doctorId: doctor.doctorId, reservationId: id }));
-      if (this.viewing.doctor()?.doctorId === doctor.doctorId && this.reservationId() === id) {
+      if (seq === this.loadSeq && this.viewing.doctor()?.doctorId === doctor.doctorId && this.reservationId() === id) {
         this.data.set(j);
         // Open the step the patient is waiting on, else the last one done.
         const flow = j.steps.filter(s => !s.afterSurgery);
@@ -487,8 +492,8 @@ export class JourneyPage {
         this.openId.set(first?.id ?? null);
         this.wizIndex.set(0); // the wizard always starts on step 1
       }
-    } catch (e) { this.error.set(toApiError(e).message); }
-    finally { this.busy.set(false); }
+    } catch (e) { if (seq === this.loadSeq) this.error.set(toApiError(e).message); }
+    finally { if (seq === this.loadSeq) this.busy.set(false); }
   }
 
   /** A dot of the graph: open that step and bring it into view. */
