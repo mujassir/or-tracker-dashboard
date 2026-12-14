@@ -245,23 +245,9 @@ const VIEW_KEY = 'ortracker.journeyView';
                 <button type="button" class="answer" [class]="a.cls" [class.on]="checkAnswer() === a.answer" [attr.aria-pressed]="checkAnswer() === a.answer"
                         [disabled]="a.count === 0" (click)="checkAnswer.set(checkAnswer() === a.answer ? null : a.answer)">
                   {{ a.label }}: <strong>{{ a.count }}</strong>
-                  @if (a.comments) { <span class="answer-notes">· {{ a.comments }} {{ a.comments === 1 ? 'comment' : 'comments' }}</span> }
                 </button>
               }
             </div>
-            <!-- Comments matter (why an item is No, what was done): items with one are always shown, no click needed. -->
-            @let commented = commentRows(sec.rows);
-            @if (commented.length) {
-              <ul class="check-notes" aria-label="Checklist comments">
-                @for (row of commented; track $index) {
-                  <li>
-                    <span class="chip" [class.good]="row['Answer'] === 'Yes'" [class.bad]="row['Answer'] === 'No'">{{ row['Answer'] || 'Not answered' }}</span>
-                    <span class="item">{{ row['Item'] }}</span>
-                    <span class="note">{{ row['Comments'] }}</span>
-                  </li>
-                }
-              </ul>
-            }
             @if (checkAnswer() !== null && answerRows(sec.rows, checkAnswer()!).length) {
               @let picked = checkAnswer()!;
               <ul class="answer-list" [class]="picked === 'Yes' ? 'yes' : picked === 'No' ? 'no' : 'none'">
@@ -412,14 +398,8 @@ const VIEW_KEY = 'ortracker.journeyView';
     .answer-list.yes li::before { background: var(--good); }
     .answer-list.no li::before { background: var(--bad); }
     .answer-list .item { font-weight: 600; }
-    .answer-notes { font-weight: 500; opacity: .85; margin-left: 4px; }
     .note { color: var(--text); font-size: 13px; }
     .note::before { content: 'Comment: '; color: var(--text-2); font-weight: 600; }
-    .check-notes { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-    .check-notes li { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: baseline; padding: 9px 12px;
-                      border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid var(--border); }
-    .check-notes .item { font-weight: 600; }
-    .check-notes .note { grid-column: 2; }
     .sec-table td.long { min-width: 200px; white-space: normal; } /* also a long first column (checklist item text) */
     .sec-table td:first-child { z-index: 1; background: var(--surface-solid); font-weight: 600; }
     @media (max-width: 640px) {
@@ -586,14 +566,10 @@ export class JourneyPage {
   answerCounts(rows: Record<string, string | null>[]) {
     const of = (a: string) => rows.filter(r => (r['Answer'] ?? '') === a);
     const make = (answer: string, label: string, cls: string) =>
-      ({ answer, label, cls, count: of(answer).length, comments: of(answer).filter(r => r['Comments']?.trim()).length });
+      ({ answer, label, cls, count: of(answer).length });
     const list = [make('Yes', 'Yes', 'yes'), make('No', 'No', 'no')];
     return of('').length ? [...list, make('', 'Not answered', 'none')] : list;
   }
-
-  /** Checklist items with a comment, No first. */
-  commentRows = (rows: Record<string, string | null>[]) =>
-    rows.filter(r => r['Comments']?.trim()).sort((a, b) => (a['Answer'] === 'No' ? 0 : 1) - (b['Answer'] === 'No' ? 0 : 1));
 
   answerRows = (rows: Record<string, string | null>[], answer: string) => rows.filter(r => (r['Answer'] ?? '') === answer);
 
