@@ -14,7 +14,7 @@ const NAV: NavItem[] = [
   { path: '/doctors', label: 'Doctors', icon: 'doctors' },
   { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
   { path: '/patients', label: 'Patients', icon: 'list' },
-  { path: '/missed', label: 'Missed', icon: 'eye-off' },
+  { path: '/missed', label: 'Missed opportunities', icon: 'eye-off' },
 ];
 
 /** The app frame: menu on the left, and a "viewing as" banner when the admin has picked a doctor. */

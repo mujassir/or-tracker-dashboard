@@ -202,7 +202,7 @@ export class MissedPage {
     { days: 180, label: '6M', title: 'Requested in the last 6 months' },
     { days: 365, label: '1Y', title: 'Requested in the last year' },
   ];
-  days = signal(180);
+  days = signal(30);
   data = signal<MissedOpportunities | null>(null);
   busy = signal(false);
   error = signal<string | null>(null);

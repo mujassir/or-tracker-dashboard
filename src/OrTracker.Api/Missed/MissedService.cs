@@ -13,7 +13,7 @@ public sealed class MissedOptions
     public int StaleDays { get; set; } = 14;
 
     /// <summary>How far back the page looks by default (days of requests).</summary>
-    public int LookbackDays { get; set; } = 180;
+    public int LookbackDays { get; set; } = 30;
 
     /// <summary>INP_AdmissionRequest.TypeOfAdmission values of a surgical request (a request with an OR booking or reservation also counts).</summary>
     public string[] SurgicalAdmissionTypes { get; set; } = ["Surgical"];
