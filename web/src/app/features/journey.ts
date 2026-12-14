@@ -21,7 +21,7 @@ const VIEW_KEY = 'ortracker.journeyView';
   template: `
     @if (!viewing.doctor()) {
       <div class="card"><p class="notice warn">Pick a doctor on the <a routerLink="/doctors">Doctors</a> page first.</p></div>
-    } @else if (!reservationId()) {
+    } @else if (!target()) {
       <div class="card"><p class="notice warn">Open a journey from the <a routerLink="/patients">Patients</a> list or a dashboard card (needs an OR reservation id).</p></div>
     } @else {
       @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
@@ -419,6 +419,13 @@ export class JourneyPage {
   viewing = inject(Viewing);
 
   reservationId = signal<number | null>(null);
+  /** A surgery request with no OR reservation (?request=, from Missed opportunities): its journey up to the booking. */
+  requestNo = signal<number | null>(null);
+  /** What the URL asks for: the reservation, else the request (the API's parameters), with a key that says which. */
+  target = computed(() => {
+    const r = this.reservationId(), q = this.requestNo();
+    return r ? { key: `r${r}`, params: { reservationId: r } } : q ? { key: `q${q}`, params: { admissionRequestNo: q } } : null;
+  });
   busy = signal(false);
   error = signal<string | null>(null);
   data = signal<Journey | null>(null);
@@ -461,12 +468,13 @@ export class JourneyPage {
   constructor() {
     // The URL sets the reservation; the effect below loads it, once per doctor and reservation.
     this.route.queryParamMap.subscribe(p => {
-      const id = Number(p.get('reservation'));
+      const id = Number(p.get('reservation')), req = Number(p.get('request'));
       this.reservationId.set(Number.isFinite(id) && id > 0 ? id : null);
+      this.requestNo.set(Number.isFinite(req) && req > 0 ? req : null);
     });
     effect(() => {
       const doctorId = this.viewedDoctorId();
-      const id = this.reservationId();
+      const id = this.target()?.key;
       untracked(() => {
         this.data.set(null);
         this.openId.set(null);
@@ -477,13 +485,13 @@ export class JourneyPage {
 
   async load(): Promise<void> {
     const doctor = this.viewing.doctor();
-    const id = this.reservationId();
-    if (!doctor || !id) return;
+    const t = this.target();
+    if (!doctor || !t) return;
     const seq = ++this.loadSeq;
     this.busy.set(true); this.error.set(null);
     try {
-      const j = await firstValueFrom(this.api.get<Journey>('journey', { doctorId: doctor.doctorId, reservationId: id }));
-      if (seq === this.loadSeq && this.viewing.doctor()?.doctorId === doctor.doctorId && this.reservationId() === id) {
+      const j = await firstValueFrom(this.api.get<Journey>('journey', { doctorId: doctor.doctorId, ...t.params }));
+      if (seq === this.loadSeq && this.viewing.doctor()?.doctorId === doctor.doctorId && this.target()?.key === t.key) {
         this.data.set(j);
         // Open the step the patient is waiting on, else the last one done.
         const flow = j.steps.filter(s => !s.afterSurgery);

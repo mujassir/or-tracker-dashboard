@@ -70,8 +70,8 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
           (at least {{ d.settings.staleDays }} days ago) @if (busy()) { · <span role="status">Loading…</span> }
         </p>
 
-        <!-- Each request as a row with its journey graph, as on the dashboard: the step it stopped at is red. A row with an OR
-             reservation opens the full journey. -->
+        <!-- Each request as a row with its journey graph, as on the dashboard: the step it stopped at is red. A row opens the full
+             journey: of its OR reservation, else of the request. -->
         @if (rows().length === 0) {
           <p class="empty">
             @if (d.cases.length === 0) { No missed opportunities: every surgery requested in this period went ahead or is booked. }
@@ -80,8 +80,7 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
         } @else {
           <ul class="jr-list" aria-label="Missed requests">
             @for (c of rows(); track c.admissionRequestNo) {
-              <li class="jr" [class.link]="!!c.reservationId" [attr.tabindex]="c.reservationId ? 0 : null" [attr.role]="c.reservationId ? 'link' : null"
-                  [attr.aria-label]="c.reservationId ? 'Open the journey of ' + (c.patientName || 'patient ' + c.patientId) : null"
+              <li class="jr" tabindex="0" role="link" [attr.aria-label]="'Open the journey of ' + (c.patientName || 'patient ' + c.patientId)"
                   (click)="openJourney(c)" (keyup.enter)="openJourney(c)">
                 <div class="who">
                   <strong>{{ c.patientName || 'Patient ' + c.patientId }}</strong>
@@ -167,8 +166,8 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
     ul.jr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
     li.jr { display: grid; grid-template-columns: minmax(200px, 260px) 1fr minmax(170px, 210px); gap: 18px; align-items: center; padding: 10px 14px;
             border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-solid); transition: background var(--fast), border-color var(--fast); }
-    li.jr.link { cursor: pointer; }
-    li.jr.link:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+    li.jr { cursor: pointer; }
+    li.jr:hover { background: var(--surface-hover); border-color: var(--border-strong); }
     li.jr:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .who { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
     .who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -267,10 +266,10 @@ export class MissedPage {
     finally { if (seq === this.seq) this.busy.set(false); }
   }
 
-  /** A request with an OR reservation opens its full journey. */
+  /** The full journey: of the request's OR reservation, else of the request itself (it stopped before the OR). */
   openJourney(c: MissedCase): void {
-    if (!c.reservationId) return;
-    void this.router.navigate(['/journey'], { queryParams: { reservation: c.reservationId, patient: c.patientId, admission: c.admissionNo } });
+    const target = c.reservationId ? { reservation: c.reservationId } : { request: c.admissionRequestNo };
+    void this.router.navigate(['/journey'], { queryParams: { ...target, patient: c.patientId, admission: c.admissionNo } });
   }
 
   /** Opens or closes the request's contact history (without opening the journey). */

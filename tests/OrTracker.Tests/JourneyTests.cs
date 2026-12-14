@@ -44,6 +44,8 @@ public sealed class JourneyServiceTests
         public PreInductionRow? PreInduction { get; set; }
 
         public Task<JourneyCoreRow?> CoreAsync(int doctorId, int reservationId, CancellationToken ct) => Task.FromResult(Core);
+        public Task<JourneyCoreRow?> CoreByRequestAsync(int doctorId, int admissionRequestNo, CancellationToken ct) =>
+            Task.FromResult(Core is { } c && c.AdmissionRequestNo == admissionRequestNo ? c : null);
         public Task<AdmissionRequestDetailRow?> AdmissionRequestAsync(int admissionRequestNo, CancellationToken ct) => Task.FromResult(Request);
         public Task<AdmissionDetailRow?> AdmissionAsync(int admissionNo, CancellationToken ct) => Task.FromResult(Admission);
         public Task<IReadOnlyList<LabOrderRow>> LabOrdersAsync(byte patientType, int patientId, int admissionNo, CancellationToken ct) => Task.FromResult<IReadOnlyList<LabOrderRow>>(Orders);

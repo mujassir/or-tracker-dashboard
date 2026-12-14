@@ -408,6 +408,8 @@ public sealed class PreInductionRow
 public interface IJourneyQueries
 {
     Task<JourneyCoreRow?> CoreAsync(int doctorId, int reservationId, CancellationToken ct);
+    /// <summary>The journey's core of a surgery request with no OR reservation (ReservationId 0), if it is one of the doctor's.</summary>
+    Task<JourneyCoreRow?> CoreByRequestAsync(int doctorId, int admissionRequestNo, CancellationToken ct);
     Task<AdmissionRequestDetailRow?> AdmissionRequestAsync(int admissionRequestNo, CancellationToken ct);
     Task<AdmissionDetailRow?> AdmissionAsync(int admissionNo, CancellationToken ct);
     Task<IReadOnlyList<LabOrderRow>> LabOrdersAsync(byte patientType, int patientId, int admissionNo, CancellationToken ct);
@@ -491,6 +493,48 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
             ) rs
             """;
         return (await his.QueryAsync<JourneyCoreRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, ReservationId = reservationId }, ct)).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// A surgery request that never reached the OR (a missed opportunity): the patient, the request's latest OT booking request and the
+    /// admission it led to, with no reservation (ReservationId 0, no OR date). The doctor rule is the missed opportunities page's.
+    /// </summary>
+    public async Task<JourneyCoreRow?> CoreByRequestAsync(int doctorId, int admissionRequestNo, CancellationToken ct)
+    {
+        if (admissionRequestNo <= 0) return null;
+        const string sql = """
+            SELECT 0 AS ReservationId, r.AdmissionRequestNo, ISNULL(a.AdmissionNo, 0) AS AdmissionNo, r.PatientType, r.PatientID AS PatientId,
+                   dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, r.PatientType, r.PatientID, 0, 0) AS PatientName,
+                   p.FirstName, p.LastName, p.Gender, p.DateofBirth AS DateOfBirth,
+                   CASE WHEN ISNULL(r.EmergencyAdmissionReq, 0) = 1 THEN 1 ELSE b.SurgeryPriority END AS Priority, 0 AS Status,
+                   r.DoctorID AS SurgeonId, dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0, 0) AS Surgeon,
+                   b.OTBookingRequestNo AS BookingNo, b.RequestDate AS BookingRequestDate, b.PlannedSurgeryDateTime AS PlannedSurgery,
+                   b.AssistanceDoctorIDs AS AssistantDoctors, b.Status AS BookingStatus,
+                   CASE WHEN b.DoctorID IS NOT NULL THEN dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, b.DoctorID, 0, 0) END AS BookingDoctor
+            FROM dbo.INP_AdmissionRequest r WITH (NOLOCK)
+            LEFT JOIN dbo.HIS_Patient p WITH (NOLOCK)
+              ON p.SetupID = r.SetupID AND p.ProjectID = r.ProjectID AND p.PatientType = r.PatientType AND p.PatientID = r.PatientID
+            OUTER APPLY (
+                SELECT TOP 1 b.OTBookingRequestNo, b.RequestDate, b.Status, b.PlannedSurgeryDateTime, b.SurgeryPriority, b.DoctorID, b.AssistanceDoctorIDs
+                FROM dbo.INP_OTBookingRequest b WITH (NOLOCK)
+                WHERE b.SetupID = r.SetupID AND b.ProjectID = r.ProjectID AND b.AdmissionRequestNo = r.AdmissionRequestNo
+                ORDER BY CASE WHEN ISNULL(b.Status, 0) = 4 THEN 1 ELSE 0 END, b.RequestDate DESC, b.OTBookingRequestNo DESC
+            ) b
+            OUTER APPLY (
+                SELECT TOP 1 a.AdmissionNo, a.AdmittingDoctorID, a.PerformingDoctorID
+                FROM dbo.INP_Admission a WITH (NOLOCK)
+                WHERE a.SetupID = r.SetupID AND a.ProjectID = r.ProjectID AND a.AdmissionRequestNo = r.AdmissionRequestNo
+                ORDER BY a.AdmissionDate DESC
+            ) a
+            WHERE r.SetupID = @SetupId AND r.ProjectID = @ProjectId AND r.AdmissionRequestNo = @No
+              AND (r.DoctorID = @DoctorId OR r.AdmittingDoctorID = @DoctorId OR b.DoctorID = @DoctorId
+                   OR a.AdmittingDoctorID = @DoctorId OR a.PerformingDoctorID = @DoctorId)
+              AND NOT EXISTS (SELECT 1 FROM dbo.HIS_DoctorBlockedPatient bp WITH (NOLOCK)
+                               WHERE bp.SetupID = r.SetupID AND bp.ProjectID = r.ProjectID AND bp.DoctorID = @DoctorId
+                                 AND bp.PatientType = r.PatientType AND bp.PatientID = r.PatientID AND ISNULL(bp.Status, 1) = 1)
+            """;
+        return (await his.QueryAsync<JourneyCoreRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, No = admissionRequestNo }, ct))
+            .FirstOrDefault();
     }
 
     public async Task<AdmissionRequestDetailRow?> AdmissionRequestAsync(int admissionRequestNo, CancellationToken ct)

@@ -12,7 +12,7 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 - **Doctors** (`/doctors`, #2): the doctors with admission requests in the period, sortable. "View as doctor" makes the app show what that doctor sees.
 - **Dashboard** (`/dashboard`, #1): for the doctor being viewed and the period, eight journey tiles (Planned, split into upcoming / overdue / ongoing / completed, then OT requested, Claims, split into cash / requested / approved / not requested, Fit for anaesthesia, Admitted, OT reserved, Operated, Back on ward: how many reached each, wait there, or are held up), and each patient's journey graph, in-progress journeys first. Every tile splits its patients into clickable parts that add up to its total (a step tile by where they stand on the step, e.g. Operated: operated / in theatre / not yet), or says All done. A tile lists the patients it counts; a part lists just those patients. Coming back to the dashboard shows the last data at once (kept a minute in the browser, refreshed in the background, cleared on sign-out).
 - **Patients** (`/patients`, #3): the doctor's surgical patients, with the journey header's details and where each patient waits in the OR flow.
-- **Missed opportunities** (`/missed`): missed opportunities, see below. The dashboard shows their count above the tiles.
+- **Missed opportunities** (`/missed`): missed opportunities, see below. The dashboard shows their count above the tiles (can be closed for the day).
 - **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 10 steps of the SME's OR flow (#7) and the steps after surgery, and the pre-op vs post-op comparison.
 
 ### Period and doctor in the header
@@ -59,7 +59,9 @@ whatever the reservation's status: an actual surgery start or end on the reserva
 (`HIS_AnesthesiaPreInduction`), an operative report, a nursing operative report, or a recovery room note or Aldrete score.
 
 Each request is listed as on the dashboard, with its journey graph: the steps it reached, the one where it stopped in red, and the
-steps of surgery itself empty. A request with an OR reservation opens its journey.
+steps of surgery itself empty. A row opens the journey: of its OR reservation, else of the request (`/journey?request=`).
+
+The dashboard's Missed opportunities alert has a close button: closed, it stays hidden for the rest of the day for that doctor (kept in the browser).
 
 Each request is placed where it stopped, the furthest point it reached: no OT booking, no approval request (insured patients), insurer
 pending, insurer rejected, never booked in the OR, OR booking cancelled, surgery date passed, request cancelled.
@@ -74,7 +76,7 @@ the requests nobody contacted come first. Their type labels are `MissedOpportuni
 - `GET /api/doctors?from=&to=`
 - `GET /api/dashboard?doctorId=&from=&to=` (default: last 30 days, at most 366 days; each view is logged)
 - `GET /api/patients?doctorId=&tab=&from=&to=` (every view is logged); the dashboard adds `openFirst=true` (in-progress journeys first, with the tiles' `milestones`), and `milestone=` (a tile's patients), `phase=` (upcoming, overdue, ongoing, completed), `claim=` (cash, requested, approved, not-requested), `part=` (any tile's part, `tile:part`, e.g. `operated:pending`) or `stage=` to filter; `pageSize=0` with `openFirst=true` gives the tiles only (the dashboard asks for them first, then the list)
-- `GET /api/journey?doctorId=&reservationId=` (every view is logged)
+- `GET /api/journey?doctorId=&reservationId=` (every view is logged); `admissionRequestNo=` instead of `reservationId` gives the journey of a surgery request with no OR reservation (a missed opportunity that stopped before the OR)
 - `GET /api/missed?doctorId=&days=` (missed opportunities; `days` 30 to 730, default `MissedOpportunities:LookbackDays`, 30; every view is logged)
 
 Dashboard settings are under `Dashboard` in `appsettings.json` (HEWS threshold, late-start minutes, pre-op reason keywords, anaesthesia type labels).

@@ -21,13 +21,24 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
     public Task<JourneyDto> BuildAsync(int doctorId, int reservationId, CancellationToken ct) =>
         BuildAsync(doctorId, reservationId, DateTime.Now, ct);
 
-    public async Task<JourneyDto> BuildAsync(int doctorId, int reservationId, DateTime now, CancellationToken ct)
+    public Task<JourneyDto> BuildAsync(int doctorId, int reservationId, DateTime now, CancellationToken ct) =>
+        BuildAsync(doctorId, reservationId, 0, now, ct);
+
+    /// <summary>
+    /// The journey of a surgery request that has no OR reservation (a missed opportunity that stopped before the OR): the steps up to the
+    /// booking from the request, the steps of surgery itself empty.
+    /// </summary>
+    public Task<JourneyDto> BuildForRequestAsync(int doctorId, int admissionRequestNo, CancellationToken ct) =>
+        BuildAsync(doctorId, 0, admissionRequestNo, DateTime.Now, ct);
+
+    public async Task<JourneyDto> BuildAsync(int doctorId, int reservationId, int admissionRequestNo, DateTime now, CancellationToken ct)
     {
         // The reads that need only the reservation number start with the core query (which checks the patient is the doctor's),
         // so the page waits for one round of HIS queries rather than two. If the check fails, they are cancelled and not used.
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var rt = cts.Token;
-        var coreT = q.CoreAsync(doctorId, reservationId, rt);
+        // Without a reservation (a request that never reached the OR) the reservation's reads find nothing.
+        var coreT = reservationId > 0 ? q.CoreAsync(doctorId, reservationId, rt) : q.CoreByRequestAsync(doctorId, admissionRequestNo, rt);
         var checkT = q.PreOpChecklistAsync(reservationId, rt);
         var safetyT = q.SafetyChecklistAsync(reservationId, rt);
         var careT = q.CarePlanAsync(reservationId, rt);
@@ -53,7 +64,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         if (core is null)
         {
             await Abandon();
-            throw AppError.NotFound("No such OR reservation for this doctor, or it is not one of their patients.");
+            throw AppError.NotFound(reservationId > 0 ? "No such OR reservation for this doctor, or it is not one of their patients."
+                : "No such surgery request for this doctor, or it is not one of their patients.");
         }
 
         async Task Abandon()
@@ -68,7 +80,9 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var labsT = LabsAsync(core.PatientType, core.PatientId, core.AdmissionNo);
         var vitalsT = q.VitalsAsync(core.AdmissionNo, ct);
         // Consents have no admission link in HIS: those signed in the 60 days up to the day after surgery.
-        var consentT = q.ConsentsAsync(core.PatientId, core.OperationDate?.Date.AddDays(-60), core.OperationDate?.Date.AddDays(2), ct);
+        // Without an OR date (no reservation): around the planned surgery, else up to now.
+        var around = (core.OperationDate ?? core.PlannedSurgery ?? now).Date;
+        var consentT = q.ConsentsAsync(core.PatientId, around.AddDays(-60), around.AddDays(2), ct);
         var preAnT = q.PreAnesthesiaAsync(core.AdmissionRequestNo, core.ReservationId, ct);
         var evalT = q.EvaluationAsync(core.AdmissionRequestNo, core.ReservationId, ct);
         var approvalT = q.ApprovalAsync(core.AdmissionRequestNo, ct);

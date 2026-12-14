@@ -178,17 +178,21 @@ public static class Endpoints
             return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, number, pageNo, size, ct, openFirst == true, phase, milestone, claim, part);
         });
 
-        // Detailed journey of one OR reservation (issue #4). The reservation must be one of the doctor's patients; every view is logged.
-        app_.MapGet("/journey", async (int? doctorId, int? reservationId, ClaimsPrincipal user, IDashboardQueries doctors,
+        // Detailed journey of one OR reservation (issue #4), or of a surgery request with no reservation (admissionRequestNo: a missed
+        // opportunity that stopped before the OR). It must be one of the doctor's patients; every view is logged.
+        app_.MapGet("/journey", async (int? doctorId, int? reservationId, int? admissionRequestNo, ClaimsPrincipal user, IDashboardQueries doctors,
             JourneyService journey, ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
-            if (reservationId is null or <= 0) throw AppError.Invalid("Pick an OR reservation (OTReservationID).");
+            if (reservationId is null or <= 0 && admissionRequestNo is null or <= 0)
+                throw AppError.Invalid("Pick an OR reservation (OTReservationID) or a surgery request (AdmissionRequestNo).");
             var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
             logs.CreateLogger("OrTracker.Audit").LogInformation(
-                "AUDIT journey viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), reservation {ReservationId}",
-                user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, reservationId);
-            return await journey.BuildAsync(doctorId.Value, reservationId.Value, ct);
+                "AUDIT journey viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), reservation {ReservationId}, request {AdmissionRequestNo}",
+                user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, reservationId, admissionRequestNo);
+            return reservationId is > 0
+                ? await journey.BuildAsync(doctorId.Value, reservationId.Value, ct)
+                : await journey.BuildForRequestAsync(doctorId.Value, admissionRequestNo!.Value, ct);
         });
 
         // Surgery planning board: the doctor's open surgery requests, from the insurer's approval to ready for surgery. As of now.

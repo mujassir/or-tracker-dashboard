@@ -1,4 +1,4 @@
-import { Component, effect, inject, signal, untracked } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
@@ -68,7 +68,8 @@ type SectionKey = 'patients';
       } @else {
         <!-- Missed opportunities: surgery requested that never happened (not the period's: the last months, as of now). -->
         @if (missed.data(); as mo) {
-          @if (mo.cases.length) {
+          @if (mo.cases.length && !missedClosed()) {
+            <div class="missed-wrap">
             <a class="missed-card" routerLink="/missed" aria-label="Open the missed opportunities">
               <span class="mc-n">{{ mo.cases.length }}</span>
               <span class="mc-text">
@@ -79,6 +80,10 @@ type SectionKey = 'patients';
               </span>
               <span class="mc-go">View <span aria-hidden="true">›</span></span>
             </a>
+            <!-- Closed: not shown again today for this doctor. -->
+            <button type="button" class="mc-close" title="Close: not shown again today" aria-label="Close the missed opportunities alert for today"
+                    (click)="closeMissed()"><span aria-hidden="true">×</span></button>
+            </div>
           }
         }
 
@@ -182,7 +187,12 @@ type SectionKey = 'patients';
     </ng-template>
   `,
   styles: `
-    .missed-card { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; padding: 12px 16px; border-radius: var(--radius);
+    .missed-wrap { position: relative; margin-bottom: 14px; }
+    .mc-close { all: unset; box-sizing: border-box; position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; display: grid; place-items: center;
+                border-radius: 50%; cursor: pointer; color: var(--text-3); font-size: 18px; line-height: 1; }
+    .mc-close:hover { background: var(--surface-hover); color: var(--text); }
+    .mc-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .missed-card { display: flex; align-items: center; gap: 14px; padding: 12px 44px 12px 16px; border-radius: var(--radius);
                    border: 1px solid color-mix(in srgb, var(--bad) 30%, var(--border)); background: var(--surface-solid); color: inherit; text-decoration: none; }
     .missed-card:hover { border-color: var(--bad); }
     .missed-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -287,6 +297,35 @@ export class DashboardPage {
   patients = new Section<PatientList>();
   /** Missed opportunities, as of now (not the period's): the count and how many patients were never contacted. */
   missed = new Section<MissedOpportunities>();
+  /** The day each doctor's missed opportunities alert was closed (local date), kept in the browser: closed, it stays hidden that day. */
+  private static readonly MISSED_CLOSED_KEY = 'ortracker.missedClosed';
+  private missedClosedOn = signal<Record<string, string>>(DashboardPage.readMissedClosed());
+  /** The alert was closed today for the doctor being viewed. */
+  missedClosed = computed(() => {
+    const id = this.viewing.doctor()?.doctorId;
+    return id != null && this.missedClosedOn()[id] === DashboardPage.today();
+  });
+
+  closeMissed(): void {
+    const id = this.viewing.doctor()?.doctorId;
+    if (id == null) return;
+    const today = DashboardPage.today();
+    // Only today's entries are kept: earlier days no longer hide anything.
+    const next: Record<string, string> = Object.fromEntries(
+      Object.entries({ ...this.missedClosedOn(), [id]: today } as Record<string, string>).filter(([, d]) => d === today));
+    this.missedClosedOn.set(next);
+    try { localStorage.setItem(DashboardPage.MISSED_CLOSED_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
+  }
+
+  /** Today as yyyy-mm-dd in the browser's time zone. */
+  private static today(): string {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  private static readMissedClosed(): Record<string, string> {
+    try { return JSON.parse(localStorage.getItem(DashboardPage.MISSED_CLOSED_KEY) ?? '{}') ?? {}; } catch { return {}; }
+  }
   private router = inject(Router);
   readonly Math = Math;
   page = signal(1);
