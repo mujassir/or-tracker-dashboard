@@ -7,6 +7,7 @@ import { Period } from '../core/period';
 import { Theme } from '../core/theme';
 import { Viewing } from '../core/viewing';
 import { Icon } from '../shared/icon';
+import { DoctorPicker } from './doctor-picker';
 
 interface NavItem { path: string; label: string; icon: string; }
 
@@ -20,7 +21,7 @@ const NAV: NavItem[] = [
 /** The app frame: menu on the left, and a "viewing as" banner when the admin has picked a doctor. */
 @Component({
   selector: 'v-shell',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, Icon],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, Icon, DoctorPicker],
   host: { '(document:keydown.escape)': 'menuOpen.set(false)' },
   template: `
     <a class="skip" href="#main">Skip to content</a>
@@ -57,7 +58,12 @@ const NAV: NavItem[] = [
                   [attr.aria-label]="rail() ? 'Expand the menu' : 'Collapse the menu'" [title]="rail() ? 'Expand the menu' : 'Collapse the menu'"><v-icon name="panel-left" /></button>
           <div class="scope">
             @if (viewing.doctor(); as d) {
-              <span class="viewing" role="status"><v-icon name="eye" [size]="16" /> Viewing as <strong>{{ d.name }}</strong></span>
+              <!-- The admin changes the doctor here (not on a journey, which is one patient of this doctor); anyone else only sees who is viewed. -->
+              @if (canPickDoctor()) {
+                <v-doctor-picker />
+              } @else {
+                <span class="viewing" role="status"><v-icon name="eye" [size]="16" /> Viewing as <strong>{{ d.name }}</strong></span>
+              }
             } @else {
               <span class="faint">No doctor selected. Pick one on the <a routerLink="/doctors">Doctors</a> page.</span>
             }
@@ -194,10 +200,14 @@ export class Shell {
     });
   }
   private destroyRef = inject(DestroyRef);
+  /** Signed in as the admin (the API's AdminLogin.Role). */
+  isAdmin = computed(() => this.auth.user()?.role === 'admin');
   initials = computed(() => (this.auth.user()?.displayName ?? '?').split(' ').map(p => p[0]).slice(0, 2).join('').toUpperCase());
 
   /** The period applies to the Doctors, Dashboard and Patients screens; a journey is one patient's whole story. */
   private url = toSignal(this.router.events.pipe(filter(e => e instanceof NavigationEnd), map(() => this.router.url)), { initialValue: this.router.url });
+  /** The admin can change the doctor from the header, except on the journey screen (one patient of the doctor viewed). */
+  canPickDoctor = computed(() => this.isAdmin() && !/^\/journey(\/|\?|$)/.test(this.url()));
   showPeriod = computed(() => /^\/(doctors|dashboard|patients)(\/|\?|$)/.test(this.url()));
   periodError = signal<string | null>(null);
   private clearError = effect(() => { this.url(); untracked(() => this.periodError.set(null)); });

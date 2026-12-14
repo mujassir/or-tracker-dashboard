@@ -31,7 +31,8 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
           <div class="tabs" role="tablist" aria-labelledby="look-lbl">
             @for (l of lookbacks; track l.days) {
               <button type="button" role="tab" [class.active]="days() === l.days" [attr.aria-selected]="days() === l.days"
-                      [title]="l.title" (click)="setDays(l.days)">{{ l.label }}</button>
+                      [title]="l.title" [attr.aria-busy]="busy() && days() === l.days" (click)="setDays(l.days)">
+                @if (busy() && days() === l.days) { <span class="spinner" aria-hidden="true"></span> }{{ l.label }}</button>
             }
           </div>
         </div>
@@ -43,9 +44,19 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
     } @else {
       @if (error()) { <p class="notice bad" role="alert">{{ error() }} <button type="button" class="btn sm" (click)="load()">Try again</button></p> }
 
-      @if (data(); as d) {
+      @if (busy()) {
+        <!-- Loading (the first time, or another period): a bar, then the shape of the page, not the previous period's numbers. -->
+        <div class="bar" role="progressbar" aria-label="Loading missed opportunities"><span></span></div>
+        <div class="skel" role="status" aria-live="polite">
+          <p class="faint small skel-note"><span class="spinner" aria-hidden="true"></span>
+            Loading requests of the last {{ lookbackLabel() }} from HIS… this can take a moment for a long period.</p>
+          <div class="skel-grid">@for (i of [1,2,3,4,5,6,7,8,9]; track $index) { <div class="skel-tile"></div> }</div>
+          <div class="skel-line w40"></div>
+          @for (i of [1,2,3,4]; track $index) { <div class="skel-block"></div> }
+        </div>
+      } @else if (data(); as d) {
         <!-- Where the requests stopped, in the order of the pathway. A stage filters the list; one with nobody in it cannot be picked. -->
-        <div class="stages" role="group" aria-label="Where the requests stopped" [class.stale]="busy()">
+        <div class="stages" role="group" aria-label="Where the requests stopped">
           <button type="button" class="stage all" [class.on]="!stage()" [attr.aria-pressed]="!stage()" (click)="stage.set(null)">
             <span class="n">{{ d.cases.length }}</span><span class="lbl">All missed</span>
           </button>
@@ -67,7 +78,7 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
         <p class="faint">
           {{ rows().length }} of {{ d.cases.length }} request{{ d.cases.length === 1 ? '' : 's' }} ·
           requested {{ date(d.from) }} to {{ date(d.to) }}
-          (at least {{ d.settings.staleDays }} days ago) @if (busy()) { · <span role="status">Loading…</span> }
+          (at least {{ d.settings.staleDays }} days ago)
         </p>
 
         <!-- Each request as a row with its journey graph, as on the dashboard: the step it stopped at is red. A row opens the full
@@ -129,8 +140,6 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
             }
           </ul>
         }
-      } @else if (busy()) {
-        <p class="muted" role="status">Loading from HIS…</p>
       }
     }
   `,
@@ -140,7 +149,25 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
     .look { display: flex; flex-direction: column; gap: 4px; }
     .look-lbl { font-size: 12.5px; color: var(--text-3); }
     .look .tabs { margin: 0; }
-    .stale { opacity: .6; }
+    .look .tabs button { display: inline-flex; align-items: center; gap: 6px; }
+    /* Loading: an indeterminate bar, then the page's shape. */
+    .bar { position: relative; height: 3px; margin: -6px 0 12px; overflow: hidden; border-radius: 3px; background: var(--accent-soft); }
+    .bar span { position: absolute; top: 0; bottom: 0; width: 35%; border-radius: 3px; background: var(--accent); animation: slide 1.1s ease-in-out infinite; }
+    .skel { display: grid; gap: 10px; }
+    .skel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 4px; }
+    .skel-tile, .skel-line, .skel-block { border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--surface-2) 25%, var(--border) 50%, var(--surface-2) 75%);
+                                          background-size: 200% 100%; animation: shimmer 1.3s ease-in-out infinite; }
+    .skel-tile { height: 62px; }
+    .skel-line { height: 14px; }
+    .skel-line.w40 { width: 40%; }
+    .skel-block { height: 76px; }
+    .skel-note { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+    .spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border-strong); border-top-color: var(--accent);
+               animation: spin .8s linear infinite; display: inline-block; flex: none; }
+    @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes slide { from { left: -35%; } to { left: 100%; } }
+    @media (prefers-reduced-motion: reduce) { .skel-tile, .skel-line, .skel-block, .spinner, .bar span { animation: none; } }
     .stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 12px; }
     .stage { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px;
              border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-solid); }
@@ -284,6 +311,9 @@ export class MissedPage {
     if (list.length === 0) return c.diagnosis || 'Procedure not recorded';
     return list.length > 1 ? `${list[0]} +${list.length - 1} more` : list[0];
   }
+
+  /** "month", "3 months"... of the tab picked. */
+  lookbackLabel = () => ({ 30: 'month', 90: '3 months', 180: '6 months', 365: 'year' } as Record<number, string>)[this.days()] ?? `${this.days()} days`;
 
   stageLabel = (id: string) => this.data()?.stages.find(s => s.id === id)?.label ?? id;
   /** "Mon 23 Nov", with the year when it is not this year ("Sun 14 Dec 2025"). */
