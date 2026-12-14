@@ -1,5 +1,4 @@
 import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
@@ -16,7 +15,7 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
  */
 @Component({
   selector: 'v-missed',
-  imports: [FormsModule, RouterLink],
+  imports: [RouterLink],
   template: `
     <div class="head">
       <div>
@@ -26,11 +25,15 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
         }
       </div>
       @if (viewing.doctor()) {
-        <label class="field look">Requested in the last
-          <select name="days" [ngModel]="days()" (ngModelChange)="setDays($event)">
-            @for (n of lookbacks; track n) { <option [ngValue]="n">{{ n }} days</option> }
-          </select>
-        </label>
+        <div class="look">
+          <span class="look-lbl" id="look-lbl">Requested in the last</span>
+          <div class="tabs" role="tablist" aria-labelledby="look-lbl">
+            @for (l of lookbacks; track l.days) {
+              <button type="button" role="tab" [class.active]="days() === l.days" [attr.aria-selected]="days() === l.days"
+                      [title]="l.title" (click)="setDays(l.days)">{{ l.label }}</button>
+            }
+          </div>
+        </div>
       }
     </div>
 
@@ -61,7 +64,8 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
         </div>
 
         <p class="faint">
-          {{ rows().length }} of {{ d.cases.length }} request{{ d.cases.length === 1 ? '' : 's' }} · requested {{ date(d.from) }} to {{ date(d.to) }}
+          {{ rows().length }} of {{ d.cases.length }} request{{ d.cases.length === 1 ? '' : 's' }} ·
+          requested {{ date(d.from) }} to {{ date(d.to) }}
           (at least {{ d.settings.staleDays }} days ago) @if (busy()) { · <span role="status">Loading…</span> }
         </p>
 
@@ -142,7 +146,9 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
   styles: `
     h1 { margin: 0 0 4px; }
     .head { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: flex-end; margin-bottom: 14px; }
-    .look { min-width: 170px; }
+    .look { display: flex; flex-direction: column; gap: 4px; }
+    .look-lbl { font-size: 12.5px; color: var(--text-3); }
+    .look .tabs { margin: 0; }
     .stale { opacity: .6; }
     .stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 12px; }
     .stage { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px;
@@ -189,7 +195,13 @@ export class MissedPage {
   private api = inject(Api);
   viewing = inject(Viewing);
 
-  readonly lookbacks = [90, 180, 365];
+  /** Look back (days of requests). */
+  readonly lookbacks = [
+    { days: 30, label: '1M', title: 'Requested in the last month' },
+    { days: 90, label: '3M', title: 'Requested in the last 3 months' },
+    { days: 180, label: '6M', title: 'Requested in the last 6 months' },
+    { days: 365, label: '1Y', title: 'Requested in the last year' },
+  ];
   days = signal(180);
   data = signal<MissedOpportunities | null>(null);
   busy = signal(false);
@@ -235,7 +247,8 @@ export class MissedPage {
   }
 
   setDays(n: number): void {
-    this.days.set(Number(n));
+    if (n === this.days()) return;
+    this.days.set(n);
     void this.load();
   }
 
@@ -254,6 +267,10 @@ export class MissedPage {
   }
 
   stageLabel = (id: string) => this.data()?.stages.find(s => s.id === id)?.label ?? id;
-  date = (v: string | null) => fmtDate(v, true);
+  /** "Mon 23 Nov", with the year when it is not this year ("Sun 14 Dec 2025"). */
+  date = (v: string | null) => {
+    const y = v ? Number(v.slice(0, 4)) : NaN;
+    return fmtDate(v, true) + (y && y !== new Date().getFullYear() ? ` ${y}` : '');
+  };
   time = fmtTime;
 }
