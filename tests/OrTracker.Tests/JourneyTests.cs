@@ -242,7 +242,8 @@ public sealed class JourneyServiceTests
         Assert.Equal("Pre-op checklist: 1 item(s) answered No", step.Warning);
         var items = step.Sections.Single(s => s.Title == "Pre-op checklist").Rows!;
         Assert.Equal("Item 1 (ID check)", items[0]["Item"]);                  // no wording in HIS: the item number
-        Assert.Equal(("Consent signed", "Consent", "Yes"), (items[1]["Item"], items[1]["Group"], items[1]["Answer"]));
+        Assert.Equal(("Consent signed", "Yes"), (items[1]["Item"], items[1]["Answer"]));
+        Assert.Equal(["Item", "Answer", "Comments"], items[0].Keys);
 
         f.Checklist[0] = new ChecklistRow { LineItemId = 1, IsYes = true, EndorsedOn = OpDay.AddHours(-6), ReceivedOn = OpDay.AddHours(7), ReceivedBy = "Nurse B" };
         step = Step(await Build(f), "or-reception");

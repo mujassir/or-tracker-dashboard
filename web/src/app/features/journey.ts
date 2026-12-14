@@ -237,7 +237,26 @@ const VIEW_KEY = 'ortracker.journeyView';
               }
             </dl>
           }
-          @if (s.id === 'or' && sec.title === 'Times' && sec.rows?.length) {
+          @if (s.id === 'or-reception' && sec.title === 'Pre-op checklist' && sec.rows?.length) {
+            <!-- The checklist as counts by answer; a count lists its items, the same count again closes the list. -->
+            <div class="answers" role="group" aria-label="Checklist items by answer">
+              @for (a of answerCounts(sec.rows); track a.answer) {
+                <!-- A count of 0 shows, but has nothing to list: not clickable. -->
+                <button type="button" class="answer" [class]="a.cls" [class.on]="checkAnswer() === a.answer" [attr.aria-pressed]="checkAnswer() === a.answer"
+                        [disabled]="a.count === 0" (click)="checkAnswer.set(checkAnswer() === a.answer ? null : a.answer)">
+                  {{ a.label }}: <strong>{{ a.count }}</strong>
+                </button>
+              }
+            </div>
+            @if (checkAnswer() !== null && answerRows(sec.rows, checkAnswer()!).length) {
+              @let picked = checkAnswer()!;
+              <ul class="answer-list" [class]="picked === 'Yes' ? 'yes' : picked === 'No' ? 'no' : 'none'">
+                @for (row of answerRows(sec.rows, picked); track $index) {
+                  <li><span class="item">{{ row['Item'] }}</span>@if (row['Comments']) { <span class="faint small">{{ row['Comments'] }}</span> }</li>
+                }
+              </ul>
+            }
+          } @else if (s.id === 'or' && sec.title === 'Times' && sec.rows?.length) {
             <!-- The OR times as a journey along the time they took. -->
             <v-or-times [rows]="sec.rows" />
           } @else if (sec.rows?.length) {
@@ -361,6 +380,24 @@ const VIEW_KEY = 'ortracker.journeyView';
     .sec-table th:first-child { z-index: 2; }
     /* A date and time stays on one line (it wraps badly at its hyphens); long text (test lists, findings) gets room to read. */
     .sec-table td.date { white-space: nowrap; }
+    .answers { display: flex; flex-wrap: wrap; gap: 8px; }
+    .answer { all: unset; box-sizing: border-box; cursor: pointer; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--border);
+              background: var(--surface-solid); font-size: 13px; font-weight: 600; }
+    .answer:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .answer:disabled { cursor: default; opacity: .55; }
+    .answer.yes { color: var(--good); border-color: color-mix(in srgb, var(--good) 35%, transparent); background: var(--good-soft); }
+    .answer.no { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, transparent); background: var(--bad-soft); }
+    .answer.none { color: var(--text-2); }
+    .answer.yes.on { background: var(--good); border-color: var(--good); color: #fff; }
+    .answer.no.on { background: var(--bad); border-color: var(--bad); color: #fff; }
+    .answer.none.on { background: var(--text-2); border-color: var(--text-2); color: #fff; }
+    .answer-list { list-style: none; margin: 10px 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+    .answer-list li { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px 9px 14px; border-top: 1px solid var(--border); position: relative; }
+    .answer-list li:first-child { border-top: 0; }
+    .answer-list li::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--border-strong); }
+    .answer-list.yes li::before { background: var(--good); }
+    .answer-list.no li::before { background: var(--bad); }
+    .answer-list .item { font-weight: 600; }
     .sec-table td.long { min-width: 200px; white-space: normal; } /* also a long first column (checklist item text) */
     .sec-table td:first-child { z-index: 1; background: var(--surface-solid); font-weight: 600; }
     @media (max-width: 640px) {
@@ -520,6 +557,19 @@ export class JourneyPage {
   };
 
   /** A table cell holding a date (yyyy-MM-dd, with or without a time), kept on one line. */
+  /** The pre-op checklist answer whose items are listed (Yes, No, or '' for not answered); null lists none. */
+  checkAnswer = signal<string | null>(null);
+
+  /** Checklist items by answer: Yes and No always, Not answered only when some are. */
+  answerCounts(rows: Record<string, string | null>[]) {
+    const count = (a: string) => rows.filter(r => (r['Answer'] ?? '') === a).length;
+    const list = [{ answer: 'Yes', label: 'Yes', cls: 'yes', count: count('Yes') }, { answer: 'No', label: 'No', cls: 'no', count: count('No') }];
+    const none = count('');
+    return none ? [...list, { answer: '', label: 'Not answered', cls: 'none', count: none }] : list;
+  }
+
+  answerRows = (rows: Record<string, string | null>[], answer: string) => rows.filter(r => (r['Answer'] ?? '') === answer);
+
   isDate = (v: string | null | undefined) => !!v && /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(v);
   date = (v: string | null) => fmtDate(v, true);
   dateTime = fmtDateTime;

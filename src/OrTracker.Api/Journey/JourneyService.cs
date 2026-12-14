@@ -523,7 +523,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         if (check.Count > 0)
             sections.Add(new JourneySection("Pre-op checklist", [],
                 check.Select(c => Row(("Item", (Tidy(c.ItemText) ?? $"Item {c.LineItemId}") + (_o.IdVerificationItemIds.Contains(c.LineItemId) ? " (ID check)" : "")),
-                    ("Group", Tidy(c.ItemGroup)), ("Answer", c.IsYes is true ? "Yes" : c.IsYes is false ? "No" : null), ("Comments", Tidy(c.Comments)))).ToList()));
+                    ("Answer", c.IsYes is true ? "Yes" : c.IsYes is false ? "No" : null), ("Comments", Tidy(c.Comments)))).ToList()));
         if (consents.Count > 0)
             sections.Add(new JourneySection("Consent forms", [], consents.Select(c => Row(("Form", c.ConsentName), ("Signed", Dt(c.SignedOn)), ("By", c.SignedBy))).ToList()));
         if (preVitals.Count > 0) sections.Add(new JourneySection("Pre-op vitals", [], VitalsPivot(preVitals)));
