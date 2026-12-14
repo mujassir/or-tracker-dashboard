@@ -48,6 +48,17 @@ public sealed record MissedSettings(int StaleDays, int LookbackDays);
 public sealed record MissedOpportunities(DoctorRef Doctor, DateTime GeneratedAt, string From, string To, MissedSettings Settings,
     IReadOnlyList<MissedStage> Stages, IReadOnlyDictionary<string, int> Contacted, IReadOnlyList<MissedCase> Cases);
 
+/// <summary>One doctor's missed opportunities in counts: in all, by where they stopped (stage id → count), and by contact with the patient.</summary>
+public sealed record MissedDoctorCounts(int DoctorId, string DoctorName, string? Specialty, int Total, IReadOnlyDictionary<string, int> Stages,
+    int NotContacted, int NoResponse, int Responded, int Emergency);
+
+/// <summary>
+/// Missed opportunities of every doctor, as each doctor's own page counts them. Requests: how many distinct requests in all (a request
+/// with several doctors counts once here, once for each of them in the list). Stages count distinct requests too.
+/// </summary>
+public sealed record MissedByDoctor(DateTime GeneratedAt, string From, string To, MissedSettings Settings, int Requests,
+    IReadOnlyList<MissedStage> Stages, IReadOnlyDictionary<string, int> Contacted, IReadOnlyList<MissedDoctorCounts> Doctors, bool Capped);
+
 /// <summary>
 /// Missed opportunities: surgery the doctor asked for that never happened, each placed where it stopped (the furthest point it reached),
 /// with the OR coordinator's contacts with the patient.
@@ -98,6 +109,68 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
             new MissedSettings(_o.StaleDays, days),
             Stages.Select(s => new MissedStage(s.Id, s.Label, s.Hint, cases.Count(c => c.Stage == s.Id))).ToList(), contacted, cases);
     }
+
+    public Task<MissedByDoctor> ByDoctorAsync(int? lookbackDays, CancellationToken ct) => ByDoctorAsync(lookbackDays, DateTime.Now, ct);
+
+    /// <summary>
+    /// Every doctor's missed opportunities in counts. A request counts for each doctor with a part in it (the doctor rule of the doctor's
+    /// own page: requesting, admitting, booking, surgeon, reservation and admission doctors), less a doctor blocked from the patient, so a
+    /// doctor's numbers here are the numbers on their page. Only doctors the Doctors page lists (active, not a HIS dummy doctor).
+    /// </summary>
+    public async Task<MissedByDoctor> ByDoctorAsync(int? lookbackDays, DateTime now, CancellationToken ct)
+    {
+        var today = now.Date;
+        var days = lookbackDays ?? _o.LookbackDays;
+        var from = today.AddDays(-days);
+        var toExclusive = today.AddDays(-_o.StaleDays + 1);
+        var rows = toExclusive > from ? await q.CasesAsync(null, from, toExclusive, today, _o.SurgicalAdmissionTypes, ct) : [];
+        var contactsT = q.ContactsAsync(rows.Select(r => r.AdmissionRequestNo).ToList(), ct);
+        var blockedT = q.BlockedAsync(ct);
+        var ids = rows.SelectMany(DoctorsOf).Distinct().ToList();
+        var doctorsT = ids.Count > 0 ? q.DoctorsAsync(ids, ct) : Task.FromResult<IReadOnlyList<MissedDoctorRow>>([]);
+        await Task.WhenAll(contactsT, blockedT, doctorsT);
+
+        var status = contactsT.Result.GroupBy(c => c.AdmissionRequestNo)
+            .ToDictionary(g => g.Key, g => g.Any(c => c.Responded) ? "responded" : "no-response");
+        var blocked = blockedT.Result.Select(b => (b.DoctorId, b.PatientType, b.PatientId)).ToHashSet();
+        var doctors = doctorsT.Result.ToDictionary(d => d.DoctorId);
+        var placed = rows.Select(r => (Row: r, Stage: Place(r).Stage, Contact: status.GetValueOrDefault(r.AdmissionRequestNo) ?? "none")).ToList();
+
+        var perDoctor = placed
+            .SelectMany(c => DoctorsOf(c.Row).Distinct()
+                .Where(id => doctors.ContainsKey(id) && !blocked.Contains((id, c.Row.PatientType, c.Row.PatientId)))
+                .Select(id => (Id: id, Case: c)))
+            .GroupBy(x => x.Id)
+            .Select(g =>
+            {
+                var d = doctors[g.Key];
+                var list = g.Select(x => x.Case).ToList();
+                return new MissedDoctorCounts(d.DoctorId, Tidy(d.DoctorName) ?? $"Doctor {d.DoctorId}", Tidy(d.Specialty), list.Count,
+                    Stages.ToDictionary(s => s.Id, s => list.Count(c => c.Stage == s.Id)),
+                    list.Count(c => c.Contact == "none"), list.Count(c => c.Contact == "no-response"), list.Count(c => c.Contact == "responded"),
+                    list.Count(c => c.Row.Emergency));
+            })
+            .OrderByDescending(d => d.Total).ThenBy(d => d.DoctorName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        // The totals count the requests of the doctors listed, each once.
+        var counted = placed.Where(c => DoctorsOf(c.Row).Any(id => doctors.ContainsKey(id) && !blocked.Contains((id, c.Row.PatientType, c.Row.PatientId))))
+            .ToList();
+        return new MissedByDoctor(now, from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            toExclusive.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), new MissedSettings(_o.StaleDays, days), counted.Count,
+            Stages.Select(s => new MissedStage(s.Id, s.Label, s.Hint, counted.Count(c => c.Stage == s.Id))).ToList(),
+            new Dictionary<string, int>
+            {
+                ["none"] = counted.Count(c => c.Contact == "none"),
+                ["no-response"] = counted.Count(c => c.Contact == "no-response"),
+                ["responded"] = counted.Count(c => c.Contact == "responded"),
+            },
+            perDoctor, rows.Count >= MissedQueries.AllDoctorsLimit);
+    }
+
+    /// <summary>The doctors with a part in the request: the doctor rule of the missed opportunities page.</summary>
+    private static IEnumerable<int> DoctorsOf(MissedRow r) =>
+        new[] { r.RequestDoctorId, r.RequestAdmittingId, r.BookingDoctorId, r.SurgeonId, r.ReservationDoctorId, r.AdmittingDoctorId, r.PerformingDoctorId }
+            .Where(id => id is > 0).Select(id => id!.Value);
 
     private static int StageIndex(string id) => Stages.Select((s, i) => (s.Id, i)).First(x => x.Id == id).i;
 

@@ -208,6 +208,16 @@ public static class Endpoints
 
         // Missed opportunities: the doctor's surgery requests that never led to surgery, where each stopped, and the contacts with the
         // patient. Requests made in the last `days` days (default MissedOpportunities:LookbackDays) and old enough to count. As of now.
+        // Missed opportunities of every doctor, in counts (as each doctor's own page counts them). Every view is logged.
+        app_.MapGet("/missed/doctors", async (int? days, ClaimsPrincipal user, OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs,
+            CancellationToken ct) =>
+        {
+            if (days is not null and (< 30 or > 730)) throw AppError.Invalid("Look back between 30 and 730 days.");
+            logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT missed opportunities by doctor viewed: user {User}, {Days} days",
+                user.Identity?.Name, days);
+            return await missed.ByDoctorAsync(days, ct);
+        });
+
         app_.MapGet("/missed", async (int? doctorId, int? days, ClaimsPrincipal user, IDashboardQueries doctors,
             OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs, CancellationToken ct) =>
         {

@@ -308,6 +308,16 @@ export interface MissedCase {
   journey: StageMarker[];
 }
 export interface MissedStage { id: string; label: string; hint: string; count: number; }
+/** One doctor's missed opportunities in counts (stages: stage id → count). */
+export interface MissedDoctorCounts {
+  doctorId: number; doctorName: string; specialty: string | null; total: number; stages: Record<string, number>;
+  notContacted: number; noResponse: number; responded: number; emergency: number;
+}
+/** Every doctor's missed opportunities, as each doctor's own page counts them. */
+export interface MissedByDoctor {
+  generatedAt: string; from: string; to: string; settings: { staleDays: number; lookbackDays: number }; requests: number;
+  stages: MissedStage[]; contacted: Record<'none' | 'no-response' | 'responded', number>; doctors: MissedDoctorCounts[]; capped: boolean;
+}
 export interface MissedOpportunities {
   doctor: { doctorId: number; name: string }; generatedAt: string; from: string; to: string;
   settings: { staleDays: number; lookbackDays: number };

@@ -6,6 +6,14 @@ public sealed class MissedRow
     public int AdmissionRequestNo { get; init; }
     public DateTime RequestDate { get; init; }
     public int? RequestStatus { get; init; }
+    /// <summary>The doctors with a part in the request (the doctor rule): requesting and admitting, booking, surgeon and reservation doctor, admission's.</summary>
+    public int? RequestDoctorId { get; init; }
+    public int? RequestAdmittingId { get; init; }
+    public int? BookingDoctorId { get; init; }
+    public int? SurgeonId { get; init; }
+    public int? ReservationDoctorId { get; init; }
+    public int? AdmittingDoctorId { get; init; }
+    public int? PerformingDoctorId { get; init; }
     public byte PatientType { get; init; }
     public int PatientId { get; init; }
     public string? PatientName { get; init; }
@@ -55,11 +63,30 @@ public sealed class ContactRow
     public string? Feedback { get; init; }
 }
 
+/// <summary>A patient a doctor is blocked from (HIS_DoctorBlockedPatient): the doctor's lists leave the patient out.</summary>
+public sealed class BlockedRow
+{
+    public int DoctorId { get; init; }
+    public byte PatientType { get; init; }
+    public int PatientId { get; init; }
+}
+
+/// <summary>An active doctor (not a HIS dummy doctor), with the specialty as the Doctors page reads it.</summary>
+public sealed class MissedDoctorRow
+{
+    public int DoctorId { get; init; }
+    public string DoctorName { get; init; } = "";
+    public string? Specialty { get; init; }
+}
+
 public interface IMissedQueries
 {
-    Task<IReadOnlyList<MissedRow>> CasesAsync(int doctorId, DateTime from, DateTime toExclusive, DateTime today, IReadOnlyCollection<string> surgicalTypes,
+    /// <summary>The doctor's missed opportunities; with no doctor, every doctor's (without the display-only columns, names and procedures).</summary>
+    Task<IReadOnlyList<MissedRow>> CasesAsync(int? doctorId, DateTime from, DateTime toExclusive, DateTime today, IReadOnlyCollection<string> surgicalTypes,
         CancellationToken ct);
     Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct);
+    Task<IReadOnlyList<BlockedRow>> BlockedAsync(CancellationToken ct);
+    Task<IReadOnlyList<MissedDoctorRow>> DoctorsAsync(IReadOnlyCollection<int> doctorIds, CancellationToken ct);
 }
 
 /// <summary>
@@ -72,20 +99,38 @@ public interface IMissedQueries
 /// </summary>
 public sealed class MissedQueries(HisDb his) : IMissedQueries
 {
-    public Task<IReadOnlyList<MissedRow>> CasesAsync(int doctorId, DateTime from, DateTime toExclusive, DateTime today,
+    /// <summary>The most requests the all-doctors summary reads (one doctor's page reads 500).</summary>
+    public const int AllDoctorsLimit = 20000;
+
+    public Task<IReadOnlyList<MissedRow>> CasesAsync(int? doctorId, DateTime from, DateTime toExclusive, DateTime today,
         IReadOnlyCollection<string> surgicalTypes, CancellationToken ct)
     {
-        var procedures = SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
+        // Every doctor's (the Missed by doctor summary): only what places and counts a request, none of HIS's name functions per row.
+        var all = doctorId is null;
+        string Show(string expr) => all ? "NULL" : expr;
+        var procedures = all ? "CAST(NULL AS nvarchar(max))" : SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
+        var doctorRule = all ? "" : """
+              -- The doctor's (the planning board's rule).
+              AND (r.DoctorID = @DoctorId OR r.AdmittingDoctorID = @DoctorId OR b.DoctorID = @DoctorId
+                   OR o.PrimaryDoctorID = @DoctorId OR o.DoctorID = @DoctorId
+                   OR a.AdmittingDoctorID = @DoctorId OR a.PerformingDoctorID = @DoctorId)
+              AND NOT EXISTS (SELECT 1 FROM dbo.HIS_DoctorBlockedPatient bp WITH (NOLOCK)
+                               WHERE bp.SetupID = r.SetupID AND bp.ProjectID = r.ProjectID AND bp.DoctorID = @DoctorId
+                                 AND bp.PatientType = r.PatientType AND bp.PatientID = r.PatientID AND ISNULL(bp.Status, 1) = 1)
+            """;
         var sql = $$"""
-            SELECT TOP 500
+            SELECT TOP {{(all ? AllDoctorsLimit : 500)}}
                    r.AdmissionRequestNo, r.AdmissionRequestDate AS RequestDate, r.Status AS RequestStatus, r.PatientType, r.PatientID AS PatientId,
-                   dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, r.PatientType, r.PatientID, 0, 0) AS PatientName,
+                   r.DoctorID AS RequestDoctorId, r.AdmittingDoctorID AS RequestAdmittingId, b.DoctorID AS BookingDoctorId,
+                   o.PrimaryDoctorID AS SurgeonId, o.DoctorID AS ReservationDoctorId, a.AdmittingDoctorID AS AdmittingDoctorId,
+                   a.PerformingDoctorID AS PerformingDoctorId,
+                   {{Show("dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, r.PatientType, r.PatientID, 0, 0)")}} AS PatientName,
                    p.Gender, p.DateofBirth AS DateOfBirth, NULLIF(LTRIM(RTRIM(p.MobileNumber)), '') AS Mobile,
-                   dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0, 0) AS RequestingDoctor,
+                   {{Show("dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0, 0)")}} AS RequestingDoctor,
                    NULLIF(LTRIM(RTRIM(r.Diagnosis)), '') AS Diagnosis,
                    CAST(CASE WHEN ISNULL(r.EmergencyAdmissionReq, 0) = 1 OR b.SurgeryPriority = 1 THEN 1 ELSE 0 END AS bit) AS Emergency,
                    COALESCE(NULLIF(am.CompanyID, 0), NULLIF(r.CompanyID, 0)) AS CompanyId,
-                   NULLIF(dbo.fn_HIS_GetCompanyName(@SetupId, @ProjectId, COALESCE(NULLIF(am.CompanyID, 0), NULLIF(r.CompanyID, 0)), 0, 0), '') AS Insurer,
+                   {{Show("NULLIF(dbo.fn_HIS_GetCompanyName(@SetupId, @ProjectId, COALESCE(NULLIF(am.CompanyID, 0), NULLIF(r.CompanyID, 0)), 0, 0), '')")}} AS Insurer,
                    b.OTBookingRequestNo AS BookingNo, b.RequestDate AS BookingRequestDate, b.Status AS BookingStatus, b.PlannedSurgeryDateTime AS PlannedSurgery,
                    o.OTReservationID AS ReservationId, o.OperationDate, o.Status AS ReservationStatus, o.ConfirmedOn,
                    a.AdmissionDate, ev.ResultCode AS EvalResultCode, ev.Result AS EvalResult, ev.EvalOn,
@@ -136,7 +181,7 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
             ) ap
             OUTER APPLY (
                 SELECT TOP 1 e.EvaluationResult AS ResultCode,
-                       NULLIF(dbo.fn_GetParameterDescription(@SetupId, 1, 143, e.EvaluationResult, 0, 1), '') AS Result,
+                       {{Show("NULLIF(dbo.fn_GetParameterDescription(@SetupId, 1, 143, e.EvaluationResult, 0, 1), '')")}} AS Result,
                        COALESCE(e.EvaluatorDate1, e.CreatedOn) AS EvalOn
                 FROM dbo.INP_OTReservation o2 WITH (NOLOCK)
                 JOIN dbo.His_PreAnesthesiaII e WITH (NOLOCK)
@@ -162,18 +207,12 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
                                WHERE x.SetupID = r.SetupID AND x.ProjectID = r.ProjectID AND x.AdmissionRequestNo = r.AdmissionRequestNo
                                  AND ISNULL(x.Status, 0) <> 4 AND x.PlannedSurgeryDateTime >= @Today)
               AND NOT (ISNULL(a.AdmissionNo, 0) > 0 AND a.DischargeDate IS NULL)
-              -- The doctor's (the planning board's rule).
-              AND (r.DoctorID = @DoctorId OR r.AdmittingDoctorID = @DoctorId OR b.DoctorID = @DoctorId
-                   OR o.PrimaryDoctorID = @DoctorId OR o.DoctorID = @DoctorId
-                   OR a.AdmittingDoctorID = @DoctorId OR a.PerformingDoctorID = @DoctorId)
-              AND NOT EXISTS (SELECT 1 FROM dbo.HIS_DoctorBlockedPatient bp WITH (NOLOCK)
-                               WHERE bp.SetupID = r.SetupID AND bp.ProjectID = r.ProjectID AND bp.DoctorID = @DoctorId
-                                 AND bp.PatientType = r.PatientType AND bp.PatientID = r.PatientID AND ISNULL(bp.Status, 1) = 1)
+            {{doctorRule}}
             ORDER BY r.AdmissionRequestDate DESC, r.AdmissionRequestNo DESC;
             """;
         return his.QueryAsync<MissedRow>(sql, new
         {
-            his.SetupId, his.ProjectId, DoctorId = doctorId, From = from, ToExclusive = toExclusive, Today = today.Date,
+            his.SetupId, his.ProjectId, DoctorId = doctorId ?? 0, From = from, ToExclusive = toExclusive, Today = today.Date,
             Types = surgicalTypes.Count > 0 ? surgicalTypes : ["Surgical"],
         }, ct);
     }
@@ -209,7 +248,47 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
     /// <summary>A date-time that carries a time of day (not the date alone, nor the empty 1900-01-01).</summary>
     private static string RealClock(string col) => $"({col} > '1900-01-02' AND CAST({col} AS time) <> '00:00')";
 
-    public Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct)
+    /// <summary>The contacts of the requests, read 1000 requests at a time (SQL Server takes at most 2100 parameters).</summary>
+    public async Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct)
+    {
+        var all = new List<ContactRow>();
+        foreach (var chunk in admissionRequestNos.Distinct().Chunk(1000))
+            all.AddRange(await ContactsChunkAsync(chunk, ct));
+        return all;
+    }
+
+    public async Task<IReadOnlyList<BlockedRow>> BlockedAsync(CancellationToken ct)
+    {
+        const string sql = """
+            SELECT bp.DoctorID AS DoctorId, bp.PatientType, bp.PatientID AS PatientId
+            FROM dbo.HIS_DoctorBlockedPatient bp WITH (NOLOCK)
+            WHERE bp.SetupID = @SetupId AND bp.ProjectID = @ProjectId AND ISNULL(bp.Status, 1) = 1
+            """;
+        return await his.QueryAsync<BlockedRow>(sql, new { his.SetupId, his.ProjectId }, ct);
+    }
+
+    /// <summary>The doctors among these that the Doctors page lists (active, not a HIS dummy doctor), with their specialty.</summary>
+    public async Task<IReadOnlyList<MissedDoctorRow>> DoctorsAsync(IReadOnlyCollection<int> doctorIds, CancellationToken ct)
+    {
+        const string sql = """
+            SELECT d.DoctorID AS DoctorId, d.DoctorName,
+                   (SELECT TOP 1 sp.Description
+                      FROM dbo.HIS_DoctorSpeciality s WITH (NOLOCK)
+                      JOIN dbo.STP_Parameter sp WITH (NOLOCK)
+                        ON sp.SetupID = @SetupId AND sp.ParameterGroup = 1 AND sp.ParameterType = 10
+                       AND sp.ParameterCode = s.SpecialityID AND sp.IsActive = 1
+                     WHERE s.SetupID = d.SetupID AND s.ProjectID = d.ProjectID AND s.DoctorID = d.DoctorID AND s.IsActive = 1) AS Specialty
+            FROM dbo.HIS_Doctor d WITH (NOLOCK)
+            WHERE d.SetupID = @SetupId AND d.ProjectID = @ProjectId AND d.DoctorID IN @Ids
+              AND ISNULL(d.IsDoctorDummy, 0) = 0 AND d.IsActive = 1
+            """;
+        var all = new List<MissedDoctorRow>();
+        foreach (var chunk in doctorIds.Distinct().Chunk(1000))
+            all.AddRange(await his.QueryAsync<MissedDoctorRow>(sql, new { his.SetupId, his.ProjectId, Ids = chunk }, ct));
+        return all;
+    }
+
+    private Task<IReadOnlyList<ContactRow>> ContactsChunkAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct)
     {
         if (admissionRequestNos.Count == 0) return Task.FromResult<IReadOnlyList<ContactRow>>([]);
         const string sql = """

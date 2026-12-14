@@ -15,8 +15,13 @@ public sealed class MissedTests
     {
         public List<MissedRow> Cases { get; } = [];
         public List<ContactRow> Contacts { get; } = [];
+        public List<BlockedRow> Blocked { get; } = [];
+        public List<MissedDoctorRow> Doctors { get; } = [];
         public (DateTime From, DateTime ToExclusive)? Asked { get; private set; }
-        public Task<IReadOnlyList<MissedRow>> CasesAsync(int doctorId, DateTime from, DateTime toExclusive, DateTime today,
+        public Task<IReadOnlyList<BlockedRow>> BlockedAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<BlockedRow>>(Blocked);
+        public Task<IReadOnlyList<MissedDoctorRow>> DoctorsAsync(IReadOnlyCollection<int> doctorIds, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<MissedDoctorRow>>(Doctors.Where(d => doctorIds.Contains(d.DoctorId)).ToList());
+        public Task<IReadOnlyList<MissedRow>> CasesAsync(int? doctorId, DateTime from, DateTime toExclusive, DateTime today,
             IReadOnlyCollection<string> surgicalTypes, CancellationToken ct)
         {
             Asked = (from, toExclusive);
@@ -30,9 +35,10 @@ public sealed class MissedTests
         new(f, Options.Create(new MissedOptions()), Options.Create(new PlanningOptions()));
 
     private static MissedRow Row(int no, int? company = 301, int? booking = 50001, int? bookingStatus = 79, int? approvalNo = null, int? approval = null,
-        int? reservation = null, int? reservationStatus = null, int? requestStatus = 1) => new()
+        int? reservation = null, int? reservationStatus = null, int? requestStatus = 1, int? requestDoctor = null, int? bookingDoctor = null,
+        int? surgeon = null) => new()
     {
-        AdmissionRequestNo = no, RequestDate = Now.AddDays(-30), RequestStatus = requestStatus, PatientType = 1, PatientId = 300000 + no,
+        AdmissionRequestNo = no, RequestDoctorId = requestDoctor, BookingDoctorId = bookingDoctor, SurgeonId = surgeon, RequestDate = Now.AddDays(-30), RequestStatus = requestStatus, PatientType = 1, PatientId = 300000 + no,
         PatientName = "Test  Patient", CompanyId = company, Insurer = "Gulf Health", BookingNo = booking, BookingStatus = bookingStatus,
         BookingRequestDate = booking is null ? null : Now.AddDays(-29), PlannedSurgery = booking is null ? null : Now.Date.AddDays(-20),
         ApprovalNo = approvalNo, ApprovalStatus = approval, SubmittedOn = approvalNo is null ? null : Now.AddDays(-28),
@@ -128,6 +134,37 @@ public sealed class MissedTests
         Assert.Equal(("2026-09-15", "2026-11-30"), (m.From, m.To));
         Assert.Equal(["no-booking", "or-cancelled"], m.Cases.Select(c => c.Stage));
         Assert.Equal(8, m.Stages.Count);
+        Assert.Equal(1, m.Stages.Single(s => s.Id == "no-booking").Count);
+    }
+
+    [Fact]
+    public async Task By_doctor_counts_each_request_for_every_doctor_in_it_as_their_own_page_does()
+    {
+        var f = new Fake();
+        f.Doctors.AddRange([
+            new MissedDoctorRow { DoctorId = 1001, DoctorName = "Dr. Sara Malik", Specialty = "General Surgery" },
+            new MissedDoctorRow { DoctorId = 1002, DoctorName = "Dr. Omar Haddad" },
+        ]);
+        // 1: requested by 1001, operated on by 1002 (reserved, date passed). 2: 1001 only, and 1001 again as the booking doctor.
+        // 3: 1002, but 1002 is blocked from the patient. 4: a HIS dummy doctor (not in the doctor list) only.
+        f.Cases.AddRange([
+            Row(1, bookingStatus: 42, approvalNo: 11, approval: 9, reservation: 70001, reservationStatus: 2, requestDoctor: 1001, surgeon: 1002),
+            Row(2, booking: null, requestDoctor: 1001, bookingDoctor: 1001),
+            Row(3, booking: null, requestDoctor: 1002),
+            Row(4, booking: null, requestDoctor: 1090),
+        ]);
+        f.Blocked.Add(new BlockedRow { DoctorId = 1002, PatientType = 1, PatientId = 300003 });
+        f.Contacts.Add(new ContactRow { AdmissionRequestNo = 1, LineItemNo = 1, At = Now.AddDays(-25), Type = 1, Responded = true });
+
+        var m = await Service(f).ByDoctorAsync(30, Now, CancellationToken.None);
+
+        var byId = m.Doctors.ToDictionary(d => d.DoctorId);
+        Assert.Equal([1001, 1002], m.Doctors.Select(d => d.DoctorId));                  // most missed first
+        Assert.Equal((2, 1, 1, 1), (byId[1001].Total, byId[1001].Stages["date-passed"], byId[1001].Stages["no-booking"], byId[1001].Responded));
+        Assert.Equal((1, 1, 0), (byId[1002].Total, byId[1002].Stages["date-passed"], byId[1002].NotContacted));
+        // Requests in all: 1 and 2, each once (3 is blocked for its only doctor, 4 has no listed doctor).
+        Assert.Equal(2, m.Requests);
+        Assert.Equal(1, m.Contacted["none"]);
         Assert.Equal(1, m.Stages.Single(s => s.Id == "no-booking").Count);
     }
 }

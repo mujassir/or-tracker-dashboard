@@ -4,6 +4,7 @@ import { DoctorsPage } from './features/doctors';
 import { DashboardPage } from './features/dashboard';
 import { JourneyPage } from './features/journey';
 import { MissedPage } from './features/missed';
+import { MissedDoctorsPage } from './features/missed-doctors';
 import { PatientsPage } from './features/patients';
 import { Login } from './layout/login';
 import { Shell } from './layout/shell';
@@ -18,6 +19,7 @@ export const routes: Routes = [
       { path: 'patients', component: PatientsPage, title: 'Patients · OR Tracker' },
       { path: 'journey', component: JourneyPage, title: 'Journey · OR Tracker' },
       { path: 'missed', component: MissedPage, title: 'Missed opportunities · OR Tracker' },
+      { path: 'missed-doctors', component: MissedDoctorsPage, title: 'Missed by doctor · OR Tracker' },
     ],
   },
   { path: '**', redirectTo: '' },
