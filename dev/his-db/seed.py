@@ -476,10 +476,18 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
                 # Item 1 is the patient ID / wristband check (Journey:IdVerificationItemIds in docker-compose.yml).
                 # Coming surgeries: handed over by the ward the evening before, received in OR on the day.
                 received = done or op_day < 0
+                def check_note(n):
+                    """(IsYes, Comments) of checklist item n: mostly Yes with no comment; some No, some with a note."""
+                    if n == 1 and not done and i % 9 == 4: return 0, "Wristband missing"
+                    if n == 1 and i % 5 == 1: return 1, "ID band re-printed, name spelling corrected"
+                    if n == 2 and i % 4 == 1: return 1, "Consent signed by son as guardian"
+                    if n == 3 and i % 6 == 3:
+                        return (1, "Site marked in holding area") if done else (0, "Site not marked yet, surgeon informed")
+                    return 1, ""
                 for n in (1, 2, 3):
+                    is_yes, note = check_note(n)
                     add_set("HIS_PreOperativeCheckList", OTReservationID=res_no, LineItemID=n,
-                        Comments="Wristband missing" if n == 1 and not done and i % 9 == 4 else "",
-                        IsYes=0 if n == 1 and not done and i % 9 == 4 else 1, EndorsedBy=NURSES[i % 4][0],
+                        Comments=note, IsYes=is_yes, EndorsedBy=NURSES[i % 4][0],
                         EndorsedOn=day(op_day - 1, 18), ReceivedBy=NURSES[(i + 2) % 4][0] if received else None,
                         ReceivedOn=day(op_day, 7) if received else None)
             if done and rng2.random() < 0.5:
