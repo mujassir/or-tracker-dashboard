@@ -292,3 +292,22 @@ export interface Journey {
   generatedAt: string;
   settings: { comparisonLabCodes: string[] };
 }
+
+/** Missed opportunities: surgery the doctor asked for that never happened, where each stopped, and the contacts with the patient. */
+export interface MissedContact { at: string; type: string; coordinator: string | null; responded: boolean; feedback: string | null; notes: string | null; }
+export interface MissedContactSummary {
+  status: 'none' | 'no-response' | 'responded'; count: number; last: string | null; lastType: string | null; lastBy: string | null; feedback: string | null;
+}
+export interface MissedCase {
+  admissionRequestNo: number; requestDate: string; daysSince: number; patientId: number; mrn: string; patientName: string | null;
+  ageYears: number | null; sex: string | null; mobile: string | null; diagnosis: string | null; procedures: string | null;
+  requestingDoctor: string | null; emergency: boolean; payer: 'insurance' | 'cash'; insurer: string | null; approval: string | null;
+  stage: string; detail: string; stoppedOn: string | null; reservationId: number | null; admissionNo: number;
+  contact: MissedContactSummary; contacts: MissedContact[];
+}
+export interface MissedStage { id: string; label: string; hint: string; count: number; }
+export interface MissedOpportunities {
+  doctor: { doctorId: number; name: string }; generatedAt: string; from: string; to: string;
+  settings: { staleDays: number; lookbackDays: number };
+  stages: MissedStage[]; contacted: Record<'none' | 'no-response' | 'responded', number>; cases: MissedCase[];
+}

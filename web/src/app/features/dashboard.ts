@@ -5,7 +5,7 @@ import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
 import { DashboardCache, TilePart } from '../core/dashboard-cache';
-import { DashboardHeader, JourneyMilestone, JourneyPhase, PatientList, PatientRow } from '../core/models';
+import { DashboardHeader, JourneyMilestone, JourneyPhase, MissedOpportunities, PatientList, PatientRow } from '../core/models';
 import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
 import { fmtDate, fmtTime } from '../shared/format';
@@ -66,6 +66,22 @@ type SectionKey = 'patients';
       @if (head.error()) {
         <p class="notice bad" role="alert">{{ head.error() }} <button type="button" class="btn small-btn" (click)="load()">Try again</button></p>
       } @else {
+        <!-- Missed opportunities: surgery requested that never happened (not the period's: the last months, as of now). -->
+        @if (missed.data(); as mo) {
+          @if (mo.cases.length) {
+            <a class="missed-card" routerLink="/missed" aria-label="Open the missed opportunities">
+              <span class="mc-n">{{ mo.cases.length }}</span>
+              <span class="mc-text">
+                <strong>Missed opportunities</strong>
+                <span class="muted">Surgery requested in the last {{ mo.settings.lookbackDays }} days that never happened and nothing is booked
+                  @if (mo.contacted.none) { · <span class="mc-bad">{{ mo.contacted.none }} never contacted</span> }
+                  @if (mo.contacted['no-response']) { · {{ mo.contacted['no-response'] }} not responding }</span>
+              </span>
+              <span class="mc-go">View <span aria-hidden="true">›</span></span>
+            </a>
+          }
+        }
+
         <!-- The journey funnel: of the period's patients, how many reached each milestone. A tile lists the patients it counts. -->
         @if (milestones(); as ms) {
           <section class="counts" aria-label="Patient journey milestones" [class.stale]="patients.loading()">
@@ -166,6 +182,15 @@ type SectionKey = 'patients';
     </ng-template>
   `,
   styles: `
+    .missed-card { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; padding: 12px 16px; border-radius: var(--radius);
+                   border: 1px solid color-mix(in srgb, var(--bad) 30%, var(--border)); background: var(--surface-solid); color: inherit; text-decoration: none; }
+    .missed-card:hover { border-color: var(--bad); }
+    .missed-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .mc-n { font-size: 26px; font-weight: 700; color: var(--bad); font-variant-numeric: tabular-nums; min-width: 32px; text-align: center; }
+    .mc-text { display: flex; flex-direction: column; gap: 2px; flex: 1; font-size: 13px; }
+    .mc-text strong { font-size: 14px; }
+    .mc-bad { color: var(--bad); font-weight: 600; }
+    .mc-go { font-weight: 600; color: var(--accent-strong); white-space: nowrap; }
     h1 { margin: 0 0 4px; }
     .head { margin-bottom: 16px; }
     .small { font-size: 12.5px; }
@@ -260,6 +285,8 @@ export class DashboardPage {
   /** Doctor, period and settings: a quick request, logged on the server as a dashboard view. */
   head = new Section<DashboardHeader>();
   patients = new Section<PatientList>();
+  /** Missed opportunities, as of now (not the period's): the count and how many patients were never contacted. */
+  missed = new Section<MissedOpportunities>();
   private router = inject(Router);
   readonly Math = Math;
   page = signal(1);
@@ -270,7 +297,7 @@ export class DashboardPage {
   /** A section's data once the header (settings, period) is in too. */
   ready = <T,>(sec: Section<T>): T | null => (this.head.data() ? sec.data() : null);
 
-  private readonly all = [this.head, this.patients];
+  private readonly all = [this.head, this.patients, this.missed];
   private cache = inject(DashboardCache);
   /** The doctor and period the data is for: the cache's scope. */
   private scope(): string {
@@ -326,6 +353,7 @@ export class DashboardPage {
   load(): void {
     this.loadHead();
     this.loadTilesThenList();
+    void this.missed.load(() => this.get<MissedOpportunities>('missed', false));
   }
 
   /**

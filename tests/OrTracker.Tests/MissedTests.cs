@@ -1,0 +1,101 @@
+using Microsoft.Extensions.Options;
+using OrTracker.Api.His;
+using OrTracker.Api.Missed;
+using OrTracker.Api.Planning;
+
+namespace OrTracker.Tests;
+
+/// <summary>Missed opportunities: where each surgery request stopped, and the contacts with the patient.</summary>
+public sealed class MissedTests
+{
+    private static readonly DateTime Now = new(2026, 12, 14, 12, 0, 0);
+    private static readonly DoctorInfo Doctor = new() { DoctorId = 1001, DoctorName = "Dr. Sara Malik", IsActive = true };
+
+    private sealed class Fake : IMissedQueries
+    {
+        public List<MissedRow> Cases { get; } = [];
+        public List<ContactRow> Contacts { get; } = [];
+        public (DateTime From, DateTime ToExclusive)? Asked { get; private set; }
+        public Task<IReadOnlyList<MissedRow>> CasesAsync(int doctorId, DateTime from, DateTime toExclusive, DateTime today,
+            IReadOnlyCollection<string> surgicalTypes, CancellationToken ct)
+        {
+            Asked = (from, toExclusive);
+            return Task.FromResult<IReadOnlyList<MissedRow>>(Cases);
+        }
+        public Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<ContactRow>>(Contacts.Where(c => admissionRequestNos.Contains(c.AdmissionRequestNo)).ToList());
+    }
+
+    private static MissedService Service(Fake f) =>
+        new(f, Options.Create(new MissedOptions()), Options.Create(new PlanningOptions()));
+
+    private static MissedRow Row(int no, int? company = 301, int? booking = 50001, int? bookingStatus = 79, int? approvalNo = null, int? approval = null,
+        int? reservation = null, int? reservationStatus = null, int? requestStatus = 1) => new()
+    {
+        AdmissionRequestNo = no, RequestDate = Now.AddDays(-30), RequestStatus = requestStatus, PatientType = 1, PatientId = 300000 + no,
+        PatientName = "Test  Patient", CompanyId = company, Insurer = "Gulf Health", BookingNo = booking, BookingStatus = bookingStatus,
+        BookingRequestDate = booking is null ? null : Now.AddDays(-29), PlannedSurgery = booking is null ? null : Now.Date.AddDays(-20),
+        ApprovalNo = approvalNo, ApprovalStatus = approval, SubmittedOn = approvalNo is null ? null : Now.AddDays(-28),
+        ReservationId = reservation, ReservationStatus = reservationStatus, OperationDate = reservation is null ? null : Now.Date.AddDays(-20),
+    };
+
+    [Theory]
+    [InlineData("no-booking", null, null, null, null, null, null, 1)]
+    [InlineData("no-booking", 50001, 4, null, null, null, null, 1)]       // the booking request was cancelled
+    [InlineData("no-approval", 50001, 79, null, null, null, null, 1)]
+    [InlineData("no-approval", 50001, 79, 11, 4, null, null, 1)]          // the approval request was cancelled
+    [InlineData("insurer", 50001, 79, 11, 67, null, null, 1)]
+    [InlineData("insurer", 50001, 79, 11, 59, null, null, 1)]             // more information asked
+    [InlineData("rejected", 50001, 79, 11, 10, null, null, 1)]
+    [InlineData("not-booked", 50001, 79, 11, 9, null, null, 1)]
+    [InlineData("not-booked", 50001, 79, 11, 8, null, null, 1)]           // partly approved
+    [InlineData("or-cancelled", 50001, 42, 11, 9, 70001, 4, 1)]
+    [InlineData("date-passed", 50001, 42, 11, 9, 70001, 2, 1)]
+    [InlineData("request-cancelled", 50001, 42, 11, 9, 70001, 2, 4)]      // a cancelled request wins over everything
+    public void A_request_stops_at_the_furthest_point_it_reached(string stage, int? booking, int? bookingStatus, int? approvalNo, int? approval,
+        int? reservation, int? reservationStatus, int requestStatus) =>
+        Assert.Equal(stage, Service(new Fake()).Place(Row(1, booking: booking, bookingStatus: bookingStatus, approvalNo: approvalNo, approval: approval,
+            reservation: reservation, reservationStatus: reservationStatus, requestStatus: requestStatus)).Stage);
+
+    [Fact]
+    public void A_cash_patient_needs_no_approval()
+    {
+        var (stage, detail, _) = Service(new Fake()).Place(Row(1, company: 0));
+        Assert.Equal("not-booked", stage);
+        Assert.StartsWith("Cash patient", detail);
+    }
+
+    [Fact]
+    public async Task Contacts_say_whether_the_patient_was_reached()
+    {
+        var f = new Fake();
+        f.Cases.AddRange([Row(1), Row(2), Row(3)]);
+        f.Contacts.AddRange([
+            new ContactRow { AdmissionRequestNo = 2, LineItemNo = 1, At = Now.AddDays(-25), Type = 1, Notes = "Called, no answer" },
+            new ContactRow { AdmissionRequestNo = 2, LineItemNo = 2, At = Now.AddDays(-22), Type = 2 },
+            new ContactRow { AdmissionRequestNo = 3, LineItemNo = 1, At = Now.AddDays(-25), Type = 1, Responded = true, Feedback = "Going elsewhere" },
+            new ContactRow { AdmissionRequestNo = 3, LineItemNo = 2, At = Now.AddDays(-20), Type = 9 },
+        ]);
+        var m = await Service(f).BuildAsync(Doctor, null, Now, CancellationToken.None);
+        var byNo = m.Cases.ToDictionary(c => c.AdmissionRequestNo);
+        Assert.Equal(("none", 0), (byNo[1].Contact.Status, byNo[1].Contact.Count));
+        Assert.Equal(("no-response", 2, "SMS"), (byNo[2].Contact.Status, byNo[2].Contact.Count, byNo[2].Contact.LastType));
+        Assert.Equal(("responded", "Going elsewhere", "Contact type 9"), (byNo[3].Contact.Status, byNo[3].Contact.Feedback, byNo[3].Contact.LastType));
+        Assert.Equal(1, m.Contacted["none"]);
+        // Within a stage: nobody contacted first.
+        Assert.Equal([1, 2, 3], m.Cases.Select(c => c.AdmissionRequestNo));
+    }
+
+    [Fact]
+    public async Task Only_requests_old_enough_count_and_stages_follow_the_pathway()
+    {
+        var f = new Fake();
+        f.Cases.AddRange([Row(1, reservation: 70001, reservationStatus: 4, bookingStatus: 42, approvalNo: 11, approval: 9), Row(2, booking: null)]);
+        var m = await Service(f).BuildAsync(Doctor, 90, Now, CancellationToken.None);
+        Assert.Equal((Now.Date.AddDays(-90), Now.Date.AddDays(-13)), f.Asked);   // requested 14 days ago or earlier
+        Assert.Equal(("2026-09-15", "2026-11-30"), (m.From, m.To));
+        Assert.Equal(["no-booking", "or-cancelled"], m.Cases.Select(c => c.Stage));
+        Assert.Equal(8, m.Stages.Count);
+        Assert.Equal(1, m.Stages.Single(s => s.Id == "no-booking").Count);
+    }
+}

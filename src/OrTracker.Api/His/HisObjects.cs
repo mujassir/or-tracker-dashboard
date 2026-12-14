@@ -45,6 +45,7 @@ public static class HisObjects
         "INP_IntraOpAnesthesia",
         "INP_NursingOperativeReport",
         "INP_OTBookingRequest",
+        "INP_ORPatientCommunication",
         "INP_OTMain",
         "INP_OTMedicalStaffDetail",
         "INP_OTProcedureMapping",

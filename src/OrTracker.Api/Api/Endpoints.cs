@@ -201,6 +201,20 @@ public static class Endpoints
                 "AUDIT planning viewed: user {User} viewing as doctor {DoctorId} ({DoctorName})", user.Identity?.Name, doctor.DoctorId, doctor.DoctorName);
             return await planning.BuildAsync(doctor, ct);
         });
+
+        // Missed opportunities: the doctor's surgery requests that never led to surgery, where each stopped, and the contacts with the
+        // patient. Requests made in the last `days` days (default MissedOpportunities:LookbackDays) and old enough to count. As of now.
+        app_.MapGet("/missed", async (int? doctorId, int? days, ClaimsPrincipal user, IDashboardQueries doctors,
+            OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs, CancellationToken ct) =>
+        {
+            if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
+            if (days is < 30 or > 730) throw AppError.Invalid("Look back between 30 and 730 days.");
+            var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
+            logs.CreateLogger("OrTracker.Audit").LogInformation(
+                "AUDIT missed opportunities viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), {Days} days",
+                user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, days);
+            return await missed.BuildAsync(doctor, days, ct);
+        });
     }
 
     private static Me MeOf(ClaimsPrincipal u) =>

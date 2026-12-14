@@ -297,7 +297,8 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
     for i in range(40):
         pid = 300001 + i
         add("HIS_Patient", PatientType=PATIENT_TYPE, PatientID=pid, RegistrationDate=day(-400 + i), FirstName=FIRST[i % len(FIRST)],
-            MiddleName="", LastName=LAST[i % len(LAST)], Gender=1 if i % 2 == 0 else 2, DateofBirth=day(-365 * (25 + i % 45)), Status=1)
+            MiddleName="", LastName=LAST[i % len(LAST)], Gender=1 if i % 2 == 0 else 2, DateofBirth=day(-365 * (25 + i % 45)), Status=1,
+            MobileNumber=f"0550{i:06d}")   # made up
         patients.append(pid)
 
     # ── Medical admissions (no operation, so no OR booking or reservation): the OR Tracker leaves them out everywhere ──
@@ -755,6 +756,77 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
         p_book += 1
         if resv != "none":
             p_res += 1
+
+    # ── Missed opportunities: surgery requested weeks ago that never led to surgery, each stopped at a different point, with the
+    # OR coordinator's contacts with the patient (INP_ORPatientCommunication; type 1 phone call, 2 SMS, 3 email, 4 in person) ──
+    # Each: (doctor index, days ago requested, where it stopped, insured, contacts [(days after the request, type, responded, feedback, notes)])
+    NO_ANSWER = "Called, no answer"
+    MISSED = [
+        (0, 21, "no-booking", True, []),
+        (0, 35, "no-booking", True, [(3, 1, False, "", NO_ANSWER), (6, 2, False, "", "SMS sent: please call to book your surgery")]),
+        (0, 48, "no-approval", True, [(4, 1, True, "Will come after Ramadan", "Patient wants to postpone")]),
+        (0, 30, "rejected", True, [(9, 1, True, "Cannot pay without insurance", "Explained the cash option")]),
+        (0, 26, "pending", True, []),
+        (0, 60, "approved", True, [(12, 1, False, "", NO_ANSWER), (14, 1, False, "", NO_ANSWER), (18, 2, False, "", "SMS sent")]),
+        (0, 75, "or-cancelled", True, [(20, 1, True, "Going to another hospital", "Patient declined")]),
+        (0, 40, "not-operated", False, [(16, 1, True, "Was sick on the day, will call back", "")]),
+        (0, 90, "request-cancelled", True, [(5, 1, True, "Does not want surgery now", "Doctor informed")]),
+        (0, 55, "cash", False, []),
+        (1, 33, "no-booking", True, [(2, 1, False, "", NO_ANSWER)]),
+        (1, 44, "approved", True, []),
+        (1, 70, "rejected", True, [(10, 4, True, "Will appeal with the insurer himself", "")]),
+        (2, 28, "no-approval", True, []),
+        (2, 52, "or-cancelled", False, [(22, 1, False, "", NO_ANSWER)]),
+        (2, 65, "cash", False, [(8, 1, True, "Too expensive", "Gave the estimate")]),
+        (3, 38, "no-booking", True, []),
+        (4, 47, "pending", True, [(15, 3, False, "", "Email with the insurer's questions sent to the patient")]),
+    ]
+    m_req, m_book, m_res = 2026200001, 52001, 72001
+    for k, (di, ago, where, insured, contacts) in enumerate(MISSED):
+        doc = DOCTORS[di]
+        did, spec, clinic = doc[0], doc[2], doc[3]
+        patient = patients[(k * 7 + 5) % len(patients)]
+        company = INSURERS[k % len(INSURERS)][0] if insured else 0
+        req_day, planned = -ago, -ago + 10
+        add("INP_AdmissionRequest", AdmissionRequestNo=m_req, CompanyID=company, AdmissionRequestDate=day(req_day, 10), AppointmentNo=470000 + k,
+            ExpectedAdmissionDate=day(planned - 1, 8), PatientType=PATIENT_TYPE, PatientID=patient, ClinicID=clinic, DoctorID=did,
+            AdmittingClinicID=clinic, AdmittingDoctorID=did, RoomCategoryID=1, DaysToStay=2, EmergencyAdmissionReq=0, FloorID=2,
+            Diagnosis=["Inguinal hernia", "Gallstones", "Knee osteoarthritis", "Chronic tonsillitis"][k % 4], PlanofCare="Surgery",
+            MainLineOfTreatement="Operative management", TypeOfAdmission="Surgical", PreOperativeOrders="", PastMedicalHistory="",
+            PastSurgicalHistory="", OtherRiskFactors="", EstimatedCost=15000, Status=4 if where == "request-cancelled" else 1, IsAnesthesiaReferred=0)
+        if where not in ("no-booking", "request-cancelled"):
+            add("INP_OTBookingRequest", OTBookingRequestNo=m_book, AdmissionRequestNo=m_req, PatientType=PATIENT_TYPE, PatientID=patient,
+                RequestDate=day(req_day + 1, 11), DoctorID=did, SurgeryPriority=2, PlannedSurgeryDateTime=day(planned, 9), AssistanceDoctorIDs="",
+                Remarks="", Status=42 if where in ("or-cancelled", "not-operated") else 79)
+            m_book += 1
+        appr = {"rejected": 10, "pending": 67, "approved": 9, "or-cancelled": 9}.get(where) if insured else None
+        if appr:
+            sent, decided = req_day + 2, (req_day + 5 if appr != 67 else None)
+            add_set("HIS_ApprovalMain", ApprovalNo=approval_no, ApprovalDate=day(sent, 9), PatientType=PATIENT_TYPE, PatientID=patient,
+                    CompanyID=company, SubCategoryID=1, DoctorID=did, ClinicID=clinic, ApprovalType=2,
+                    ValidFrom=day(decided) if decided is not None else None, ValidTo=day(decided + 30) if decided is not None else None,
+                    RequestedAmount=15000.0, ActualApprovedAmount=15000.0 if appr == 9 else 0.0,
+                    CompanyApprovalNo=f"INS-{approval_no}" if decided is not None else "", SubmitOn=day(sent, 10),
+                    ReceiptOn=day(decided, 15) if decided is not None else None,
+                    Remarks1="Medical necessity not established" if appr == 10 else "", Remarks2="", Status=appr,
+                    AdmissionRequestNo=m_req, AdmissionNo=0, CreatedOn=day(sent, 9))
+            approval_no += 1
+        if where in ("or-cancelled", "not-operated"):
+            add("INP_OTReservation", OTReservationID=m_res, OTReservationDate=day(req_day + 6, 11), OTReservationDateN="", OTID=1 + k % 3,
+                AdmissionRequestNo=m_req, AdmissionNo=0, PrimaryDoctorID=did, PatientType=PATIENT_TYPE, PatientID=patient, PatientStatusType=42,
+                ClinicID=clinic, DoctorID=did, OperationDate=day(planned), OperationType=1, EndDate=day(planned), TimeStart="10:00",
+                TimeEnd="11:30", ASA="2", ReservationStatus=1, BookedBy=STAFF_USER[0], BookedOn=day(req_day + 6, 11),
+                ConfirmedBy=STAFF_USER[0], ConfirmedOn=day(req_day + 6, 12), Remarks="",
+                Status=4 if where == "or-cancelled" else 2, OTBookingRequestNo=m_book - 1)
+            for n, pr in enumerate(procs_by_spec[spec][:1], 1):
+                add("INP_OTProcedureMapping", OTReservationID=m_res, LineItemNo=n, ProcedureID=pr, Remarks="")
+            m_res += 1
+        for n, (after, typ, answered, feedback, notes) in enumerate(contacts, 1):
+            who = NURSES[(k + n) % len(NURSES)][0]
+            add("INP_ORPatientCommunication", AdmissionRequestNo=m_req, LineItemNo=n, PatientType=PATIENT_TYPE, PatientID=patient,
+                ORCommunicationDateTime=day(req_day + after, 11, 30), ORCommunicationType=typ, ORCoordinatorID=who, ORCoordinatorNotes=notes,
+                IsPatientResponsed=1 if answered else 0, PatientFeedback=feedback, Status=1, CreatedBy=who, CreatedOn=day(req_day + after, 11, 30))
+        m_req += 1
 
     hisgenx = "USE HISGENX;\nGO\nSET NOCOUNT ON;\n" + "\n".join(rows) + "\nGO\n"
 

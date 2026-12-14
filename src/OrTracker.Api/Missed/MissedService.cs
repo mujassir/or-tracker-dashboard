@@ -1,0 +1,165 @@
+using System.Globalization;
+using Microsoft.Extensions.Options;
+using OrTracker.Api.Dashboard;
+using OrTracker.Api.His;
+using OrTracker.Api.Planning;
+
+namespace OrTracker.Api.Missed;
+
+/// <summary>Settings of the missed opportunities page (section "MissedOpportunities").</summary>
+public sealed class MissedOptions
+{
+    /// <summary>A request is a missed opportunity once it is this many days old with no surgery and nothing ahead.</summary>
+    public int StaleDays { get; set; } = 14;
+
+    /// <summary>How far back the page looks by default (days of requests).</summary>
+    public int LookbackDays { get; set; } = 180;
+
+    /// <summary>INP_AdmissionRequest.TypeOfAdmission values of a surgical request (a request with an OR booking or reservation also counts).</summary>
+    public string[] SurgicalAdmissionTypes { get; set; } = ["Surgical"];
+
+    /// <summary>
+    /// Labels of INP_ORPatientCommunication.ORCommunicationType. HIS names them on its screen, not in a table: confirm them with the HIS team.
+    /// </summary>
+    public Dictionary<int, string> ContactTypes { get; set; } = new() { [1] = "Phone call", [2] = "SMS", [3] = "Email", [4] = "In person" };
+}
+
+public sealed record MissedContact(DateTime At, string Type, string? Coordinator, bool Responded, string? Feedback, string? Notes);
+
+/// <summary>The contact with the patient in short: none, no response (contacted, never answered), or responded.</summary>
+public sealed record MissedContactSummary(string Status, int Count, DateTime? Last, string? LastType, string? LastBy, string? Feedback);
+
+public sealed record MissedCase(
+    int AdmissionRequestNo, DateTime RequestDate, int DaysSince, int PatientId, string Mrn, string? PatientName, int? AgeYears, string? Sex,
+    string? Mobile, string? Diagnosis, string? Procedures, string? RequestingDoctor, bool Emergency, string Payer, string? Insurer, string? Approval,
+    string Stage, string Detail, DateTime? StoppedOn, int? ReservationId, int AdmissionNo, MissedContactSummary Contact,
+    IReadOnlyList<MissedContact> Contacts);
+
+public sealed record MissedStage(string Id, string Label, string Hint, int Count);
+
+public sealed record MissedSettings(int StaleDays, int LookbackDays);
+
+public sealed record MissedOpportunities(DoctorRef Doctor, DateTime GeneratedAt, string From, string To, MissedSettings Settings,
+    IReadOnlyList<MissedStage> Stages, IReadOnlyDictionary<string, int> Contacted, IReadOnlyList<MissedCase> Cases);
+
+/// <summary>
+/// Missed opportunities: surgery the doctor asked for that never happened, each placed where it stopped (the furthest point it reached),
+/// with the OR coordinator's contacts with the patient.
+/// </summary>
+public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> options, IOptions<PlanningOptions> planning)
+{
+    private readonly MissedOptions _o = options.Value;
+    private readonly PlanningOptions _p = planning.Value;
+
+    /// <summary>Where a request stopped, in the order of the surgery pathway.</summary>
+    public static readonly IReadOnlyList<(string Id, string Label, string Hint)> Stages =
+    [
+        ("no-booking", "No OT booking", "Surgery requested, but no OT booking was made"),
+        ("no-approval", "No approval request", "Insured and booked, but no approval was asked of the insurer"),
+        ("insurer", "Insurer pending", "Approval asked, the insurer never answered (or asked for more information)"),
+        ("rejected", "Insurer rejected", "The insurer refused, and no surgery since"),
+        ("not-booked", "Never booked in the OR", "Approved (or cash), but no OR reservation was made"),
+        ("or-cancelled", "OR booking cancelled", "The OR reservation was cancelled and not rebooked"),
+        ("date-passed", "Surgery date passed", "Reserved in the OR, the date passed without surgery"),
+        ("request-cancelled", "Request cancelled", "The surgery request itself was cancelled"),
+    ];
+
+    public Task<MissedOpportunities> BuildAsync(DoctorInfo doctor, int? lookbackDays, CancellationToken ct) =>
+        BuildAsync(doctor, lookbackDays, DateTime.Now, ct);
+
+    public async Task<MissedOpportunities> BuildAsync(DoctorInfo doctor, int? lookbackDays, DateTime now, CancellationToken ct)
+    {
+        var today = now.Date;
+        var days = lookbackDays ?? _o.LookbackDays;
+        var from = today.AddDays(-days);
+        var toExclusive = today.AddDays(-_o.StaleDays + 1); // requested StaleDays ago or earlier
+        var rows = toExclusive > from
+            ? await q.CasesAsync(doctor.DoctorId, from, toExclusive, today, _o.SurgicalAdmissionTypes, ct)
+            : [];
+        var contacts = (await q.ContactsAsync(rows.Select(r => r.AdmissionRequestNo).ToList(), ct))
+            .GroupBy(c => c.AdmissionRequestNo).ToDictionary(g => g.Key, g => g.OrderBy(c => c.At).ThenBy(c => c.LineItemNo).ToList());
+        var cases = rows.Select(r => Case(r, contacts.GetValueOrDefault(r.AdmissionRequestNo) ?? [], today))
+            .OrderBy(c => StageIndex(c.Stage)).ThenBy(c => ContactOrder(c.Contact.Status)).ThenByDescending(c => c.RequestDate)
+            .ToList();
+        var contacted = new Dictionary<string, int>
+        {
+            ["none"] = cases.Count(c => c.Contact.Status == "none"),
+            ["no-response"] = cases.Count(c => c.Contact.Status == "no-response"),
+            ["responded"] = cases.Count(c => c.Contact.Status == "responded"),
+        };
+        return new MissedOpportunities(new DoctorRef(doctor.DoctorId, doctor.DoctorName), now,
+            from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), toExclusive.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            new MissedSettings(_o.StaleDays, days),
+            Stages.Select(s => new MissedStage(s.Id, s.Label, s.Hint, cases.Count(c => c.Stage == s.Id))).ToList(), contacted, cases);
+    }
+
+    private static int StageIndex(string id) => Stages.Select((s, i) => (s.Id, i)).First(x => x.Id == id).i;
+
+    /// <summary>Within a stage: nobody contacted first (the clearest miss), then no response, then responded.</summary>
+    private static int ContactOrder(string status) => status switch { "none" => 0, "no-response" => 1, _ => 2 };
+
+    /// <summary>Where the request stopped: the furthest point it reached on the pathway.</summary>
+    public (string Stage, string Detail, DateTime? StoppedOn) Place(MissedRow r)
+    {
+        var insured = r.CompanyId is > 0 || r.ApprovalNo is > 0;
+        var kind = r.ApprovalNo is > 0 ? InsuranceApproval.Classify(r.ApprovalStatus, r.ApprovalStatusLabel, _p) : (ApprovalKind?)null;
+        var surgeryDate = r.OperationDate ?? r.PlannedSurgery;
+        if (r.RequestStatus == 4)
+            return ("request-cancelled", "The surgery request was cancelled in HIS", r.RequestDate);
+        if (r.ReservationId is not null)
+        {
+            var when = r.OperationDate is { } d ? $" for {d:d MMM yyyy}" : "";
+            return r.ReservationStatus is 4 or 5
+                ? ("or-cancelled", $"OR reservation{when} cancelled, not rebooked", r.OperationDate)
+                : ("date-passed", $"Reserved in the OR{when}, not operated", r.OperationDate);
+        }
+        if (r.BookingNo is null || r.BookingStatus == 4)
+            return ("no-booking", r.BookingNo is null ? "No OT booking request" : "The OT booking request was cancelled", r.BookingRequestDate ?? r.RequestDate);
+        var planned = surgeryDate is { } p ? $" (planned for {p:d MMM yyyy})" : "";
+        if (insured)
+        {
+            switch (kind)
+            {
+                case null or ApprovalKind.Cancelled:
+                    return ("no-approval", (kind is null ? "No approval request sent to " : "The approval request was cancelled: none sent since to ")
+                        + (Tidy(r.Insurer) ?? "the insurer"), r.BookingRequestDate);
+                case ApprovalKind.Pending or ApprovalKind.InfoRequested:
+                    return ("insurer", kind is ApprovalKind.InfoRequested ? "The insurer asked for more information" : "Sent to the insurer, no answer",
+                        r.SubmittedOn);
+                case ApprovalKind.Rejected:
+                    return ("rejected", "Rejected" + (Tidy(r.ApprovalRemarks) is { } why ? $": {why}" : ""), r.DecidedOn ?? r.SubmittedOn);
+            }
+            return ("not-booked", (kind is ApprovalKind.Partial ? "Partly approved" : "Approved") + $", never reserved in the OR{planned}",
+                r.DecidedOn ?? r.BookingRequestDate);
+        }
+        return ("not-booked", $"Cash patient, OT booking made, never reserved in the OR{planned}", r.BookingRequestDate);
+    }
+
+    private MissedCase Case(MissedRow r, List<ContactRow> contacts, DateTime today)
+    {
+        var (stage, detail, stoppedOn) = Place(r);
+        var list = contacts.Select(c => new MissedContact(c.At, ContactType(c.Type), Tidy(c.Coordinator), c.Responded, Tidy(c.Feedback), Tidy(c.Notes)))
+            .ToList();
+        var last = list.LastOrDefault();
+        var answer = list.LastOrDefault(c => c.Responded);
+        var summary = new MissedContactSummary(list.Count == 0 ? "none" : answer is null ? "no-response" : "responded", list.Count, last?.At,
+            last?.Type, last?.Coordinator, answer?.Feedback);
+        var insured = r.CompanyId is > 0 || r.ApprovalNo is > 0;
+        var approval = r.ApprovalNo is > 0
+            ? Tidy(r.ApprovalStatusLabel) ?? InsuranceApproval.Text(InsuranceApproval.Classify(r.ApprovalStatus, r.ApprovalStatusLabel, _p))
+            : null;
+        var age = r.DateOfBirth is { } dob ? (int?)Math.Max(0, (int)((today - dob.Date).TotalDays / 365.25)) : null;
+        return new MissedCase(r.AdmissionRequestNo, r.RequestDate, (int)(today - r.RequestDate.Date).TotalDays, r.PatientId,
+            r.PatientId.ToString(CultureInfo.InvariantCulture), Tidy(r.PatientName), age, r.Gender switch { 1 => "Male", 2 => "Female", _ => null },
+            Tidy(r.Mobile), Tidy(r.Diagnosis), Lines(r.Procedures), Tidy(r.RequestingDoctor), r.Emergency, insured ? "insurance" : "cash",
+            Tidy(r.Insurer), approval, stage, detail, stoppedOn, r.ReservationId, r.AdmissionNo, summary, list);
+    }
+
+    private string ContactType(int type) => _o.ContactTypes.TryGetValue(type, out var label) ? label : $"Contact type {type}";
+
+    private static string? Tidy(string? s) =>
+        string.IsNullOrWhiteSpace(s) ? null : string.Join(' ', s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    private static string? Lines(string? s) =>
+        string.IsNullOrWhiteSpace(s) ? null : string.Join("; ", s.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(Tidy).Where(x => x is not null));
+}

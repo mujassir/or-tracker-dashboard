@@ -12,6 +12,7 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 - **Doctors** (`/doctors`, #2): the doctors with admission requests in the period, sortable. "View as doctor" makes the app show what that doctor sees.
 - **Dashboard** (`/dashboard`, #1): for the doctor being viewed and the period, eight journey tiles (Planned, split into upcoming / overdue / ongoing / completed, then OT requested, Claims, split into cash / requested / approved / not requested, Fit for anaesthesia, Admitted, OT reserved, Operated, Back on ward: how many reached each, wait there, or are held up), and each patient's journey graph, in-progress journeys first. Every tile splits its patients into clickable parts that add up to its total (a step tile by where they stand on the step, e.g. Operated: operated / in theatre / not yet), or says All done. A tile lists the patients it counts; a part lists just those patients. Coming back to the dashboard shows the last data at once (kept a minute in the browser, refreshed in the background, cleared on sign-out).
 - **Patients** (`/patients`, #3): the doctor's surgical patients, with the journey header's details and where each patient waits in the OR flow.
+- **Missed** (`/missed`): missed opportunities, see below. The dashboard shows their count above the tiles.
 - **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 10 steps of the SME's OR flow (#7) and the steps after surgery, and the pre-op vs post-op comparison.
 
 ### Period and doctor in the header
@@ -46,12 +47,28 @@ The same graph is on the patient list and at the top of the journey screen. Each
 Hovering a step bolds its name, rings its dot and shows its full name with its status, when, who and what. On the journey screen, clicking a dot opens that step and scrolls to it.
 The graph is one component, `web/src/app/shared/stage-strip.ts`.
 
+### Missed opportunities
+
+Surgery the doctor requested that never happened: surgical admission requests (`INP_AdmissionRequest`, `TypeOfAdmission` in
+`MissedOpportunities:SurgicalAdmissionTypes`, or with an OT booking or reservation) made at least `StaleDays` (14) days ago, in the last
+90 / 180 / 365 days, with no surgery done and nothing ahead (no OR reservation or OT booking dated today or later, not in hospital on it).
+Cancelled requests are included and shown apart.
+
+Each request is placed where it stopped, the furthest point it reached: no OT booking, no approval request (insured patients), insurer
+pending, insurer rejected, never booked in the OR, OR booking cancelled, surgery date passed, request cancelled.
+
+The contacts with the patient come from `INP_ORPatientCommunication` (the OR coordinator's calls and messages per admission request:
+type, notes, whether the patient responded, their feedback). A request shows as not contacted, no response, or responded; within a stage
+the requests nobody contacted come first. Their type labels are `MissedOpportunities:ContactTypes` (default 1 phone call, 2 SMS, 3 email,
+4 in person): **confirm them, and that the coordinators record contacts in this table, with the HIS team.**
+
 ## API
 
 - `GET /api/doctors?from=&to=`
 - `GET /api/dashboard?doctorId=&from=&to=` (default: last 30 days, at most 366 days; each view is logged)
 - `GET /api/patients?doctorId=&tab=&from=&to=` (every view is logged); the dashboard adds `openFirst=true` (in-progress journeys first, with the tiles' `milestones`), and `milestone=` (a tile's patients), `phase=` (upcoming, overdue, ongoing, completed), `claim=` (cash, requested, approved, not-requested), `part=` (any tile's part, `tile:part`, e.g. `operated:pending`) or `stage=` to filter; `pageSize=0` with `openFirst=true` gives the tiles only (the dashboard asks for them first, then the list)
 - `GET /api/journey?doctorId=&reservationId=` (every view is logged)
+- `GET /api/missed?doctorId=&days=` (missed opportunities; `days` 30 to 730, default `MissedOpportunities:LookbackDays`, 180; every view is logged)
 
 Dashboard settings are under `Dashboard` in `appsettings.json` (HEWS threshold, late-start minutes, pre-op reason keywords, anaesthesia type labels).
 `Patients:CacheSeconds` (default 60) keeps the dashboard's built patient list that long, so tile clicks and pages do not read HIS again; 0 turns it off.
