@@ -99,8 +99,10 @@ public interface IMissedQueries
 /// </summary>
 public sealed class MissedQueries(HisDb his) : IMissedQueries
 {
-    /// <summary>The most requests the all-doctors summary reads (one doctor's page reads 500).</summary>
+    /// <summary>The most requests one query of the all-doctors summary reads (one doctor's page reads 500).</summary>
     public const int AllDoctorsLimit = 20000;
+    /// <summary>A query of the all-doctors summary (one slice of the period) may take this long at least: it reads every doctor's requests.</summary>
+    public const int AllDoctorsTimeoutSeconds = 120;
 
     public Task<IReadOnlyList<MissedRow>> CasesAsync(int? doctorId, DateTime from, DateTime toExclusive, DateTime today,
         IReadOnlyCollection<string> surgicalTypes, CancellationToken ct)
@@ -158,7 +160,7 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
                 ORDER BY CASE WHEN ISNULL(o.Status, 0) IN (4, 5) THEN 1 ELSE 0 END, o.OperationDate DESC, o.OTReservationID DESC
             ) o
             OUTER APPLY (
-                SELECT TOP 1 a.AdmissionNo, a.AdmissionDate, a.DischargeDate, a.AdmittingDoctorID, a.PerformingDoctorID
+                SELECT TOP 1 a.AdmissionNo, a.AdmissionDate, a.DischargeDate, a.AdmittingDoctorID, a.PerformingDoctorID, a.ApprovalNo
                 FROM dbo.INP_Admission a WITH (NOLOCK)
                 WHERE a.SetupID = r.SetupID AND a.ProjectID = r.ProjectID
                   AND (a.AdmissionRequestNo = r.AdmissionRequestNo OR (a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0))
@@ -168,7 +170,8 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
                 SELECT TOP 1 am.ApprovalNo, am.ApprovalDate, am.Status, am.CompanyID, am.SubmitOn, am.ReceiptOn, am.FeedbackStatusOn,
                        am.EApprovalRemarks, am.Remarks1, am.Remarks2
                 FROM dbo.HIS_ApprovalMain am WITH (NOLOCK)
-                WHERE am.SetupID = r.SetupID AND am.ProjectID = r.ProjectID AND am.AdmissionRequestNo = r.AdmissionRequestNo
+                WHERE am.SetupID = r.SetupID AND am.ProjectID = r.ProjectID
+                  AND {{ApprovalLink.Sql("am", "r.AdmissionRequestNo", "a.AdmissionNo", "a.ApprovalNo")}}
                 ORDER BY am.ApprovalDate DESC, am.ApprovalNo DESC
             ) am
             -- The anaesthesia appointment (the anaesthesia clinic's reservation of the request) and its evaluation, as the patient list reads them.
@@ -214,7 +217,7 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
         {
             his.SetupId, his.ProjectId, DoctorId = doctorId ?? 0, From = from, ToExclusive = toExclusive, Today = today.Date,
             Types = surgicalTypes.Count > 0 ? surgicalTypes : ["Surgical"],
-        }, ct);
+        }, ct, timeoutSeconds: all ? Math.Max(his.Options.CommandTimeoutSeconds, AllDoctorsTimeoutSeconds) : null);
     }
 
     /// <summary>

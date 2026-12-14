@@ -18,6 +18,15 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
   older than a minute (dashboard) or 5 minutes (missed). The server logs these requests as `prefetched`, not `viewed`.
 - **Doctors and Missed Summary** (every doctor, not the one viewed): going back to either shows it at once as it was left (search, sort,
   page, period tab, stage), refreshed quietly when older than a minute (Doctors) or 5 minutes (Missed Summary).
+- **Insurance approval** of a surgery: the latest HIS_ApprovalMain linked to its request (AdmissionRequestNo), named by its admission
+  (INP_Admission.ApprovalNo, as HIS's own admission reports join it) or naming its admission (HIS_ApprovalMain.AdmissionNo).
+- **Journey screen:** each step of the Patient journey strip (list and wizard) shows its time; the date shows on the first step and
+  again wherever it changes (date alone when HIS has no time).
+- **Pre-op antibiotic** (Holding step): from the surgical site infection form (INP_SurgicalSiteInfection): given or not, which, when,
+  and how long before incision; more than `Journey:AntibioticWindowMinutes` (60) before, or after incision, says so. The HIS login
+  needs SELECT on INP_SurgicalSiteInfection.
+- **1W** on both Missed pages: requests of the last 7 days, today included, without the 14-day age rule (a week holds no request that
+  old), so it shows recent requests not yet booked, not only missed ones.
 - **Missed Summary** (`/missed-doctors`, the Admin/Director menu's Missed Opportunities): every doctor's missed opportunities in counts, for the same periods: in all, by where they
   stopped, and by contact with the patient. A doctor's numbers are those of their own Missed opportunities page (a request counts for
   each doctor with a part in it). A stage tile keeps the doctors with requests stopped there; a doctor opens their page on the same period.
@@ -85,8 +94,8 @@ the requests nobody contacted come first. Their type labels are `MissedOpportuni
 - `GET /api/dashboard?doctorId=&from=&to=` (default: last 30 days, at most 366 days; each view is logged)
 - `GET /api/patients?doctorId=&tab=&from=&to=` (every view is logged); the dashboard adds `openFirst=true` (in-progress journeys first, with the tiles' `milestones`), and `milestone=` (a tile's patients), `phase=` (upcoming, overdue, ongoing, completed), `claim=` (cash, requested, approved, not-requested), `part=` (any tile's part, `tile:part`, e.g. `operated:pending`) or `stage=` to filter; `pageSize=0` with `openFirst=true` gives the tiles only (the dashboard asks for them first, then the list)
 - `GET /api/journey?doctorId=&reservationId=` (every view is logged); `admissionRequestNo=` instead of `reservationId` gives the journey of a surgery request with no OR reservation (a missed opportunity that stopped before the OR)
-- `GET /api/missed/doctors?days=` (every doctor's missed opportunities in counts; reads at most 20,000 requests, and says so when it stops there; every view is logged)
-- `GET /api/missed?doctorId=&days=` (missed opportunities; `days` 30 to 730, default `MissedOpportunities:LookbackDays`, 30; every view is logged)
+- `GET /api/missed/doctors?days=` (every doctor's missed opportunities in counts; reads the period a week at a time, at most 20,000 requests a week, and says so when it stops there; kept on the server for 10 minutes; every view is logged)
+- `GET /api/missed?doctorId=&days=` (missed opportunities; `days` 7, or 30 to 730, default `MissedOpportunities:LookbackDays`, 30; every view is logged)
 
 Dashboard settings are under `Dashboard` in `appsettings.json` (HEWS threshold, late-start minutes, pre-op reason keywords, anaesthesia type labels).
 `Patients:CacheSeconds` (default 60) keeps the dashboard's built patient list that long, so tile clicks and pages do not read HIS again; 0 turns it off.

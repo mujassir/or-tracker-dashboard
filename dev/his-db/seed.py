@@ -582,6 +582,19 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
                         Pulse=rng4.randint(64, 90), Resp=16, SpO2=rng4.randint(96, 99), BPH=(bph := rng4.randint(112, 138)), BPL=bph - 45, Temp="36.8",
                         IsActive=1, CreatedBy=member_of[anaesthetist], CreatedOn=day(op_day, 0, s_start - 30), Remarks="",
                         AnaesthesiaCondition="Stable", AnaesthesiaComplications="None")
+                # The pre-op antibiotic, on the surgical site infection form. Mostly 20-50 min before incision; some more than an hour
+                # before, some not given, some with the time alone (on 1900-01-01, as some HIS forms keep it), a few with no form.
+                abx = i % 6
+                if abx != 3:
+                    given_min = s_start - (75 if abx == 0 else 20 + (i * 7) % 31)
+                    given_at = (Raw(f"DATEADD(minute, {given_min}, CAST('1900-01-01' AS datetime))") if abx == 5
+                                else day(op_day, 0, given_min))
+                    add("INP_SurgicalSiteInfection", TransactionNo=res_no, TransactionDate=day(op_day), PatientType=PATIENT_TYPE, PatientID=patient,
+                        AdmissionNo=this_adm or 0, OTReservationID=res_no, ProcedureID=proc_ids[0], ServiceID="OT", WoundClassification="1", ASA="2",
+                        Antibiotic="" if abx == 4 else ["Cefazolin 2 g IV", "Cefuroxime 1.5 g IV", "Ceftriaxone 1 g IV"][i % 3],
+                        PreOpAntibioticYes=0 if abx == 4 else 1, PreOpAntibioticNo=1 if abx == 4 else 0,
+                        PreOpAntibioticTime=None if abx == 4 else given_at,
+                        CreatedBy=NURSES[(i + 1) % 4][0], CreatedOn=day(op_day, 0, s_end + 30))
                 add("INP_NursingOperativeReport", OTReservationID=res_no, Comments="Counts correct. Patient transferred to recovery.",
                     WardNurseId=NURSES[(i + 3) % 4][0] if op_day < -1 else None,
                     IsSpongesCorrectFirst=1, IsSpongesCorrectSecond=1, IsSpongesCorrectThird=1,

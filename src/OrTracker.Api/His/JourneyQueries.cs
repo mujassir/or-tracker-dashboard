@@ -374,6 +374,20 @@ public sealed class AppointmentRow
     public string? BookedBy { get; init; }
 }
 
+/// <summary>
+/// The pre-op antibiotic, as the surgical site infection form records it (INP_SurgicalSiteInfection): whether one was given, which, and when.
+/// </summary>
+public sealed class AntibioticRow
+{
+    /// <summary>True: given (PreOpAntibioticYes); false: not given (PreOpAntibioticNo); null: neither ticked.</summary>
+    public bool? Given { get; init; }
+    public string? Antibiotic { get; init; }
+    /// <summary>When it was given. HIS may keep the time alone (on 1900-01-01) or the date alone (00:00).</summary>
+    public DateTime? GivenAt { get; init; }
+    public DateTime? RecordedOn { get; init; }
+    public string? RecordedBy { get; init; }
+}
+
 /// <summary>The anaesthetist's pre-induction record (HIS_AnesthesiaPreInduction): the room times and the checks before induction.</summary>
 public sealed class PreInductionRow
 {
@@ -434,10 +448,11 @@ public interface IJourneyQueries
     Task<RecoveryAirwayRow?> RecoveryAirwayAsync(int reservationId, CancellationToken ct);
     Task<RecoveryNoteRow?> RecoveryNoteAsync(int reservationId, CancellationToken ct);
     Task<IReadOnlyList<AldreteRoundRow>> AldreteRoundsAsync(int reservationId, CancellationToken ct);
-    Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, CancellationToken ct);
+    Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, int admissionNo, CancellationToken ct);
     Task<IReadOnlyList<RadReportRow>> RadiologyAsync(byte patientType, int patientId, DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<AppointmentRow?> AppointmentAsync(int admissionRequestNo, CancellationToken ct);
     Task<PreInductionRow?> PreInductionAsync(int reservationId, CancellationToken ct);
+    Task<AntibioticRow?> AntibioticAsync(int reservationId, CancellationToken ct);
 }
 
 public sealed class JourneyQueries(HisDb his) : IJourneyQueries
@@ -662,14 +677,19 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
 
     public async Task<SafetyChecklistRow?> SafetyChecklistAsync(int reservationId, CancellationToken ct)
     {
-        // One row per checklist item; the verify columns carry the sign-off.
+        // One row per checklist item; the verify columns carry the sign-off. The surgeon and the anaesthetist may sign on different
+        // rows: each one's latest sign-off, from whichever row has it (as the patient list reads them).
         const string sql = """
-            SELECT TOP 1 s.DoctorVerifyOn, dbo.fn_GetMemberName(@SetupId, s.DoctorVerifyBy, 0) AS DoctorVerifyBy,
-                   s.AnesthtistVerifyOn AS AnaesthetistVerifyOn, dbo.fn_GetMemberName(@SetupId, s.AnesthtistVerifyBy, 0) AS AnaesthetistVerifyBy
-            FROM dbo.INP_SurgicalSafetyCheckList s WITH (NOLOCK)
-            WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId AND s.OTReservationID = @Id
-              AND (s.DoctorVerifyOn IS NOT NULL OR s.AnesthtistVerifyOn IS NOT NULL)
-            ORDER BY s.DoctorVerifyOn DESC
+            SELECT d.DoctorVerifyOn, dbo.fn_GetMemberName(@SetupId, d.DoctorVerifyBy, 0) AS DoctorVerifyBy,
+                   a.AnesthtistVerifyOn AS AnaesthetistVerifyOn, dbo.fn_GetMemberName(@SetupId, a.AnesthtistVerifyBy, 0) AS AnaesthetistVerifyBy
+            FROM (SELECT 1 AS One) x
+            OUTER APPLY (SELECT TOP 1 s.DoctorVerifyOn, s.DoctorVerifyBy FROM dbo.INP_SurgicalSafetyCheckList s WITH (NOLOCK)
+                          WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId AND s.OTReservationID = @Id AND s.DoctorVerifyOn IS NOT NULL
+                          ORDER BY s.DoctorVerifyOn DESC) d
+            OUTER APPLY (SELECT TOP 1 s.AnesthtistVerifyOn, s.AnesthtistVerifyBy FROM dbo.INP_SurgicalSafetyCheckList s WITH (NOLOCK)
+                          WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId AND s.OTReservationID = @Id AND s.AnesthtistVerifyOn IS NOT NULL
+                          ORDER BY s.AnesthtistVerifyOn DESC) a
+            WHERE d.DoctorVerifyOn IS NOT NULL OR a.AnesthtistVerifyOn IS NOT NULL
             """;
         return (await his.QueryAsync<SafetyChecklistRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct)).FirstOrDefault();
     }
@@ -967,11 +987,14 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
         return his.QueryAsync<AldreteRoundRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct);
     }
 
-    /// <summary>The latest insurance approval of the request, as the planning board reads it. Its status label is HIS parameter group 4, type 2.</summary>
-    public async Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, CancellationToken ct)
+    /// <summary>
+    /// The latest insurance approval of the surgery (of the request or of its admission, <see cref="ApprovalLink"/>), as the planning board
+    /// reads it. Its status label is HIS parameter group 4, type 2.
+    /// </summary>
+    public async Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, int admissionNo, CancellationToken ct)
     {
-        if (admissionRequestNo <= 0) return null;
-        const string sql = """
+        if (admissionRequestNo <= 0 && admissionNo <= 0) return null;
+        var sql = $$"""
             SELECT TOP 1 am.ApprovalNo, am.Status,
                    NULLIF(dbo.fn_GetParameterDescription(@SetupId, 4, 2, am.Status, 0, 0), '') AS StatusLabel,
                    NULLIF(dbo.fn_HIS_GetCompanyName(@SetupId, @ProjectId, am.CompanyID, 0, 0), '') AS Insurer,
@@ -980,10 +1003,13 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
                    COALESCE(am.ValidTo, am.ExpiryDate) AS ValidTo, am.RequestedAmount, am.ActualApprovedAmount AS ApprovedAmount,
                    NULLIF(LTRIM(RTRIM(COALESCE(NULLIF(am.EApprovalRemarks, ''), NULLIF(am.Remarks1, ''), am.Remarks2))), '') AS Remarks
             FROM dbo.HIS_ApprovalMain am WITH (NOLOCK)
-            WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId AND am.AdmissionRequestNo = @No
+            OUTER APPLY (SELECT TOP 1 ad.ApprovalNo FROM dbo.INP_Admission ad WITH (NOLOCK)
+                          WHERE ad.SetupID = @SetupId AND ad.ProjectID = @ProjectId AND ad.AdmissionNo = @AdmissionNo AND @AdmissionNo > 0) ad
+            WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId
+              AND {{ApprovalLink.Sql("am", "@No", "@AdmissionNo", "ad.ApprovalNo")}}
             ORDER BY am.ApprovalDate DESC, am.ApprovalNo DESC
             """;
-        return (await his.QueryAsync<ApprovalRow>(sql, new { his.SetupId, his.ProjectId, No = admissionRequestNo }, ct)).FirstOrDefault();
+        return (await his.QueryAsync<ApprovalRow>(sql, new { his.SetupId, his.ProjectId, No = admissionRequestNo, AdmissionNo = admissionNo }, ct)).FirstOrDefault();
     }
 
     /// <summary>
@@ -1020,6 +1046,23 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
             ORDER BY o.OperationDate DESC, o.OTReservationID DESC
             """;
         return (await his.QueryAsync<AppointmentRow>(sql, new { his.SetupId, his.ProjectId, No = admissionRequestNo }, ct)).FirstOrDefault();
+    }
+
+    /// <summary>The pre-op antibiotic of the reservation: the latest surgical site infection form recorded for it.</summary>
+    public async Task<AntibioticRow?> AntibioticAsync(int reservationId, CancellationToken ct)
+    {
+        if (reservationId <= 0) return null;
+        const string sql = """
+            SELECT TOP 1
+                   CAST(CASE WHEN s.PreOpAntibioticYes = 1 THEN 1 WHEN s.PreOpAntibioticNo = 1 THEN 0 END AS bit) AS Given,
+                   NULLIF(LTRIM(RTRIM(s.Antibiotic)), '') AS Antibiotic, s.PreOpAntibioticTime AS GivenAt,
+                   COALESCE(s.EditedOn, s.CreatedOn) AS RecordedOn,
+                   NULLIF(dbo.fn_GetMemberName(@SetupId, COALESCE(s.EditedBy, s.CreatedBy), 0), '') AS RecordedBy
+            FROM dbo.INP_SurgicalSiteInfection s WITH (NOLOCK)
+            WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId AND s.OTReservationID = @Id
+            ORDER BY s.TransactionDate DESC, s.TransactionNo DESC
+            """;
+        return (await his.QueryAsync<AntibioticRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct)).FirstOrDefault();
     }
 
     public async Task<PreInductionRow?> PreInductionAsync(int reservationId, CancellationToken ct)

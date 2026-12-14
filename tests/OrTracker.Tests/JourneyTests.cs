@@ -71,11 +71,13 @@ public sealed class JourneyServiceTests
         public Task<RecoveryAirwayRow?> RecoveryAirwayAsync(int reservationId, CancellationToken ct) => Task.FromResult(Airway);
         public Task<RecoveryNoteRow?> RecoveryNoteAsync(int reservationId, CancellationToken ct) => Task.FromResult(RecoveryNote);
         public Task<IReadOnlyList<AldreteRoundRow>> AldreteRoundsAsync(int reservationId, CancellationToken ct) => Task.FromResult<IReadOnlyList<AldreteRoundRow>>(Rounds);
-        public Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, CancellationToken ct) => Task.FromResult(Approval);
+        public Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, int admissionNo, CancellationToken ct) => Task.FromResult(Approval);
         public Task<IReadOnlyList<RadReportRow>> RadiologyAsync(byte patientType, int patientId, DateTime from, DateTime toExclusive, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<RadReportRow>>(Radiology);
         public Task<AppointmentRow?> AppointmentAsync(int admissionRequestNo, CancellationToken ct) => Task.FromResult(Appointment);
         public Task<PreInductionRow?> PreInductionAsync(int reservationId, CancellationToken ct) => Task.FromResult(PreInduction);
+        public AntibioticRow? Antibiotic { get; set; }
+        public Task<AntibioticRow?> AntibioticAsync(int reservationId, CancellationToken ct) => Task.FromResult(Antibiotic);
     }
 
     private static JourneyCoreRow SampleCore() => new()
@@ -258,14 +260,45 @@ public sealed class JourneyServiceTests
     [Fact]
     public async Task Holding_area_is_done_when_surgeon_and_anaesthetist_confirm()
     {
-        var f = new Fake { Safety = new SafetyChecklistRow { DoctorVerifyOn = OpDay.AddHours(8), DoctorVerifyBy = "Dr. Sara Malik" } };
+        // Still before theatre (no anaesthesia or surgery yet): one confirmation is not enough.
+        var before = SampleCore();
+        before = new JourneyCoreRow { ReservationId = before.ReservationId, AdmissionRequestNo = before.AdmissionRequestNo, AdmissionNo = before.AdmissionNo,
+            PatientType = before.PatientType, PatientId = before.PatientId, OperationDate = OpDay, TimeStart = "09:00", TimeEnd = "11:00", SurgeonId = 1001 };
+        var f = new Fake { Core = before, Safety = new SafetyChecklistRow { DoctorVerifyOn = OpDay.AddHours(8), DoctorVerifyBy = "Dr. Sara Malik" } };
         Assert.Equal("pending", Step(await Build(f), "holding").Status);
+        f.Core = SampleCore();
         f.Safety = new SafetyChecklistRow { DoctorVerifyOn = OpDay.AddHours(8), DoctorVerifyBy = "Dr. Sara Malik",
             AnaesthetistVerifyOn = OpDay.AddHours(8.2), AnaesthetistVerifyBy = "Dr. Maya Aziz" };
         f.PreInduction = new PreInductionRow { Npo = true, NpoSince = "Midnight", CreatedOn = OpDay.AddHours(8.3) };
         var step = Step(await Build(f), "holding");
         Assert.Equal("done", step.Status);
         Assert.Null(step.Warning);
+    }
+
+    [Fact]
+    public async Task Holding_shows_the_pre_op_antibiotic_and_its_timing_before_incision()
+    {
+        // Incision (actual surgery start) is 09:10 on the OR day.
+        async Task<Dictionary<string, string?>> Antibiotic(AntibioticRow? a)
+        {
+            var step = Step(await Build(new Fake { Antibiotic = a,
+                Safety = new SafetyChecklistRow { DoctorVerifyOn = OpDay.AddHours(8), DoctorVerifyBy = "Dr. Sara Malik" } }), "holding");
+            return step.Sections.Single(s => s.Title == "Pre-op antibiotic").Fields.ToDictionary(x => x.Label, x => x.Value);
+        }
+
+        Assert.Equal("Not recorded in HIS", (await Antibiotic(null))["Given"]);
+        var ok = await Antibiotic(new AntibioticRow { Given = true, Antibiotic = "Cefazolin 2 g IV", GivenAt = OpDay.AddHours(8.75) });
+        Assert.Equal(("Yes", "Cefazolin 2 g IV", "2026-12-04 08:45", "25 min before incision (within 60 min)"),
+            (ok["Given"], ok["Antibiotic"], ok["Given at"], ok["Before incision"]));
+        Assert.Equal("1 h 40 min before incision (more than the 60-minute target)",
+            (await Antibiotic(new AntibioticRow { Given = true, GivenAt = OpDay.AddHours(7.5) }))["Before incision"]);
+        Assert.Equal("10 min after incision (should be before)",
+            (await Antibiotic(new AntibioticRow { Given = true, GivenAt = OpDay.AddHours(9 + 20 / 60.0) }))["Before incision"]);
+        // HIS keeping the time alone (on 1900-01-01): it is on the OR date.
+        var timeOnly = await Antibiotic(new AntibioticRow { Given = true, GivenAt = new DateTime(1900, 1, 1, 8, 40, 0) });
+        Assert.Equal(("2026-12-04 08:40", "30 min before incision (within 60 min)"), (timeOnly["Given at"], timeOnly["Before incision"]));
+        var no = await Antibiotic(new AntibioticRow { Given = false });
+        Assert.Equal(("No", null), (no["Given"], no["Before incision"]));
     }
 
     [Fact]

@@ -58,6 +58,7 @@ public static class HisObjects
         "INP_RecoveryRoomMedication",
         "INP_RecoveryRoomNote",
         "INP_SurgicalSafetyCheckList",
+        "INP_SurgicalSiteInfection",
         "LAB_OrderDetail",
         "LAB_OrderMain",
         "LAB_ResultTextBased",

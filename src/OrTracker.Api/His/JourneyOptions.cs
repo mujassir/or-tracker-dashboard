@@ -63,4 +63,7 @@ public sealed class JourneyOptions
 
     /// <summary>How many days before the admission request radiology counts as pre-op (step 2).</summary>
     public int RadiologyLookbackDays { get; set; } = 30;
+
+    /// <summary>The pre-op antibiotic should be given at most this many minutes before incision (step 6, Holding).</summary>
+    public int AntibioticWindowMinutes { get; set; } = 60;
 }

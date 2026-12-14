@@ -72,7 +72,7 @@ type ContactFilter = 'all' | 'none' | 'no-response' | 'responded';
         <p class="faint">
           {{ rows().length }} of {{ d.cases.length }} request{{ d.cases.length === 1 ? '' : 's' }} ·
           requested {{ date(d.from) }} to {{ date(d.to) }}
-          (at least {{ d.settings.staleDays }} days ago)
+          @if (d.settings.staleDays > 0) { (at least {{ d.settings.staleDays }} days ago) }
         </p>
 
         <!-- Each request as a row with its journey graph, as on the dashboard: the step it stopped at is red. A row opens the full
@@ -209,6 +209,7 @@ export class MissedPage {
 
   /** Look back (days of requests). */
   readonly lookbacks = [
+    { days: 7, label: '1W', title: 'Requested in the last 7 days, today included (however recent)' },
     { days: 30, label: '1M', title: 'Requested in the last month' },
     { days: 90, label: '3M', title: 'Requested in the last 3 months' },
     { days: 180, label: '6M', title: 'Requested in the last 6 months' },
@@ -313,7 +314,7 @@ export class MissedPage {
   }
 
   /** "month", "3 months"... of the tab picked. */
-  lookbackLabel = () => ({ 30: 'month', 90: '3 months', 180: '6 months', 365: 'year' } as Record<number, string>)[this.days()] ?? `${this.days()} days`;
+  lookbackLabel = () => ({ 7: '7 days', 30: 'month', 90: '3 months', 180: '6 months', 365: 'year' } as Record<number, string>)[this.days()] ?? `${this.days()} days`;
 
   stageLabel = (id: string) => this.data()?.stages.find(s => s.id === id)?.label ?? id;
   /** "Mon 23 Nov", with the year when it is not this year ("Sun 14 Dec 2025"). */

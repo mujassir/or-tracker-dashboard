@@ -31,14 +31,14 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
     public HisOptions Options => _o;
 
     public async Task<IReadOnlyList<T>> QueryAsync<T>(string sql, object? param, CancellationToken ct, CommandType type = CommandType.Text,
-        [CallerMemberName] string query = "")
+        int? timeoutSeconds = null, [CallerMemberName] string query = "")
     {
         EnsureConfigured();
         try
         {
             await using var cn = new SqlConnection(ConnectionString);
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var rows = (await cn.QueryAsync<T>(new CommandDefinition(sql, param, commandType: type, commandTimeout: _o.CommandTimeoutSeconds, cancellationToken: ct))).AsList();
+            var rows = (await cn.QueryAsync<T>(new CommandDefinition(sql, param, commandType: type, commandTimeout: timeoutSeconds ?? _o.CommandTimeoutSeconds, cancellationToken: ct))).AsList();
             // Timing of every HIS query, so the log shows which one is slow on a given hospital's database.
             var ms = watch.ElapsedMilliseconds;
             if (ms >= SlowQueryMs)
@@ -52,6 +52,9 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
             // Which server and database the connection string names: error 208 (invalid object name) usually means the wrong one.
             log.LogError(e, "HIS query {Query} failed: SQL error {SqlNumber} on {HisServer}/{HisDatabase}, {Parameters}",
                 query, e.Number, Target.Server, Target.Database, Describe(param));
+            // -2: the query ran past the command timeout. Not a reachability or access problem, so say so.
+            if (e.Number == -2)
+                throw AppError.HisUnavailable("HIS took too long to answer. Try a shorter period, or try again in a moment.");
             throw AppError.HisUnavailable("HIS could not be read. Check that the HIS database is reachable and the login has read access.");
         }
         catch (Exception e) when (e is DataException or InvalidCastException or FormatException)

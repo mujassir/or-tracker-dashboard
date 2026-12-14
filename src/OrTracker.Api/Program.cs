@@ -81,14 +81,24 @@ startLog.LogInformation("OR Tracker {Version} starting ({Environment}); logs in 
 AppDomain.CurrentDomain.UnhandledException += (_, e) => startLog.LogCritical(e.ExceptionObject as Exception, "Unhandled exception; the app is stopping");
 TaskScheduler.UnobservedTaskException += (_, e) => { startLog.LogError(e.Exception, "Unobserved task exception"); e.SetObserved(); };
 
+// The page (index.html) is checked with the server on every load, so a new version is used as soon as it is deployed; the scripts and
+// styles it names carry a hash in their file name, so they can be kept.
+var pageFiles = new StaticFileOptions
+{
+    OnPrepareResponse = c =>
+    {
+        if (c.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            c.Context.Response.Headers.CacheControl = "no-cache";
+    },
+};
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(pageFiles);
 app.UseAuthentication();
 app.UseErrorHandling(); // after sign-in, so every log line of a request carries its user
 app.UseAuthorization();
 app.MapApi();
 app.MapFallback("/api/{**rest}", () => Results.NotFound(new { error = new { code = "NOT_FOUND", message = "No such API route." } }));
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html", pageFiles);
 
 app.Run();
 

@@ -290,7 +290,8 @@ public sealed class PatientListQueries(HisDb his, Microsoft.Extensions.Options.I
             OUTER APPLY (
                 SELECT TOP 1 x.ApprovalNo, x.Status, x.ReceiptOn, x.FeedbackStatusOn, x.SubmitOn, x.ApprovalDate
                 FROM dbo.HIS_ApprovalMain x WITH (NOLOCK)
-                WHERE x.SetupID = o.SetupID AND x.ProjectID = o.ProjectID AND x.AdmissionRequestNo = o.AdmissionRequestNo AND o.AdmissionRequestNo > 0
+                WHERE x.SetupID = o.SetupID AND x.ProjectID = o.ProjectID
+                  AND {{ApprovalLink.Sql("x", "o.AdmissionRequestNo", "o.AdmissionNo", "a.ApprovalNo")}}
                 ORDER BY x.ApprovalDate DESC, x.ApprovalNo DESC
             ) am
             OUTER APPLY (

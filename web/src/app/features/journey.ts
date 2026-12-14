@@ -51,7 +51,7 @@ const VIEW_KEY = 'ortracker.journeyView';
           <section class="card wizard" aria-labelledby="h-wiz">
             <!-- Kept in view under the top bar while the step below scrolls, as the list view's journey graph is. -->
             <div class="wiz-strip">
-              <v-stage-strip [stages]="wizardStages()" [interactive]="true" [selected]="wizStep()?.id ?? null" (pick)="wizGo($event)" />
+              <v-stage-strip [stages]="wizardStages()" [interactive]="true" [times]="true" [selected]="wizStep()?.id ?? null" (pick)="wizGo($event)" />
             </div>
             @if (wizStep(); as w) {
               <div class="wiz-head" [class]="w.status">
@@ -131,7 +131,7 @@ const VIEW_KEY = 'ortracker.journeyView';
         <!-- Pinned below the top bar while the steps scroll, so any step is one click away. -->
         <section class="card graph" #graph aria-labelledby="h-graph">
           <div class="sec-head"><h2 id="h-graph">Patient journey</h2><span class="faint">{{ j.header.patientName || 'Patient ' + j.header.patientId }} · select a step to see it below</span></div>
-          <v-stage-strip [stages]="flowStages()" [interactive]="true" [selected]="openId()" (pick)="goTo($event)" />
+          <v-stage-strip [stages]="flowStages()" [interactive]="true" [times]="true" [selected]="openId()" (pick)="goTo($event)" />
         </section>
 
         <section class="card" aria-labelledby="h-cmp">

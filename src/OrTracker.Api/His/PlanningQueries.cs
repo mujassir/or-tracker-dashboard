@@ -127,7 +127,7 @@ public sealed class PlanningQueries(HisDb his) : IPlanningQueries
             ) o
             LEFT JOIN dbo.INP_OTMain ot WITH (NOLOCK) ON ot.SetupID = r.SetupID AND ot.ProjectID = r.ProjectID AND ot.OTID = o.OTID
             OUTER APPLY (
-                SELECT TOP 1 a.AdmissionNo, a.AdmissionDate, a.DischargeDate, a.AdmittingDoctorID, a.PerformingDoctorID
+                SELECT TOP 1 a.AdmissionNo, a.AdmissionDate, a.DischargeDate, a.AdmittingDoctorID, a.PerformingDoctorID, a.ApprovalNo
                 FROM dbo.INP_Admission a WITH (NOLOCK)
                 WHERE a.SetupID = r.SetupID AND a.ProjectID = r.ProjectID
                   AND (a.AdmissionRequestNo = r.AdmissionRequestNo OR (a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0))
@@ -139,7 +139,8 @@ public sealed class PlanningQueries(HisDb his) : IPlanningQueries
                        am.FeedbackStatusOn, am.ValidTo, am.ExpiryDate, am.RequestedAmount, am.ActualApprovedAmount,
                        am.EApprovalRemarks, am.Remarks1, am.Remarks2
                 FROM dbo.HIS_ApprovalMain am WITH (NOLOCK)
-                WHERE am.SetupID = r.SetupID AND am.ProjectID = r.ProjectID AND am.AdmissionRequestNo = r.AdmissionRequestNo
+                WHERE am.SetupID = r.SetupID AND am.ProjectID = r.ProjectID
+                  AND {{ApprovalLink.Sql("am", "r.AdmissionRequestNo", "a.AdmissionNo", "a.ApprovalNo")}}
                 ORDER BY am.ApprovalDate DESC, am.ApprovalNo DESC
             ) am
             OUTER APPLY (

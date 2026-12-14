@@ -1,6 +1,6 @@
-import { afterNextRender, Component, ElementRef, HostListener, Injector, inject, input, output, signal, viewChild } from '@angular/core';
+import { afterNextRender, Component, computed, ElementRef, HostListener, Injector, inject, input, output, signal, viewChild } from '@angular/core';
 import { StageStatus } from '../core/models';
-import { fmtDateTime } from './format';
+import { fmtDate, fmtDateTime, fmtTime, parseLocal } from './format';
 
 /** One dot of the strip: a step of the OR flow and where it stands. */
 export interface StripStage {
@@ -45,12 +45,14 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
                   (mouseenter)="show($event, s)" (focus)="show($event, s)" (mouseleave)="hide()" (blur)="hide()">
             <span class="dot" aria-hidden="true"></span>
             <span class="lbl">{{ short(s) }}</span>
+            @if (times()) { <span class="when">@if (whenText()[$index]; as w) { @if (w.day) { {{ w.day }}<br /> }{{ w.time }} } @else { — }</span> }
           </button>
         } @else {
           <div class="mark" role="listitem" [class]="s.status" [class.alert]="isHeld(s)" [attr.aria-label]="s.label + ': ' + statusText(s)"
                (mouseenter)="show($event, s)" (mouseleave)="hide()">
             <span class="dot" aria-hidden="true"></span>
             <span class="lbl">{{ short(s) }}</span>
+            @if (times()) { <span class="when">@if (whenText()[$index]; as w) { @if (w.day) { {{ w.day }}<br /> }{{ w.time }} } @else { — }</span> }
           </div>
         }
       }
@@ -79,6 +81,9 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
     .mark.pending .dot { background: var(--warn); border-color: var(--warn); --ring: var(--warn); }
     .mark.missing .dot { background: var(--surface-2); border-style: dashed; }
     .mark.alert .dot { background: var(--bad); border-color: var(--bad); --ring: var(--bad); }
+    /* With times: the step's date and time under its name (the journey screen). */
+    .when { font-size: 10.5px; color: var(--text-2); text-align: center; line-height: 1.2; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .mark.missing .when { color: var(--text-3); }
     .lbl { font-size: 9.5px; color: var(--text-3); text-transform: uppercase; text-align: center; line-height: 1.15; overflow-wrap: anywhere; }
     /* Hover, focus and the open step: the name in bold, the dot in a gap and an outer ring that shows against any background. */
     .mark:hover .lbl, .mark:focus-visible .lbl, .mark.sel .lbl { color: var(--text); font-weight: 700; }
@@ -102,12 +107,16 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
       .strip { overflow-x: auto; grid-template-columns: repeat(var(--n, 11), 40px); }
       .strip::before { left: 20px; right: 20px; }
       .lbl { font-size: 9px; }
+      .strip:has(.when) { grid-template-columns: repeat(var(--n, 11), 52px); }
+      .when { font-size: 9.5px; }
     }
   `,
 })
 export class StageStrip {
   readonly stages = input.required<StripStage[]>();
   readonly interactive = input(false);
+  /** Show each step's date and time under its name. */
+  readonly times = input(false);
   /** The id of the highlighted dot (interactive only). */
   readonly selected = input<string | null>(null);
   readonly pick = output<string>();
@@ -117,6 +126,28 @@ export class StageStrip {
   tipStage = signal<StripStage | null>(null);
 
   short = (s: StripStage) => SHORT[s.id] ?? s.label;
+  /**
+   * With times: what shows under each step. The first step with a time shows its date and time; the next ones the time alone while
+   * the date stays the same, and the date again (with the time) on the step where it changes. A date alone (HIS gave no time) shows the date.
+   */
+  readonly whenText = computed<({ day: string | null; time: string } | null)[]>(() => {
+    let lastDay: string | null = null;
+    return this.stages().map(s => {
+      if (!s.when) return null;
+      const d = this.day(s.when), c = this.clock(s.when);
+      const showDay = d !== lastDay || !c;
+      lastDay = d;
+      return c ? { day: showDay ? d : null, time: c } : { day: null, time: d };
+    });
+  });
+
+  /** "8 Dec", with the year when it is not this year. */
+  day = (iso: string) => {
+    const y = parseLocal(iso)?.getFullYear();
+    return fmtDate(iso) + (y && y !== new Date().getFullYear() ? ` ${y}` : '');
+  };
+  /** "15:15", or nothing when HIS gave the date alone (00:00). */
+  clock = (iso: string) => { const t = fmtTime(iso); return t === '00:00' || t === '—' ? null : t; };
   /**
    * Red: a warning on a step that is not done (unfit, claim rejected): the patient is held up there. A done step stays green with its
    * warning (a checklist item answered No, times out of order), which the tooltip and the step itself still show.

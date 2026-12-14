@@ -61,7 +61,7 @@ interface SummaryView { days: number; stage: string | null; query: string; sort:
         <label class="field">Search <input type="search" [value]="query()" (input)="query.set($any($event.target).value)" placeholder="Doctor or specialty" /></label>
         <span class="faint small">
           {{ rows().length }} doctor{{ rows().length === 1 ? '' : 's' }} · {{ d.requests }} request{{ d.requests === 1 ? '' : 's' }}
-          requested {{ date(d.from) }} to {{ date(d.to) }} (at least {{ d.settings.staleDays }} days ago) ·
+          requested {{ date(d.from) }} to {{ date(d.to) }}@if (d.settings.staleDays > 0) { (at least {{ d.settings.staleDays }} days ago)} ·
           <span class="bad">{{ d.contacted.none }} never contacted</span>
         </span>
       </div>
@@ -161,6 +161,7 @@ export class MissedDoctorsPage {
 
   /** Look back (days of requests), as on Missed opportunities. */
   readonly lookbacks = [
+    { days: 7, label: '1W', title: 'Requested in the last 7 days, today included (however recent)' },
     { days: 30, label: '1M', title: 'Requested in the last month' },
     { days: 90, label: '3M', title: 'Requested in the last 3 months' },
     { days: 180, label: '6M', title: 'Requested in the last 6 months' },
@@ -253,7 +254,7 @@ export class MissedDoctorsPage {
     void this.router.navigate(['/missed'], { queryParams: { days: this.days() } });
   }
 
-  lookbackLabel = () => ({ 30: 'month', 90: '3 months', 180: '6 months', 365: 'year' } as Record<number, string>)[this.days()] ?? `${this.days()} days`;
+  lookbackLabel = () => ({ 7: '7 days', 30: 'month', 90: '3 months', 180: '6 months', 365: 'year' } as Record<number, string>)[this.days()] ?? `${this.days()} days`;
   /** "Mon 23 Nov", with the year when it is not this year. */
   date = (v: string | null) => {
     const y = v ? Number(v.slice(0, 4)) : NaN;

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using OrTracker.Api.Dashboard;
 using OrTracker.Api.His;
@@ -63,7 +64,7 @@ public sealed record MissedByDoctor(DateTime GeneratedAt, string From, string To
 /// Missed opportunities: surgery the doctor asked for that never happened, each placed where it stopped (the furthest point it reached),
 /// with the OR coordinator's contacts with the patient.
 /// </summary>
-public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> options, IOptions<PlanningOptions> planning)
+public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> options, IOptions<PlanningOptions> planning, IMemoryCache? cache = null)
 {
     private readonly MissedOptions _o = options.Value;
     private readonly PlanningOptions _p = planning.Value;
@@ -88,8 +89,7 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
     {
         var today = now.Date;
         var days = lookbackDays ?? _o.LookbackDays;
-        var from = today.AddDays(-days);
-        var toExclusive = today.AddDays(-_o.StaleDays + 1); // requested StaleDays ago or earlier
+        var (from, toExclusive, stale) = Window(days, today);
         var rows = toExclusive > from
             ? await q.CasesAsync(doctor.DoctorId, from, toExclusive, today, _o.SurgicalAdmissionTypes, ct)
             : [];
@@ -106,11 +106,33 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
         };
         return new MissedOpportunities(new DoctorRef(doctor.DoctorId, doctor.DoctorName), now,
             from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), toExclusive.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            new MissedSettings(_o.StaleDays, days),
+            new MissedSettings(stale, days),
             Stages.Select(s => new MissedStage(s.Id, s.Label, s.Hint, cases.Count(c => c.Stage == s.Id))).ToList(), contacted, cases);
     }
 
-    public Task<MissedByDoctor> ByDoctorAsync(int? lookbackDays, CancellationToken ct) => ByDoctorAsync(lookbackDays, DateTime.Now, ct);
+    /// <summary>How long the summary is kept on the server for everyone (it reads every doctor's requests, and changes slowly).</summary>
+    public static readonly TimeSpan SummaryKeptFor = TimeSpan.FromMinutes(10);
+    /// <summary>The summary reads the period this many days at a time, so no one query runs past HIS's timeout.</summary>
+    public const int SliceDays = 7;
+    /// <summary>Slices read at the same time (more would load HIS too much).</summary>
+    public const int SlicesAtOnce = 3;
+
+    /// <summary>The summary, kept for <see cref="SummaryKeptFor"/> per period and day; asked for again while being built, it waits for that build.</summary>
+    public Task<MissedByDoctor> ByDoctorAsync(int? lookbackDays, CancellationToken ct)
+    {
+        if (cache is null) return ByDoctorAsync(lookbackDays, DateTime.Now, ct);
+        var key = $"missed-doctors|{lookbackDays ?? _o.LookbackDays}|{DateTime.Today:yyyy-MM-dd}";
+        var built = cache.GetOrCreate(key, e =>
+        {
+            e.AbsoluteExpirationRelativeToNow = SummaryKeptFor;
+            // Not the request's token: a user leaving the page must not cancel the build others may be waiting on.
+            return new Lazy<Task<MissedByDoctor>>(() => ByDoctorAsync(lookbackDays, DateTime.Now, CancellationToken.None));
+        })!;
+        var task = built.Value;
+        // A failed build is not kept: the next view tries again.
+        _ = task.ContinueWith(_ => cache.Remove(key), TaskContinuationOptions.OnlyOnFaulted);
+        return task.WaitAsync(ct);
+    }
 
     /// <summary>
     /// Every doctor's missed opportunities in counts. A request counts for each doctor with a part in it (the doctor rule of the doctor's
@@ -121,9 +143,17 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
     {
         var today = now.Date;
         var days = lookbackDays ?? _o.LookbackDays;
-        var from = today.AddDays(-days);
-        var toExclusive = today.AddDays(-_o.StaleDays + 1);
-        var rows = toExclusive > from ? await q.CasesAsync(null, from, toExclusive, today, _o.SurgicalAdmissionTypes, ct) : [];
+        var (from, toExclusive, stale) = Window(days, today);
+        // A week at a time, a few at once: one query over every doctor's year of requests can run past HIS's timeout.
+        var slices = new List<(DateTime From, DateTime To)>();
+        for (var d = from; d < toExclusive; d = d.AddDays(SliceDays))
+            slices.Add((d, d.AddDays(SliceDays) < toExclusive ? d.AddDays(SliceDays) : toExclusive));
+        var read = new IReadOnlyList<MissedRow>[slices.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, slices.Count), new ParallelOptions { MaxDegreeOfParallelism = SlicesAtOnce, CancellationToken = ct },
+            async (i, c) => read[i] = await q.CasesAsync(null, slices[i].From, slices[i].To, today, _o.SurgicalAdmissionTypes, c));
+        var capped = read.Any(r => r.Count >= MissedQueries.AllDoctorsLimit);
+        var rows = read.SelectMany(r => r).DistinctBy(r => r.AdmissionRequestNo)
+            .OrderByDescending(r => r.RequestDate).ThenByDescending(r => r.AdmissionRequestNo).ToList();
         var contactsT = q.ContactsAsync(rows.Select(r => r.AdmissionRequestNo).ToList(), ct);
         var blockedT = q.BlockedAsync(ct);
         var ids = rows.SelectMany(DoctorsOf).Distinct().ToList();
@@ -156,7 +186,7 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
         var counted = placed.Where(c => DoctorsOf(c.Row).Any(id => doctors.ContainsKey(id) && !blocked.Contains((id, c.Row.PatientType, c.Row.PatientId))))
             .ToList();
         return new MissedByDoctor(now, from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            toExclusive.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), new MissedSettings(_o.StaleDays, days), counted.Count,
+            toExclusive.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), new MissedSettings(stale, days), counted.Count,
             Stages.Select(s => new MissedStage(s.Id, s.Label, s.Hint, counted.Count(c => c.Stage == s.Id))).ToList(),
             new Dictionary<string, int>
             {
@@ -164,8 +194,20 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
                 ["no-response"] = counted.Count(c => c.Contact == "no-response"),
                 ["responded"] = counted.Count(c => c.Contact == "responded"),
             },
-            perDoctor, rows.Count >= MissedQueries.AllDoctorsLimit);
+            perDoctor, capped);
     }
+
+    /// <summary>The 1W period: the last 7 days.</summary>
+    public const int WeekDays = 7;
+
+    /// <summary>
+    /// The requests a period reads: requested in the last <paramref name="days"/> days and at least StaleDays ago. The week (1W) is
+    /// the last 7 days, today included, with no age rule (stale 0): a week holds no request that old.
+    /// </summary>
+    public (DateTime From, DateTime ToExclusive, int Stale) Window(int days, DateTime today) =>
+        days <= WeekDays
+            ? (today.AddDays(-days + 1), today.AddDays(1), 0)
+            : (today.AddDays(-days), today.AddDays(-_o.StaleDays + 1), _o.StaleDays); // requested StaleDays ago or earlier
 
     /// <summary>The doctors with a part in the request: the doctor rule of the missed opportunities page.</summary>
     private static IEnumerable<int> DoctorsOf(MissedRow r) =>

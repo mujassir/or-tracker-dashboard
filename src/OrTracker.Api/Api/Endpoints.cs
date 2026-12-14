@@ -213,7 +213,7 @@ public static class Endpoints
         app_.MapGet("/missed/doctors", async (int? days, ClaimsPrincipal user, OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs,
             CancellationToken ct) =>
         {
-            if (days is not null and (< 30 or > 730)) throw AppError.Invalid("Look back between 30 and 730 days.");
+            if (days is not null and not 7 and (< 30 or > 730)) throw AppError.Invalid("Look back 7 days, or between 30 and 730 days.");
             logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT missed opportunities by doctor viewed: user {User}, {Days} days",
                 user.Identity?.Name, days);
             return await missed.ByDoctorAsync(days, ct);
@@ -223,7 +223,7 @@ public static class Endpoints
             OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
-            if (days is < 30 or > 730) throw AppError.Invalid("Look back between 30 and 730 days.");
+            if (days is not null and not 7 and (< 30 or > 730)) throw AppError.Invalid("Look back 7 days, or between 30 and 730 days.");
             var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
             logs.CreateLogger("OrTracker.Audit").LogInformation(
                 "AUDIT missed opportunities {Action}: user {User} viewing as doctor {DoctorId} ({DoctorName}), {Days} days",

@@ -18,6 +18,7 @@ public sealed class MissedTests
         public List<BlockedRow> Blocked { get; } = [];
         public List<MissedDoctorRow> Doctors { get; } = [];
         public (DateTime From, DateTime ToExclusive)? Asked { get; private set; }
+        public List<(DateTime From, DateTime ToExclusive)> Slices { get; } = [];
         public Task<IReadOnlyList<BlockedRow>> BlockedAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<BlockedRow>>(Blocked);
         public Task<IReadOnlyList<MissedDoctorRow>> DoctorsAsync(IReadOnlyCollection<int> doctorIds, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<MissedDoctorRow>>(Doctors.Where(d => doctorIds.Contains(d.DoctorId)).ToList());
@@ -25,6 +26,7 @@ public sealed class MissedTests
             IReadOnlyCollection<string> surgicalTypes, CancellationToken ct)
         {
             Asked = (from, toExclusive);
+            if (doctorId is null) lock (Slices) Slices.Add((from, toExclusive));
             return Task.FromResult<IReadOnlyList<MissedRow>>(Cases);
         }
         public Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct) =>
@@ -166,5 +168,35 @@ public sealed class MissedTests
         Assert.Equal(2, m.Requests);
         Assert.Equal(1, m.Contacted["none"]);
         Assert.Equal(1, m.Stages.Single(s => s.Id == "no-booking").Count);
+    }
+
+    [Fact]
+    public async Task By_doctor_reads_the_period_a_week_at_a_time_and_counts_each_request_once()
+    {
+        var f = new Fake();
+        f.Doctors.Add(new MissedDoctorRow { DoctorId = 1001, DoctorName = "Dr. Sara Malik" });
+        f.Cases.Add(Row(1, booking: null, requestDoctor: 1001)); // the fake gives it for every slice
+
+        var m = await Service(f).ByDoctorAsync(90, Now, CancellationToken.None);
+
+        var slices = f.Slices.OrderBy(x => x.From).ToList();
+        Assert.True(slices.Count > 1);
+        Assert.All(slices, x => Assert.True((x.ToExclusive - x.From).TotalDays is > 0 and <= MissedService.SliceDays));
+        Assert.All(slices.Zip(slices.Skip(1)), p => Assert.Equal(p.First.ToExclusive, p.Second.From)); // no gap, no overlap
+        Assert.Equal(Now.Date.AddDays(-90), slices[0].From);
+        Assert.Equal((1, 1), (m.Requests, m.Doctors.Single().Total));
+    }
+
+    [Fact]
+    public async Task A_week_is_the_last_7_days_today_included_without_the_age_rule()
+    {
+        var f = new Fake();
+        var m = await Service(f).BuildAsync(Doctor, 7, Now, CancellationToken.None);
+        Assert.Equal((Now.Date.AddDays(-6), Now.Date.AddDays(1)), f.Asked);
+        Assert.Equal(0, m.Settings.StaleDays);
+
+        var month = await Service(f).BuildAsync(Doctor, 30, Now, CancellationToken.None);
+        Assert.Equal((Now.Date.AddDays(-30), Now.Date.AddDays(-13)), f.Asked);
+        Assert.Equal(14, month.Settings.StaleDays);
     }
 }

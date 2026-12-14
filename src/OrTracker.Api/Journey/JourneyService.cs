@@ -56,7 +56,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var airwayT = q.RecoveryAirwayAsync(reservationId, rt);
         var noteT = q.RecoveryNoteAsync(reservationId, rt);
         var inductionT = q.PreInductionAsync(reservationId, rt);
-        Task[] early = [checkT, safetyT, careT, techT, intraT, postAnT, opT, nurseT, specT, implantT, teamT, aldreteT, roundsT, medsT, airwayT, noteT, inductionT];
+        var antibioticT = q.AntibioticAsync(reservationId, rt);
+        Task[] early = [checkT, safetyT, careT, techT, intraT, postAnT, opT, nurseT, specT, implantT, teamT, aldreteT, roundsT, medsT, airwayT, noteT, inductionT, antibioticT];
 
         JourneyCoreRow? core;
         try { core = await coreT; }
@@ -85,7 +86,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var consentT = q.ConsentsAsync(core.PatientId, around.AddDays(-60), around.AddDays(2), ct);
         var preAnT = q.PreAnesthesiaAsync(core.AdmissionRequestNo, core.ReservationId, ct);
         var evalT = q.EvaluationAsync(core.AdmissionRequestNo, core.ReservationId, ct);
-        var approvalT = q.ApprovalAsync(core.AdmissionRequestNo, ct);
+        var approvalT = q.ApprovalAsync(core.AdmissionRequestNo, core.AdmissionNo, ct);
         var apptT = q.AppointmentAsync(core.AdmissionRequestNo, ct);
         await Task.WhenAll([reqT, admT, labsT, vitalsT, consentT, preAnT, evalT, approvalT, apptT, .. early]);
 
@@ -129,7 +130,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             StepEvaluation(evalT.Result, preAn, careT.Result),
             StepAdmissionBooking(StepAdmitted(admT.Result, consentT.Result), StepBookingConfirmed(core, teamT.Result, opT.Result)),
             StepReception(core, checkT.Result, consentT.Result, preVitals),
-            StepHolding(safetyT.Result, induction, careT.Result),
+            StepHolding(safetyT.Result, induction, careT.Result,
+                PreOpAntibiotic(antibioticT.Result, surgeryStart, core.OperationDate, _o.AntibioticWindowMinutes)),
             StepOperationRoom(
                 StepIntraOp(core, times, typeLabel, techT.Result, intraT.Result, nurseT.Result, specT.Result, implantT.Result, postAnT.Result, admT.Result, noteT.Result),
                 StepRecovery(times, aldreteT.Result, roundsT.Result, medsT.Result, airwayT.Result, noteT.Result, postVitals)),
@@ -554,8 +556,39 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         return step with { Warning = warning };
     }
 
+    /// <summary>
+    /// The pre-op antibiotic (surgical site infection form): given or not, which, when, and how long before incision. Given more than
+    /// <paramref name="windowMinutes"/> before incision, or after it, says so. HIS may keep the time alone (on 1900-01-01): it is then
+    /// on the OR date; a date alone (00:00) gives no timing.
+    /// </summary>
+    internal static JourneySection PreOpAntibiotic(AntibioticRow? a, DateTime? incision, DateTime? orDate, int windowMinutes)
+    {
+        const string title = "Pre-op antibiotic";
+        if (a is null) return new(title, [F("Given", "Not recorded in HIS")]);
+        var at = a.GivenAt is { } g && g.Year <= 1900 ? (orDate is { } od ? od.Date + g.TimeOfDay : (DateTime?)null) : a.GivenAt;
+        var timed = at is { } t && t.TimeOfDay != TimeSpan.Zero;
+        string? timing = null;
+        if (a.Given is true && timed && incision is { } inc)
+        {
+            var before = (int)Math.Round((inc - at!.Value).TotalMinutes);
+            timing = before < 0 ? $"{-before} min after incision (should be before)"
+                : before > windowMinutes ? $"{FmtMinutes(before)} before incision (more than the {windowMinutes}-minute target)"
+                : $"{FmtMinutes(before)} before incision (within {windowMinutes} min)";
+        }
+        return new(title,
+        [
+            F("Given", a.Given switch { true => "Yes", false => "No", _ => "Not recorded in HIS" }),
+            F("Antibiotic", a.Antibiotic),
+            F("Given at", a.Given is true ? (timed ? Dt(at) : at is { } d ? d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " (no time)" : null) : null),
+            F("Before incision", timing),
+            F("Recorded", Join(Dt(a.RecordedOn), a.RecordedBy)),
+        ]);
+
+        static string FmtMinutes(int m) => m >= 60 ? $"{m / 60} h {m % 60} min" : $"{m} min";
+    }
+
     /// <summary>6. Holding area / pre-op room: the anaesthetist's pre-induction check, pre-medication, the final confirmation (WHO sign-in).</summary>
-    private static JourneyStep StepHolding(SafetyChecklistRow? safety, PreInductionRow? ind, AnesthesiaCarePlanRow? care)
+    private static JourneyStep StepHolding(SafetyChecklistRow? safety, PreInductionRow? ind, AnesthesiaCarePlanRow? care, JourneySection antibiotic)
     {
         const string id = "holding";
         var surgeon = safety?.DoctorVerifyOn is not null;
@@ -573,6 +606,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
                 F("Pre-medication", care?.PreMedication ?? "Not recorded in HIS"), F("Administration", care?.AdministrationMethods),
                 F("IV access", "Not recorded in HIS"),
             ]),
+            antibiotic,
         };
         if (ind is not null)
             sections.Add(new JourneySection("Pre-induction check",
@@ -591,7 +625,9 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         {
             OrFlow.Done => Done(id, when, who, text, sections),
             OrFlow.Pending => Pending(id, when, who, text, sections),
-            _ => care?.PreMedication is null ? Missing(id) : Missing(id, "Final confirmation not recorded in HIS", sections),
+            // Something recorded (pre-medication, the antibiotic) is still shown while the confirmation is missing.
+            _ => care?.PreMedication is null && antibiotic.Fields[0].Value == "Not recorded in HIS"
+                ? Missing(id) : Missing(id, "Final confirmation not recorded in HIS", sections),
         };
         return step with { Warning = warning };
     }
