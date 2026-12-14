@@ -833,7 +833,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
     /// </summary>
     public static IReadOnlyList<IReadOnlyDictionary<string, string?>> IntraOpPivot(IReadOnlyList<IntraOpReadingRow> readings)
     {
-        static string TimeOf(IntraOpReadingRow r) => Tidy(r.Time) ?? "No time";
+        static string TimeOf(IntraOpReadingRow r) => TimeColumn(r.Time) ?? "No time";
         static string TypeOf(IntraOpReadingRow r)
         {
             var type = Tidy(r.ReadingType) ?? "Reading";
@@ -862,7 +862,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var columns = new List<(string Key, AldreteRoundRow Round)>();
         foreach (var r in rounds)
         {
-            var key = Tidy(r.Time) ?? r.At?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? $"Assessment {r.Round}";
+            var key = TimeColumn(r.Time) ?? r.At?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? $"Assessment {r.Round}";
             if (columns.Any(c => c.Key == key)) key = $"{key} ({r.Round})";
             columns.Add((key, r));
         }
@@ -884,6 +884,18 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         rows.Add(Line("Total", r => $"{r.Total} / 10"));
         rows.Add(Line($"Ready to leave (≥ {dischargeMin})", r => r.Total >= dischargeMin ? "Yes" : "No"));
         return rows;
+    }
+
+    /// <summary>
+    /// A pivot's column name for a HIS time: HH:mm when HIS's text reads as a time ("1555", "3:55 PM"), else the text as it is.
+    /// Never all digits: the browser orders such object keys first, before the row's name column.
+    /// </summary>
+    public static string? TimeColumn(string? time)
+    {
+        var text = Tidy(time);
+        if (text is null) return null;
+        if (HisTime.Parse(text) is { } t) return $"{t.Hours:00}:{t.Minutes:00}";
+        return text.All(char.IsAsciiDigit) ? $"at {text}" : text;
     }
 
     /// <summary>The tests of a lab order by name (HIS's LAB_TestMain description, else its code), in order, each once.</summary>

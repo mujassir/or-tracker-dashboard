@@ -413,6 +413,25 @@ public sealed class JourneyServiceTests
             new Dictionary<int, string>(), 9).Select(r => r["Criterion"]));
     }
 
+    [Theory]
+    [InlineData("1555", "15:55")]      // HIS keeps some times without a colon: never an all-digit column (the browser would put it first)
+    [InlineData("0905", "09:05")]
+    [InlineData("3:55 PM", "15:55")]
+    [InlineData(" 15:55 ", "15:55")]
+    [InlineData("12345", "at 12345")]  // not a time, still not all digits
+    [InlineData("Arrival", "Arrival")]
+    [InlineData(null, null)]
+    public void Pivot_time_columns_read_as_times(string? time, string? column) =>
+        Assert.Equal(column, JourneyService.TimeColumn(time));
+
+    [Fact]
+    public void Aldrete_columns_from_times_without_a_colon_keep_the_criterion_first()
+    {
+        var rows = JourneyService.AldretePivot([new AldreteRoundRow { Round = 1, Time = "1555", Total = 9, Score1 = 2 }],
+            new Dictionary<int, string> { [1] = "Activity" }, 9);
+        Assert.Equal(["Criterion", "15:55"], rows[0].Keys);
+    }
+
     [Fact]
     public void Lab_orders_list_their_tests_by_name()
     {

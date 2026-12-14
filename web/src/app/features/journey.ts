@@ -509,7 +509,15 @@ export class JourneyPage {
     this.openId.set(this.openId() === id ? null : id);
   }
 
-  keys = (row: Record<string, string | null>) => Object.keys(row);
+  /**
+   * A row's columns in the order the API sent them. A browser lists all-digit keys ("1555") before the others whatever their order,
+   * so those go after the named columns: a pivot's name column (Criterion, Type) stays first. The API avoids such keys anyway.
+   */
+  keys = (row: Record<string, string | null>) => {
+    const all = Object.keys(row);
+    const digits = all.filter(k => /^\d+$/.test(k));
+    return digits.length ? [...all.filter(k => !/^\d+$/.test(k)), ...digits] : all;
+  };
 
   /** A table cell holding a date (yyyy-MM-dd, with or without a time), kept on one line. */
   isDate = (v: string | null | undefined) => !!v && /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(v);
