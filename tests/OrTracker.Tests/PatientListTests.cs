@@ -486,13 +486,18 @@ public sealed class PatientListServiceTests
             CancellationToken.None, openFirst: !counts, quick: quick, countsOnly: counts);
 
     [Fact]
-    public async Task Every_patients_details_are_read_a_few_at_a_time()
+    public async Task Every_patients_details_are_read_in_one_read_or_in_batches_when_set()
     {
         var f = Patients(12);
         var tiles = await Dashboard(Service(f), 0);
         Assert.Equal(12, tiles.Milestones!.Single(m => m.Id == "planned").Reached);
-        Assert.Equal([5, 5, 2], f.DetailReads.Select(r => r.Count).Order().Reverse()); // batches of 5, so no one read runs past the timeout
-        Assert.All(f.DetailReads, r => Assert.True(r.Light));
+        Assert.Equal([(12, true)], f.DetailReads); // one read: it joins each HIS table once, whatever the number of patients
+
+        var g = Patients(12);
+        var small = new PatientListService(g, Options.Create(new PatientListOptions { DetailsBatchSize = 5 }), Options.Create(new JourneyOptions()),
+            Options.Create(new PlanningOptions()), new MemoryCache(new MemoryCacheOptions()));
+        await Dashboard(small, 0);
+        Assert.Equal([5, 5, 2], g.DetailReads.Select(r => r.Count).Order().Reverse()); // batches, if a hospital sets them
     }
 
     [Fact]
