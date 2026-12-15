@@ -32,8 +32,12 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
 
     public Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
         bool? emergencyOnly, int? number, int page, int pageSize, CancellationToken ct, bool openFirst = false, string? phase = null,
-        string? milestone = null, string? claim = null, string? part = null) =>
-        BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct, openFirst, phase, milestone, claim, part);
+        string? milestone = null, string? claim = null, string? part = null, bool quick = false, bool countsOnly = false) =>
+        BuildAsync(doctor, from, to, tab, stage, theatre, emergencyOnly, number, page, pageSize, DateTime.Now, ct, openFirst, phase, milestone,
+            claim, part, quick, countsOnly);
+
+    /// <summary>The order of a list built in full (journeys still in progress first) and of one cut before the heavy reads (surgery date).</summary>
+    public const string OpenFirstOrder = "open-first", DateOrder = "date";
 
     /// <summary>
     /// <paramref name="number"/> searches in HIS for an MRN, admission request number or admission number, on any date (the period does not apply; the tab does). Tabs, theatre and emergency filter the list query's rows and the page
@@ -45,27 +49,34 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     /// <paramref name="milestone"/> keeps the patients a dashboard tile counts (<see cref="Reached"/>), so a tile and its list agree.
     /// <paramref name="claim"/> keeps the patients of one <see cref="ClaimState"/> (a part of the Claims tile).
     /// <paramref name="part"/> ("tile:part", e.g. operated:in-theatre) keeps the patients of one part of any tile (<see cref="PartOf"/>).
+    /// <paramref name="quick"/> (the dashboard's first list): open-first only when every row is already built; until then the page in
+    /// surgery order (<see cref="DateOrder"/>), which reads only the page's rows in full, so the list does not wait for the tiles.
+    /// <paramref name="countsOnly"/>: the list query's counts alone (surgeries planned, cancelled), no heavy reads and no rows.
     /// </summary>
     public async Task<PatientListDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, string tab, string? stage, string? theatre,
         bool? emergencyOnly, int? number, int page, int pageSize, DateTime now, CancellationToken ct, bool openFirst = false, string? phase = null,
-        string? milestone = null, string? claim = null, string? part = null)
+        string? milestone = null, string? claim = null, string? part = null, bool quick = false, bool countsOnly = false)
     {
         // The stage filter, the phase filter and open-first need every row's strip: the heavy reads for all of them. The built rows are
         // kept a short while, so the dashboard's tile clicks and pages read HIS once (the key leaves out the filters applied after).
         var heavy = !string.IsNullOrWhiteSpace(stage) || !string.IsNullOrWhiteSpace(phase) || !string.IsNullOrWhiteSpace(milestone)
             || !string.IsNullOrWhiteSpace(claim) || !string.IsNullOrWhiteSpace(part) || openFirst;
-        var key = heavy && _o.CacheSeconds > 0
-            ? $"patients:{doctor.DoctorId}:{tab.ToLowerInvariant()}:{from:yyyyMMdd}:{to:yyyyMMdd}:{theatre?.Trim().ToLowerInvariant()}:{emergencyOnly}:{number}:{now:yyyyMMdd}"
-            : null;
-        if (key is not null && cache.TryGetValue(key, out BuiltList? hit) && hit is not null)
-            return await FromBuilt(hit);
+        var key = $"patients:{doctor.DoctorId}:{tab.ToLowerInvariant()}:{from:yyyyMMdd}:{to:yyyyMMdd}:{theatre?.Trim().ToLowerInvariant()}:{emergencyOnly}:{number}:{now:yyyyMMdd}";
+        // Quick: open-first needs every row built; until that is ready (the tiles' request builds it), the page in surgery order.
+        var onlyOpenFirst = openFirst && string.IsNullOrWhiteSpace(stage) && string.IsNullOrWhiteSpace(phase) && string.IsNullOrWhiteSpace(milestone)
+            && string.IsNullOrWhiteSpace(claim) && string.IsNullOrWhiteSpace(part);
+        var kept = Kept<BuiltList>(key);
+        if (countsOnly || (quick && onlyOpenFirst && kept is null)) heavy = false;
+        if (heavy && kept is not null) return await FromBuilt(kept);
 
         // Tabs may need a wider HIS window than the date filter the UI shows.
         var (queryFrom, queryTo) = TabWindow(tab, from, to, now);
         var anyDate = number is not null && tab.Equals("all", StringComparison.OrdinalIgnoreCase);
         if (anyDate) (queryFrom, queryTo) = (new DateOnly(2000, 1, 1), DateOnly.FromDateTime(now).AddYears(2));
-        var rows = await q.ListAsync(doctor.DoctorId, queryFrom.ToDateTime(TimeOnly.MinValue),
-            queryTo.AddDays(1).ToDateTime(TimeOnly.MinValue), number, ct);
+        // The list query, shared by the dashboard's requests (counts, tiles, list) asking at the same time and for a while after.
+        var rows = await Shared($"patient-rows:{doctor.DoctorId}:{queryFrom:yyyyMMdd}:{queryTo:yyyyMMdd}:{number}:{now:yyyyMMdd}",
+            () => q.ListAsync(doctor.DoctorId, queryFrom.ToDateTime(TimeOnly.MinValue), queryTo.AddDays(1).ToDateTime(TimeOnly.MinValue), number,
+                CancellationToken.None), ct);
 
         var theatres = rows.Where(r => !r.Cancelled).Select(r => Tidy(r.Theatre)).Where(t => t is not null).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t).Cast<string>().ToList();
 
@@ -85,6 +96,12 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         if (emergencyOnly == true)
             filtered = filtered.Where(r => r.Emergency || r.Priority is 1);
 
+        if (countsOnly)
+        {
+            var inPeriod = filtered.ToList();
+            return Dto([], inPeriod.Count(r => !r.Cancelled), theatres) with { Cancelled = inPeriod.Count(r => r.Cancelled) };
+        }
+
         if (!heavy)
         {
             var pool = filtered
@@ -95,15 +112,14 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
                 .ToList();
             if ((page - 1) * pageSize >= pool.Count) page = 1;
             var onPage = await BuildRowsAsync(pool.Skip((page - 1) * pageSize).Take(pageSize).ToList(), now, ct);
-            return Dto(onPage, pool.Count, theatres);
+            return Dto(onPage, pool.Count, theatres) with { Order = DateOrder };
         }
 
-        // Every row light: what the tiles, filters and order need, without the per-row display lookups (names, procedures).
+        // Every row light: what the tiles, filters and order need, without the per-row display lookups (names, procedures). Built once
+        // for every request asking at the same time (the tiles, the background preload, a tile click), and kept a while.
         var source = filtered.ToList();
-        var list = new BuiltList(await BuildRowsAsync(source, now, ct, light: true), source.ToDictionary(r => r.ReservationId), theatres);
-        if (key is not null)
-            cache.Set(key, list, TimeSpan.FromSeconds(_o.CacheSeconds));
-        return await FromBuilt(list);
+        return await FromBuilt(await Shared(key, async () =>
+            new BuiltList(await BuildRowsAsync(source, now, CancellationToken.None, light: true), source.ToDictionary(r => r.ReservationId), theatres), ct));
 
         // Filters, order and the page on the built rows; the page's rows built again in full (names, procedures, header details).
         // A page size of 0 gives the tiles only (the dashboard shows them before the list).
@@ -127,7 +143,7 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
             if (pageSize == 0 || (page - 1) * pageSize >= sorted.Count) page = 1;
             var onPage = sorted.Skip((page - 1) * pageSize).Take(pageSize).Select(p => list.Source[p.ReservationId]).ToList();
             var full = (await BuildRowsAsync(onPage, now, ct)).ToDictionary(p => p.ReservationId);
-            return Dto(onPage.Select(r => full[r.ReservationId]).ToList(), sorted.Count, list.Theatres, milestones);
+            return Dto(onPage.Select(r => full[r.ReservationId]).ToList(), sorted.Count, list.Theatres, milestones) with { Order = OpenFirstOrder };
         }
 
         PatientListDto Dto(List<PatientRow> shown, int total, List<string> theatres, IReadOnlyList<JourneyMilestone>? summary = null) => new(
@@ -155,18 +171,65 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
     /// </summary>
     public static bool IsComplete(PatientRow p) => p.Stages.Any(s => s.Id == "ward-handover" && s.Status == OrFlow.Done);
 
+    private static readonly object Gate = new();
+
+    /// <summary>
+    /// A HIS read shared by key: every request asking while it runs waits for the same read, and its answer is kept for
+    /// <see cref="PatientListOptions.CacheSeconds"/> after it is done. A failed read is not kept. The read runs on to the end when a
+    /// request leaves, for the others waiting on it.
+    /// </summary>
+    private Task<T> Shared<T>(string key, Func<Task<T>> read, CancellationToken ct)
+    {
+        if (_o.CacheSeconds <= 0) return read().WaitAsync(ct);
+        Lazy<Task<T>> lazy;
+        var created = false;
+        lock (Gate)
+        {
+            if (!cache.TryGetValue(key, out lazy!) || lazy is null)
+            {
+                lazy = new Lazy<Task<T>>(read);
+                // While it runs it stays (however long HIS takes); once done, for CacheSeconds from then.
+                cache.Set(key, lazy);
+                created = true;
+            }
+        }
+        var task = lazy.Value;
+        if (created)
+            _ = task.ContinueWith(t =>
+            {
+                lock (Gate)
+                {
+                    if (!cache.TryGetValue(key, out Lazy<Task<T>>? now) || !ReferenceEquals(now, lazy)) return;
+                    if (t.IsCompletedSuccessfully) cache.Set(key, lazy, TimeSpan.FromSeconds(_o.CacheSeconds));
+                    else cache.Remove(key);
+                }
+            }, TaskScheduler.Default);
+        return task.WaitAsync(ct);
+    }
+
+    /// <summary>The answer of the shared read of this key when it is done and kept; null while it runs or when there is none.</summary>
+    private T? Kept<T>(string key) where T : class =>
+        cache.TryGetValue(key, out Lazy<Task<T>>? lazy) && lazy is { IsValueCreated: true } && lazy.Value.IsCompletedSuccessfully
+            ? lazy.Value.Result : null;
+
     /// <summary>
     /// The heavy reads (names, procedures, evaluation, labs, the journey header's details) for these rows, then their stage strips.
-    /// Light: without the display details, for rows that are counted and ordered but not shown.
+    /// Light: without the display details, for rows that are counted and ordered but not shown. The details are read a few reservations
+    /// at a time (<see cref="PatientListOptions.DetailsBatchSize"/>), some at once: their cost grows with each reservation on a real HIS,
+    /// so one read of every patient can run past the command timeout where small ones do not.
     /// </summary>
     private async Task<List<PatientRow>> BuildRowsAsync(List<PatientListRow> rows, DateTime now, CancellationToken ct, bool light = false)
     {
         if (rows.Count == 0) return [];
         var ids = rows.Select(r => r.ReservationId).ToList();
-        var detailsT = q.DetailsAsync(ids, ct, light);
+        var batches = ids.Chunk(Math.Max(1, _o.DetailsBatchSize)).ToList();
+        var read = new IReadOnlyList<PatientDetailRow>[batches.Count];
         var labsT = q.LabsAsync(ids, ct);
+        var detailsT = Parallel.ForEachAsync(Enumerable.Range(0, batches.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, _o.DetailsBatchesAtOnce), CancellationToken = ct },
+            async (i, c) => read[i] = await q.DetailsAsync(batches[i], c, light));
         await Task.WhenAll(detailsT, labsT);
-        var details = detailsT.Result.ToDictionary(x => x.ReservationId);
+        var details = read.SelectMany(x => x).ToDictionary(x => x.ReservationId);
         var labsByRes = labsT.Result.GroupBy(l => l.ReservationId).ToDictionary(g => g.Key, g => g.ToList());
 
         return rows.Select(r =>

@@ -194,6 +194,10 @@ export interface PatientList {
   pageSize: number;
   /** The journey funnel over every matching patient (only when asked with openFirst). */
   milestones?: JourneyMilestone[] | null;
+  /** The order of the rows: in-progress journeys first (every row built), or surgery date (the quick first list). */
+  order?: 'open-first' | 'date' | null;
+  /** The period's cancelled surgeries (the counts-only answer; not in total). */
+  cancelled?: number | null;
 }
 
 /** One tile of the dashboard's journey funnel: of the period's patients, how many reached the milestone, wait at it, are held up at it. */

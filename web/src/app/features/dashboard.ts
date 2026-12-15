@@ -130,7 +130,27 @@ type SectionKey = 'patients';
               }
             </div>
           </section>
-        } @else if (!patients.error()) {
+        } @else if (planned() || tilesError()) {
+          <!-- Before the journey steps are in: the plain count from the list query, then the steps' tiles. -->
+          <section class="counts" aria-label="Patient journey milestones">
+            @if (planned(); as pc) {
+              <div class="grid tiles four">
+                <div class="tile planned">
+                  <button type="button" class="tile-main" title="Surgeries planned in the period (not cancelled). Click: every patient." (click)="showAll()">
+                    <span class="faint">Planned</span>
+                    <strong class="val">{{ pc.total }}</strong>
+                  </button>
+                  @if (pc.cancelled) { <span class="small phases"><span class="phase cancelled static">{{ pc.cancelled }} cancelled</span></span> }
+                </div>
+              </div>
+            }
+            @if (tilesError(); as msg) {
+              <p class="notice bad" role="alert">{{ msg }} <button type="button" class="btn small-btn" (click)="loadTiles()">Try again</button></p>
+            } @else {
+              <p class="faint small skel-note steps-note" role="status"><span class="spinner" aria-hidden="true"></span> Loading the journey steps from HIS…</p>
+            }
+          </section>
+        } @else {
           <ng-container *ngTemplateOutlet="skeleton; context: { rows: [1], label: 'the journey milestones' }" />
         }
 
@@ -227,6 +247,8 @@ type SectionKey = 'patients';
     .phase.ongoing { color: var(--warn); }
     .phase.completed { color: var(--good); }
     .phase.cancelled { color: var(--text-2); }
+    .phase.static { cursor: default; }
+    .steps-note { margin-top: 10px; }
     .phase.cancelled.on { background: var(--text-2); border-color: var(--text-2); }
     .phase.done { color: var(--good); }
     .phase.held { color: var(--bad); }
@@ -350,6 +372,12 @@ export class DashboardPage {
   part = signal<TilePart | null>(null);
   /** The tiles, kept on screen while the list reloads. */
   milestones = signal<JourneyMilestone[] | null>(null);
+  /** The plain count (surgeries planned, cancelled), shown until the tiles are in: it needs the list query only, so it comes first. */
+  planned = signal<{ total: number; cancelled: number } | null>(null);
+  /** Why the tiles could not be read (the list may still be shown). */
+  tilesError = signal<string | null>(null);
+  /** The scope whose surgery-order list was already put in open-first order once the tiles came: once only, never in a loop. */
+  private reordered: string | null = null;
 
   constructor() {
     // Load again whenever the admin switches to another doctor.
@@ -357,7 +385,7 @@ export class DashboardPage {
       const doctor = this.viewing.doctor();
       untracked(() => {
         this.all.forEach(s => s.reset());
-        this.milestones.set(null);
+        this.resetTiles();
         // Back on the dashboard for the same doctor and period: the tile, part and page left, else everyone from page 1.
         const v = this.cache.view;
         const same = !!v && v.scope === this.scope();
@@ -383,8 +411,8 @@ export class DashboardPage {
         this.page.set(1);
         this.filter.set(null);
         this.part.set(null);
-        this.milestones.set(null);
-        this.loadTilesThenList();
+        this.resetTiles();
+        this.loadTilesAndList();
       });
     });
   }
@@ -392,7 +420,7 @@ export class DashboardPage {
   /** Every section at once, each on its own request, so each shows as soon as its own data is in. */
   load(): void {
     this.loadHead();
-    this.loadTilesThenList();
+    this.loadTilesAndList();
     // Missed opportunities (the default period): kept from Missed opportunities or the background preload, shown at once, refreshed quietly.
     const doctorId = this.viewing.doctor()?.doctorId;
     if (!doctorId) return;
@@ -401,21 +429,52 @@ export class DashboardPage {
     if (!kept?.fresh) void this.missed.load(() => this.missedStore.fetch(doctorId), !!kept);
   }
 
+  private resetTiles(): void { this.milestones.set(null); this.planned.set(null); this.tilesError.set(null); }
+
   /**
-   * The tiles first, then the list. The tiles' request (page size 0) builds every patient light on the server and keeps it; the
-   * list's request then reuses that and reads the full details of its page only, so the tiles show as soon as they can.
+   * The count, the list and the tiles at once, each on its own request, so none waits for another:
+   * - the count (Planned, cancelled) reads the list query only: it shows first;
+   * - the list (quick) reads the page's rows only, in surgery order while the tiles are still being built;
+   * - the tiles need every patient's journey steps, the slow read. Once in, a list shown in surgery order is put in open-first order.
+   * The server reads the list query once for all three.
    */
-  private loadTilesThenList(): void {
-    const scope = this.scope();
-    const key = DashboardCache.tilesKey(scope);
-    const kept = this.cache.get<JourneyMilestone[]>(key);
+  private loadTilesAndList(): void {
+    const kept = this.cache.get<JourneyMilestone[]>(DashboardCache.tilesKey(this.scope()));
     if (kept) this.milestones.set(kept.data);
-    if (kept?.fresh) { this.reload('patients'); return; }
-    this.cache.fetchOnce(key, () => this.get<PatientList>('patients', true, { tab: 'all', openFirst: 'true', page: 1, pageSize: 0 })
+    this.reload('patients');
+    if (kept?.fresh) return;
+    if (!kept) this.loadCounts();
+    this.loadTiles();
+  }
+
+  /** The plain count, until the tiles come. */
+  private loadCounts(): void {
+    const scope = this.scope();
+    this.get<PatientList>('patients', true, { tab: 'all', counts: 'true', page: 1, pageSize: 0 })
+      .then(pl => { if (this.scope() === scope && !this.milestones()) this.planned.set({ total: pl.total, cancelled: pl.cancelled ?? 0 }); })
+      .catch(() => { /* the tiles and the list show their own errors */ });
+  }
+
+  /** The tiles: every patient's journey steps (the slow read). */
+  loadTiles(): void {
+    const scope = this.scope();
+    this.tilesError.set(null);
+    this.cache.fetchOnce(DashboardCache.tilesKey(scope), () => this.get<PatientList>('patients', true, { tab: 'all', openFirst: 'true', page: 1, pageSize: 0 })
       .then(pl => { if (!pl.milestones) throw new Error('No tiles.'); return pl.milestones; }))
-      .then(ms => { if (this.scope() === scope) this.milestones.set(ms); }) // not after a switch to another doctor or period
-      .catch(() => { /* the list's request shows the error */ })
-      .finally(() => { if (this.scope() === scope) this.reload('patients'); });
+      .then(ms => {
+        if (this.scope() !== scope) return; // not after a switch to another doctor or period
+        this.milestones.set(ms);
+        this.reorder();
+      })
+      .catch(e => { if (this.scope() === scope && !this.milestones()) this.tilesError.set(toApiError(e).message); });
+  }
+
+  /** The tiles are in and the list shown is in surgery order: ask for it again (quietly), now in open-first order. Once per scope. */
+  private reorder(): void {
+    const scope = this.scope();
+    if (!this.milestones() || this.patients.data()?.order !== 'date' || this.reordered === scope) return;
+    this.reordered = scope;
+    this.reload('patients');
   }
 
   /**
@@ -441,14 +500,24 @@ export class DashboardPage {
         // Kept from earlier: shown at once; asked for again in the background only once it is older than a minute.
         const key = DashboardCache.listKey(this.scope(), milestone, part ? `${part.tile}:${part.id}` : null, page);
         const kept = this.cache.get<PatientList>(key);
+        // A list kept in surgery order (the quick one) is asked for again once the tiles are in.
+        const sorted = kept?.data.order !== 'date' || !this.milestones();
         if (kept) {
           this.patients.show(kept.data);
           if (kept.data.milestones) this.milestones.set(kept.data.milestones);
-          if (kept.fresh) break;
+          if (kept.fresh && sorted) break;
         }
-        // In-progress journeys first; the answer carries the funnel of every patient in the period (the tiles).
+        // In-progress journeys first; the answer carries the funnel of every patient in the period (the tiles). With no tile picked,
+        // quick: while every patient's steps are still being read, the page comes at once in surgery order.
+        const quick: Record<string, string> = !milestone && !part ? { quick: 'true' } : {};
         void this.patients.load(() => this.cache.fetchOnce(key, () => this.get<PatientList>('patients', true,
-            { tab: 'all', openFirst: 'true', page, pageSize: this.PAGE_SIZE, ...(milestone ? { milestone } : {}), ...partParam })), !!kept).then(pl => { if (pl?.milestones) this.milestones.set(pl.milestones); }); // only a load still current
+            { tab: 'all', openFirst: 'true', page, pageSize: this.PAGE_SIZE, ...(milestone ? { milestone } : {}), ...partParam, ...quick })), !!kept)
+          .then(pl => { // only a load still current
+            if (!pl) return;
+            if (pl.milestones) this.milestones.set(pl.milestones);
+            if (!this.milestones() && !milestone && !part) this.planned.set({ total: pl.total, cancelled: this.planned()?.cancelled ?? 0 });
+            this.reorder();
+          });
         break;
       }
     }

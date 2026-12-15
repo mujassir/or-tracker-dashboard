@@ -19,18 +19,25 @@ public sealed class PatientListServiceTests
         public List<PatientLabFactRow> Labs { get; } = [];
 
         /// <summary>How many times the list was read from "HIS".</summary>
-        public int ListReads { get; private set; }
-        public Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct)
+        public int ListReads => _listReads;
+        private int _listReads;
+        /// <summary>The list read takes this long (to ask for it twice at once).</summary>
+        public TimeSpan ListDelay { get; set; }
+        /// <summary>The next list read fails, as a HIS timeout would.</summary>
+        public bool FailNextList { get; set; }
+        public async Task<IReadOnlyList<PatientListRow>> ListAsync(int doctorId, DateTime from, DateTime toExclusive, int? number, CancellationToken ct)
         {
-            ListReads++;
-            return Task.FromResult<IReadOnlyList<PatientListRow>>(Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number || (r.AdmissionNo > 0 && r.AdmissionNo == number)).ToList());
+            Interlocked.Increment(ref _listReads);
+            if (ListDelay > TimeSpan.Zero) await Task.Delay(ListDelay, ct);
+            if (FailNextList) { FailNextList = false; throw new InvalidOperationException("HIS took too long."); }
+            return Rows.Where(r => number is null || r.PatientId == number || r.AdmissionRequestNo == number || (r.AdmissionNo > 0 && r.AdmissionNo == number)).ToList();
         }
         public List<PatientDetailRow> Details { get; } = [];
         /// <summary>The reservations each details read asked for, and whether it was light.</summary>
         public List<(int Count, bool Light)> DetailReads { get; } = [];
         public Task<IReadOnlyList<PatientDetailRow>> DetailsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct, bool light = false)
         {
-            DetailReads.Add((reservationIds.Count, light));
+            lock (DetailReads) DetailReads.Add((reservationIds.Count, light));
             return Task.FromResult<IReadOnlyList<PatientDetailRow>>(Details.Where(x => reservationIds.Contains(x.ReservationId)).ToList());
         }
         public Task<IReadOnlyList<PatientLabFactRow>> LabsAsync(IReadOnlyCollection<int> reservationIds, CancellationToken ct) =>
@@ -460,5 +467,84 @@ public sealed class PatientListServiceTests
         var list = await Ask(2); // then the list: the kept light rows, the page's 2 in full
         Assert.Equal([(5, true), (2, false)], f.DetailReads);
         Assert.Equal(["Patient 1", "Patient 2"], list.Patients.Select(p => p.PatientName));
+    }
+
+    private static Fake Patients(int n)
+    {
+        var f = new Fake();
+        for (var i = 1; i <= n; i++)
+        {
+            f.Rows.Add(new PatientListRow { ReservationId = i, AdmissionRequestNo = 10 + i, PatientType = 1, PatientId = i,
+                OperationDate = Now.Date.AddDays(i % 5), TimeStart = "09:00", RequestDate = Now.Date.AddDays(-5) });
+            f.Details.Add(new PatientDetailRow { ReservationId = i, PatientName = $"Patient {i}" });
+        }
+        return f;
+    }
+
+    private static Task<PatientListDto> Dashboard(PatientListService svc, int pageSize, bool quick = false, bool counts = false) =>
+        svc.BuildAsync(Doctor, new DateOnly(2026, 11, 7), new DateOnly(2026, 12, 20), "all", null, null, null, null, 1, pageSize, Now,
+            CancellationToken.None, openFirst: !counts, quick: quick, countsOnly: counts);
+
+    [Fact]
+    public async Task Every_patients_details_are_read_a_few_at_a_time()
+    {
+        var f = Patients(12);
+        var tiles = await Dashboard(Service(f), 0);
+        Assert.Equal(12, tiles.Milestones!.Single(m => m.Id == "planned").Reached);
+        Assert.Equal([5, 5, 2], f.DetailReads.Select(r => r.Count).Order().Reverse()); // batches of 5, so no one read runs past the timeout
+        Assert.All(f.DetailReads, r => Assert.True(r.Light));
+    }
+
+    [Fact]
+    public async Task The_quick_list_comes_in_surgery_order_until_the_tiles_are_built_then_open_first()
+    {
+        var f = Patients(7);
+        var svc = Service(f);
+        var first = await Dashboard(svc, 2, quick: true);
+        Assert.Equal(PatientListService.DateOrder, first.Order);
+        Assert.Equal(7, first.Total);
+        Assert.Equal([(2, false)], f.DetailReads); // the page's rows only: it does not wait for every patient's steps
+        Assert.Null(first.Milestones);
+
+        await Dashboard(svc, 0); // the tiles build every row
+        var after = await Dashboard(svc, 2, quick: true);
+        Assert.Equal(PatientListService.OpenFirstOrder, after.Order);
+        Assert.NotNull(after.Milestones);
+        Assert.Equal(1, f.ListReads); // the list query read once for all three
+    }
+
+    [Fact]
+    public async Task The_counts_need_the_list_query_only()
+    {
+        var f = Patients(4);
+        f.Rows.Add(new PatientListRow { ReservationId = 9, AdmissionRequestNo = 19, PatientType = 1, PatientId = 9, OperationDate = Now.Date,
+            TimeStart = "09:00", RequestDate = Now.Date.AddDays(-5), Cancelled = true });
+        var counts = await Dashboard(Service(f), 0, counts: true);
+        Assert.Equal((4, 1), (counts.Total, counts.Cancelled));
+        Assert.Empty(counts.Patients);
+        Assert.Empty(f.DetailReads);
+    }
+
+    [Fact]
+    public async Task Requests_asking_at_once_share_one_read_of_the_list_and_of_every_row()
+    {
+        var f = Patients(3);
+        f.ListDelay = TimeSpan.FromMilliseconds(100);
+        var svc = Service(f);
+        await Task.WhenAll(Dashboard(svc, 0, counts: true), Dashboard(svc, 0), Dashboard(svc, 0), Dashboard(svc, 2));
+        Assert.Equal(1, f.ListReads);
+        Assert.Equal(1, f.DetailReads.Count(r => r.Light)); // every row built once, for the tiles and the list together
+    }
+
+    [Fact]
+    public async Task A_failed_read_is_not_kept()
+    {
+        var f = Patients(2);
+        f.FailNextList = true;
+        var svc = Service(f);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Dashboard(svc, 0));
+        var tiles = await Dashboard(svc, 0); // read again, not the failure
+        Assert.Equal(2, tiles.Total);
+        Assert.Equal(2, f.ListReads);
     }
 }

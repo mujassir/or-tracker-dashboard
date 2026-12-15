@@ -8,6 +8,12 @@ public sealed record PatientListDto(
 {
     /// <summary>The journey milestones of every patient that matches (before the stage filter); only when the list built every row (openFirst).</summary>
     public IReadOnlyList<JourneyMilestone>? Milestones { get; init; }
+
+    /// <summary>The order of the rows: "open-first" (in-progress journeys first, every row built) or "date" (surgery order).</summary>
+    public string? Order { get; init; }
+
+    /// <summary>The period's cancelled surgeries, on the counts-only answer (not in Total).</summary>
+    public int? Cancelled { get; init; }
 }
 
 /// <summary>

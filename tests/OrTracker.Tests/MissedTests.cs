@@ -27,8 +27,14 @@ public sealed class MissedTests
         {
             Asked = (from, toExclusive);
             if (doctorId is null) lock (Slices) Slices.Add((from, toExclusive));
-            return Task.FromResult<IReadOnlyList<MissedRow>>(Cases);
+            Interlocked.Increment(ref _reads);
+            return Delay > TimeSpan.Zero ? Later() : Task.FromResult<IReadOnlyList<MissedRow>>(Cases);
+            async Task<IReadOnlyList<MissedRow>> Later() { await Task.Delay(Delay, ct); return Cases; }
         }
+        /// <summary>How many times the cases were read from "HIS", and how long a read takes (to ask twice at once).</summary>
+        public int Reads => _reads;
+        private int _reads;
+        public TimeSpan Delay { get; set; }
         public Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<ContactRow>>(Contacts.Where(c => admissionRequestNos.Contains(c.AdmissionRequestNo)).ToList());
     }
@@ -171,19 +177,16 @@ public sealed class MissedTests
     }
 
     [Fact]
-    public async Task By_doctor_reads_the_period_a_week_at_a_time_and_counts_each_request_once()
+    public async Task By_doctor_reads_the_whole_period_in_one_query()
     {
         var f = new Fake();
         f.Doctors.Add(new MissedDoctorRow { DoctorId = 1001, DoctorName = "Dr. Sara Malik" });
-        f.Cases.Add(Row(1, booking: null, requestDoctor: 1001)); // the fake gives it for every slice
+        f.Cases.Add(Row(1, booking: null, requestDoctor: 1001));
 
         var m = await Service(f).ByDoctorAsync(90, Now, CancellationToken.None);
 
-        var slices = f.Slices.OrderBy(x => x.From).ToList();
-        Assert.True(slices.Count > 1);
-        Assert.All(slices, x => Assert.True((x.ToExclusive - x.From).TotalDays is > 0 and <= MissedService.SliceDays));
-        Assert.All(slices.Zip(slices.Skip(1)), p => Assert.Equal(p.First.ToExclusive, p.Second.From)); // no gap, no overlap
-        Assert.Equal(Now.Date.AddDays(-90), slices[0].From);
+        var read = Assert.Single(f.Slices); // not a week at a time: that repeated the query's cost on HIS
+        Assert.Equal(Now.Date.AddDays(-90), read.From);
         Assert.Equal((1, 1), (m.Requests, m.Doctors.Single().Total));
     }
 
@@ -198,5 +201,22 @@ public sealed class MissedTests
         var month = await Service(f).BuildAsync(Doctor, 30, Now, CancellationToken.None);
         Assert.Equal((Now.Date.AddDays(-30), Now.Date.AddDays(-13)), f.Asked);
         Assert.Equal(14, month.Settings.StaleDays);
+    }
+
+    [Fact]
+    public async Task A_doctors_list_asked_for_at_once_is_read_from_HIS_once_and_kept()
+    {
+        var f = new Fake { Delay = TimeSpan.FromMilliseconds(100) };
+        f.Cases.Add(Row(1, booking: null, requestDoctor: Doctor.DoctorId));
+        var svc = new MissedService(f, Options.Create(new MissedOptions()), Options.Create(new PlanningOptions()),
+            new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()));
+        // The page, the dashboard's alert and the background preload at once.
+        var all = await Task.WhenAll(svc.BuildAsync(Doctor, 30, CancellationToken.None), svc.BuildAsync(Doctor, 30, CancellationToken.None),
+            svc.BuildAsync(Doctor, 30, CancellationToken.None));
+        await svc.BuildAsync(Doctor, 30, CancellationToken.None); // kept
+        Assert.Equal(1, f.Reads);
+        Assert.All(all, m => Assert.Single(m.Cases));
+        await svc.BuildAsync(Doctor, 90, CancellationToken.None); // another period is another read
+        Assert.Equal(2, f.Reads);
     }
 }

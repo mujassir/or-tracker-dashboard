@@ -82,8 +82,46 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
         ("request-cancelled", "Request cancelled", "The surgery request itself was cancelled"),
     ];
 
-    public Task<MissedOpportunities> BuildAsync(DoctorInfo doctor, int? lookbackDays, CancellationToken ct) =>
-        BuildAsync(doctor, lookbackDays, DateTime.Now, ct);
+    /// <summary>How long one doctor's list is kept on the server: the page, the dashboard's alert and the background preload ask for it.</summary>
+    public static readonly TimeSpan DoctorKeptFor = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The doctor's list, kept for <see cref="DoctorKeptFor"/> per period and day; asked for again while being built (the page, the
+    /// dashboard's alert and the background preload at once), it waits for that build instead of reading HIS again.
+    /// </summary>
+    public Task<MissedOpportunities> BuildAsync(DoctorInfo doctor, int? lookbackDays, CancellationToken ct)
+    {
+        if (cache is null) return BuildAsync(doctor, lookbackDays, DateTime.Now, ct);
+        var key = $"missed|{doctor.DoctorId}|{lookbackDays ?? _o.LookbackDays}|{DateTime.Today:yyyy-MM-dd}";
+        return Kept(key, DoctorKeptFor, () => BuildAsync(doctor, lookbackDays, DateTime.Now, CancellationToken.None), ct);
+    }
+
+    private static readonly object Gate = new();
+
+    /// <summary>
+    /// A build shared by key and kept for <paramref name="keptFor"/>: requests asking at the same time wait for one build (under a lock,
+    /// as the cache's own get-or-create can start two). Built without the request's token: a user leaving the page must not cancel a
+    /// build others wait on. A failed build is not kept: the next view tries again.
+    /// </summary>
+    private Task<T> Kept<T>(string key, TimeSpan keptFor, Func<Task<T>> build, CancellationToken ct)
+    {
+        var store = cache ?? throw new InvalidOperationException("No cache to keep the build in.");
+        Lazy<Task<T>> lazy;
+        lock (Gate)
+        {
+            if (!store.TryGetValue(key, out lazy!) || lazy is null)
+            {
+                lazy = new Lazy<Task<T>>(build);
+                store.Set(key, lazy, keptFor);
+            }
+        }
+        var task = lazy.Value;
+        _ = task.ContinueWith(_ =>
+        {
+            lock (Gate) { if (store.TryGetValue(key, out Lazy<Task<T>>? kept) && ReferenceEquals(kept, lazy)) store.Remove(key); }
+        }, TaskContinuationOptions.OnlyOnFaulted);
+        return task.WaitAsync(ct);
+    }
 
     public async Task<MissedOpportunities> BuildAsync(DoctorInfo doctor, int? lookbackDays, DateTime now, CancellationToken ct)
     {
@@ -112,26 +150,13 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
 
     /// <summary>How long the summary is kept on the server for everyone (it reads every doctor's requests, and changes slowly).</summary>
     public static readonly TimeSpan SummaryKeptFor = TimeSpan.FromMinutes(10);
-    /// <summary>The summary reads the period this many days at a time, so no one query runs past HIS's timeout.</summary>
-    public const int SliceDays = 7;
-    /// <summary>Slices read at the same time (more would load HIS too much).</summary>
-    public const int SlicesAtOnce = 3;
 
     /// <summary>The summary, kept for <see cref="SummaryKeptFor"/> per period and day; asked for again while being built, it waits for that build.</summary>
     public Task<MissedByDoctor> ByDoctorAsync(int? lookbackDays, CancellationToken ct)
     {
         if (cache is null) return ByDoctorAsync(lookbackDays, DateTime.Now, ct);
         var key = $"missed-doctors|{lookbackDays ?? _o.LookbackDays}|{DateTime.Today:yyyy-MM-dd}";
-        var built = cache.GetOrCreate(key, e =>
-        {
-            e.AbsoluteExpirationRelativeToNow = SummaryKeptFor;
-            // Not the request's token: a user leaving the page must not cancel the build others may be waiting on.
-            return new Lazy<Task<MissedByDoctor>>(() => ByDoctorAsync(lookbackDays, DateTime.Now, CancellationToken.None));
-        })!;
-        var task = built.Value;
-        // A failed build is not kept: the next view tries again.
-        _ = task.ContinueWith(_ => cache.Remove(key), TaskContinuationOptions.OnlyOnFaulted);
-        return task.WaitAsync(ct);
+        return Kept(key, SummaryKeptFor, () => ByDoctorAsync(lookbackDays, DateTime.Now, CancellationToken.None), ct);
     }
 
     /// <summary>
@@ -144,15 +169,11 @@ public sealed class MissedService(IMissedQueries q, IOptions<MissedOptions> opti
         var today = now.Date;
         var days = lookbackDays ?? _o.LookbackDays;
         var (from, toExclusive, stale) = Window(days, today);
-        // A week at a time, a few at once: one query over every doctor's year of requests can run past HIS's timeout.
-        var slices = new List<(DateTime From, DateTime To)>();
-        for (var d = from; d < toExclusive; d = d.AddDays(SliceDays))
-            slices.Add((d, d.AddDays(SliceDays) < toExclusive ? d.AddDays(SliceDays) : toExclusive));
-        var read = new IReadOnlyList<MissedRow>[slices.Count];
-        await Parallel.ForEachAsync(Enumerable.Range(0, slices.Count), new ParallelOptions { MaxDegreeOfParallelism = SlicesAtOnce, CancellationToken = ct },
-            async (i, c) => read[i] = await q.CasesAsync(null, slices[i].From, slices[i].To, today, _o.SurgicalAdmissionTypes, c));
-        var capped = read.Any(r => r.Count >= MissedQueries.AllDoctorsLimit);
-        var rows = read.SelectMany(r => r).DistinctBy(r => r.AdmissionRequestNo)
+        // One query for the whole period: it reads each HIS table once for all requests, so its cost hardly grows with the period, and
+        // splitting the period (into weeks) only repeated that cost, slices competing with each other on HIS.
+        var read = toExclusive > from ? await q.CasesAsync(null, from, toExclusive, today, _o.SurgicalAdmissionTypes, ct) : [];
+        var capped = read.Count >= MissedQueries.AllDoctorsLimit;
+        var rows = read.DistinctBy(r => r.AdmissionRequestNo)
             .OrderByDescending(r => r.RequestDate).ThenByDescending(r => r.AdmissionRequestNo).ToList();
         var contactsT = q.ContactsAsync(rows.Select(r => r.AdmissionRequestNo).ToList(), ct);
         var blockedT = q.BlockedAsync(ct);

@@ -12,6 +12,15 @@ public sealed class PatientListOptions
     /// </summary>
     public int CacheSeconds { get; set; } = 60;
 
+    /// <summary>
+    /// Reservations per read of the patients' details (the stage strips): on a real HIS each one costs about a second, so one read of
+    /// every patient of a busy doctor runs past the command timeout. Smaller reads, <see cref="DetailsBatchesAtOnce"/> at a time.
+    /// </summary>
+    public int DetailsBatchSize { get; set; } = 5;
+
+    /// <summary>Detail reads run at the same time (more loads HIS more, for little gain).</summary>
+    public int DetailsBatchesAtOnce { get; set; } = 3;
+
     /// <summary>Wait thresholds in hours, keyed by OR flow step id (Journey/OrFlow): how long a patient may wait on that step.</summary>
     public Dictionary<string, double> WaitThresholdHours { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {

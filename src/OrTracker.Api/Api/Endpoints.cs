@@ -144,7 +144,7 @@ public static class Endpoints
 
         // Patient list with stage strip (issue #3). Admin names the doctor; every view is logged.
         app_.MapGet("/patients", async (int? doctorId, string? from, string? to, string? tab, string? stage, string? theatre,
-            bool? emergency, bool? openFirst, string? phase, string? milestone, string? claim, string? part, string? q, int? page, int? pageSize, bool? prefetch, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
+            bool? emergency, bool? openFirst, string? phase, string? milestone, string? claim, string? part, string? q, int? page, int? pageSize, bool? prefetch, bool? quick, bool? counts, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
             ILoggerFactory logs, CancellationToken ct) =>
         {
             if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
@@ -157,8 +157,8 @@ public static class Endpoints
                 number = n;
             }
             var size = pageSize ?? 10;
-            // 0: the dashboard's tiles only, with openFirst (no rows).
-            if (size is < 0 or > 100 || (size == 0 && openFirst != true)) throw AppError.Invalid("Pick a page size from 1 to 100.");
+            // 0: the dashboard's tiles only, with openFirst, or its plain counts (counts=true); no rows.
+            if (size is < 0 or > 100 || (size == 0 && openFirst != true && counts != true)) throw AppError.Invalid("Pick a page size from 1 to 100.");
             var pageNo = Math.Max(1, page ?? 1);
             var today = DateOnly.FromDateTime(DateTime.Today);
             var t = ParseDate(to, "to") ?? today;
@@ -176,7 +176,8 @@ public static class Endpoints
                 throw AppError.Invalid("Unknown milestone.");
             if (claim is { Length: > 20 }) throw AppError.Invalid("Unknown claim state.");
             if (part is { Length: > 40 }) throw AppError.Invalid("Unknown tile part.");
-            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, number, pageNo, size, ct, openFirst == true, phase, milestone, claim, part);
+            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, number, pageNo, size, ct, openFirst == true, phase, milestone, claim, part,
+                quick == true, counts == true);
         });
 
         // Detailed journey of one OR reservation (issue #4), or of a surgery request with no reservation (admissionRequestNo: a missed
