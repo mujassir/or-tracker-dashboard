@@ -10,7 +10,7 @@ namespace OrTracker.Api.Journey;
 /// (8) and recovery room (10) are the Operation Room. The steps are numbered in order.
 /// A merged step's parts are kept apart too (<see cref="AdmissionPart"/>, <see cref="BookingPart"/>, <see cref="TheatrePart"/>), for the dashboard tiles that count one part (Admitted, OT reserved, Operated).
 /// The journey page and the patient list both use these ids and rules, so the two always agree.
-/// After these steps the journey page adds the post-op vitals and labs (<see cref="AfterSteps"/>).
+/// After these steps the journey page adds the post-op vitals and labs, and the discharge (<see cref="AfterSteps"/>).
 /// </summary>
 public static class OrFlow
 {
@@ -31,6 +31,7 @@ public static class OrFlow
     [
         ("postop-vitals", 9, "Post-op vitals"),
         ("postop-labs", 10, "Post-op labs"),
+        ("discharge", 11, "Discharge"),                         // discharge plan, the doctor's discharge summary, discharged
     ];
 
     /// <summary>The parts of the merged steps, by part id: admission and booking (Admission &amp; OT Booking), theatre (Operation Room).</summary>
@@ -272,5 +273,22 @@ public static class OrFlow
         if (handed) return (Pending, $"Handed over to {to.ToLowerInvariant()}, procedure notes pending");
         if (procedureNotes) return (Pending, "Procedure notes written, handover not recorded");
         return surgeryEnded ? (Pending, "Handover pending") : (Missing, "Surgery not finished");
+    }
+
+    // ── 11. Discharge ────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Done once discharged (the admission's discharge date, else the summary's actual discharge); pending while the discharge summary
+    /// is written or a discharge date is expected; missing before (or when the patient was never admitted).
+    /// </summary>
+    public static (string Status, string Text) Discharge(bool admitted, DateTime? dischargedOn, string? disposition, bool summaryWritten,
+        DateTime? expected)
+    {
+        if (dischargedOn is { } d)
+            return (Done, $"Discharged {d:d MMM HH:mm}{(string.IsNullOrWhiteSpace(disposition) ? "" : $" · {disposition.Trim()}")}");
+        if (!admitted) return (Missing, "Not admitted");
+        if (summaryWritten) return (Pending, "Discharge summary written, not yet discharged");
+        if (expected is { } e) return (Pending, $"Expected discharge {e:d MMM}");
+        return (Missing, "No discharge plan yet");
     }
 }

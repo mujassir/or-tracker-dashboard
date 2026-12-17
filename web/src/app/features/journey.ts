@@ -9,6 +9,7 @@ import { Viewing } from '../core/viewing';
 import { fmtDate, fmtDateTime } from '../shared/format';
 import { OrTimes } from '../shared/or-times';
 import { StageStrip, StripStage } from '../shared/stage-strip';
+import { StepTimeline } from '../shared/step-timeline';
 
 /** Where the chosen journey view (list or wizard) is kept between visits. */
 const VIEW_KEY = 'ortracker.journeyView';
@@ -17,7 +18,7 @@ const VIEW_KEY = 'ortracker.journeyView';
 @Component({
   selector: 'v-journey',
   host: { '[class.wiz-fill]': "view() === 'wizard' && !!data()" },
-  imports: [RouterLink, StageStrip, OrTimes, NgTemplateOutlet],
+  imports: [RouterLink, StageStrip, StepTimeline, OrTimes, NgTemplateOutlet],
   template: `
     @if (!viewing.doctor()) {
       <div class="card"><p class="notice warn">Pick a doctor on the <a routerLink="/doctors">Doctors</a> page first.</p></div>
@@ -227,8 +228,15 @@ const VIEW_KEY = 'ortracker.journeyView';
     </ng-template>
 
     <ng-template #stepDetail let-s>
+      <!-- The step's own timeline beside its sections (a wide step), or above them (a narrow one). -->
+      <div class="sdw"><div class="sd" [class.has-tl]="(s.events?.length ?? 0) > 1">
+      @if ((s.events?.length ?? 0) > 1) {
+        <v-step-timeline [step]="s" role="region" [attr.aria-label]="s.title + ' timeline'"
+                         (hover)="hoverSec.set(secId(s, $event))" (pick)="goSection(s, $event)" />
+      }
+      <div class="sd-main">
       @for (sec of s.sections; track sec.title) {
-        <div class="block">
+        <div class="block" [id]="secId(s, sec.title)" [class.hl]="hoverSec() === secId(s, sec.title)" [class.flash]="flashSec() === secId(s, sec.title)">
           <h3>{{ sec.title }}</h3>
           @if (sec.fields.length) {
             <dl class="kv small">
@@ -256,7 +264,7 @@ const VIEW_KEY = 'ortracker.journeyView';
                 }
               </ul>
             }
-          } @else if (s.id === 'or' && sec.title === 'Times' && sec.rows?.length) {
+          } @else if (s.id === 'or' && sec.title === 'OR Timeline' && sec.rows?.length) {
             <!-- The OR times as a journey along the time they took. -->
             <v-or-times [rows]="sec.rows" />
           } @else if (sec.rows?.length) {
@@ -280,6 +288,8 @@ const VIEW_KEY = 'ortracker.journeyView';
           }
         </div>
       }
+      </div>
+      </div></div>
     </ng-template>
   `,
   styles: `
@@ -375,6 +385,20 @@ const VIEW_KEY = 'ortracker.journeyView';
     .chev { color: var(--text-3); padding-top: 4px; }
     .detail { padding: 0 16px 16px 64px; display: grid; gap: 14px; border-top: 1px solid var(--border); }
     .block h3 { margin: 12px 0 8px; }
+    /* A step's own timeline: beside the sections when the step is wide, above them when narrow. */
+    .sdw { container-type: inline-size; min-width: 0; }
+    .sd { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+    .sd-main { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; }
+    @container (min-width: 820px) {
+      .sd.has-tl { grid-template-columns: 330px minmax(0, 1fr); gap: 28px; align-items: start; }
+      /* Beside the sections it stays in view while the page scrolls to the one picked, below the top bar and the pinned journey graph. */
+      v-step-timeline { position: sticky; top: calc(var(--ctx-h, 63px) + 136px); max-height: calc(100vh - var(--ctx-h, 63px) - 220px); overflow-y: auto; scrollbar-width: thin; }
+    }
+    /* The section an event's detail is in: highlighted while its event is hovered, and briefly after a click scrolls to it. */
+    .block { border-radius: 8px; transition: background .15s, box-shadow .15s; }
+    .block.hl { background: var(--accent-softer); box-shadow: 0 0 0 8px var(--accent-softer); }
+    .block.flash { animation: sec-flash 1.6s ease-out; }
+    @keyframes sec-flash { 0%, 35% { background: var(--accent-soft); box-shadow: 0 0 0 8px var(--accent-soft); } 100% { background: transparent; box-shadow: 0 0 0 8px transparent; } }
     /* A wide table (the intra-op monitoring pivot, one column a time) scrolls sideways with its first column kept in view. */
     .sec-table th:first-child, .sec-table td:first-child { position: sticky; left: 0; white-space: nowrap; box-shadow: 1px 0 0 var(--border); }
     .sec-table th:first-child { z-index: 2; }
@@ -594,5 +618,31 @@ export class JourneyPage {
     const i = p.indexOf(' - ');
     return i > 0 ? { code: p.slice(0, i).trim(), name: p.slice(i + 3).trim() } : { code: '', name: p };
   });
+  /** The section highlighted while its event in the step's timeline is hovered or focused; the one flashed after a click. */
+  hoverSec = signal<string | null>(null);
+  flashSec = signal<string | null>(null);
+  private flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** The element id of a step's section ("sec-or-times"). */
+  secId(s: JourneyStep, title: string | null): string | null {
+    return title ? 'sec-' + (s.id + '-' + title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : null;
+  }
+  /** Scrolls to an event's section, below the top bar and the pinned journey graph, and flashes it. */
+  goSection(s: JourneyStep, title: string | null): void {
+    const id = this.secId(s, title);
+    const el = id ? document.getElementById(id) : null;
+    if (!el) return;
+    const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ctx-h')) || 63;
+    const pinned = (document.querySelector('.wiz-strip, .graph') as HTMLElement | null)?.offsetHeight ?? 0;
+    window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - bar - pinned - 16, behavior: 'smooth' });
+    this.flashSec.set(null);
+    clearTimeout(this.flashTimer);
+    // A new animation each click, even on the same section.
+    requestAnimationFrame(() => {
+      this.flashSec.set(id);
+      this.flashTimer = setTimeout(() => this.flashSec.set(null), 1700);
+    });
+  }
+
   wardBed = (ward: string | null, bed: string | null) => [ward, bed].filter(v => !!v).join(', ') || 'Not recorded';
 }

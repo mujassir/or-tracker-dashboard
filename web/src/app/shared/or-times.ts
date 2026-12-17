@@ -1,6 +1,6 @@
 import { Component, computed, input } from '@angular/core';
 
-/** One row of the OR step's Times section, as the API sends it: Time (the name), At (yyyy-MM-dd HH:mm or null), What. */
+/** One row of the OR step's OR Timeline section, as the API sends it: Time (the name), At (yyyy-MM-dd HH:mm or null), What. */
 type TimeRow = Record<string, string | null>;
 
 interface TimeNode { name: string; at: Date | null; time: string | null; what: string | null; }

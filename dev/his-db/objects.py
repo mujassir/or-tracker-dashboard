@@ -66,4 +66,7 @@ TABLES = [
     "HIS_Company", "HIS_ApprovalMain", "HIS_ApprovalProcedure",
     # SME OR flow (#7): room times, NPO and pre-induction checks; pre-op radiology
     "HIS_AnesthesiaPreInduction", "HIS_RadReport",
+    # Discharge (journey step 11)
+    "INP_DischargeSummary", "INP_DischargeDiagnosis", "INP_DischargeMedicine", "INP_DischargePlanning", "INP_NursesDischarge",
+    "HIS_ICD10_AM_DISEASE",
 ]

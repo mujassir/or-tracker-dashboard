@@ -33,7 +33,16 @@ public sealed record JourneyStep(
 {
     public string? Warning { get; init; }
     public bool AfterSurgery { get; init; }
+    /// <summary>What happened inside the step, by time: the UI draws them as the step's own timeline.</summary>
+    public IReadOnlyList<JourneyEvent> Events { get; init; } = [];
 }
+
+/// <summary>
+/// One timed event inside a step. Planned: a time set ahead (expected admission, the surgery slot), not something that happened.
+/// Note: something to look at (recorded long after it happened, done after surgery started). Section: the title of the step's section
+/// that holds the event's detail, which the UI scrolls to.
+/// </summary>
+public sealed record JourneyEvent(DateTime At, string Label, string? Who = null, bool Planned = false, string? Note = null, string? Section = null);
 
 public sealed record JourneySection(string Title, IReadOnlyList<JourneyField> Fields, IReadOnlyList<IReadOnlyDictionary<string, string?>>? Rows = null);
 

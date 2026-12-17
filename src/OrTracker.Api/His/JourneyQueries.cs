@@ -416,6 +416,55 @@ public sealed class PreInductionRow
 }
 
 /// <summary>
+/// The admission's discharge (step 11): the doctor's discharge summary (INP_DischargeSummary, the latest one HIS counts as written,
+/// status 1 or 2 as fn_IsDischargeSummaryCreated reads it), the discharge plan (INP_DischargePlanning) and the nurse's discharge
+/// (INP_NursesDischarge), the latest active record of each. Take-home medicines are counted only: their names are in the pharmacy
+/// database, which the app does not read.
+/// </summary>
+public sealed class DischargeRow
+{
+    public int? DischargeNo { get; init; }
+    public DateTime? SummaryDate { get; init; }
+    public string? SummaryDoctor { get; init; }
+    public DateTime? SummaryWrittenOn { get; init; }
+    public DateTime? ActualDischargeDate { get; init; }
+    public string? ActualDischargeBy { get; init; }
+    public string? FinalDiagnosis { get; init; }
+    public string? ConditionOnDischarge { get; init; }
+    public string? SignificantFindings { get; init; }
+    public string? Instructions { get; init; }
+    public string? FollowUpPlan { get; init; }
+    public string? Remarks { get; init; }
+    public int? DaysStayed { get; init; }
+    public int? DispositionCode { get; init; }
+    public string? Disposition { get; init; }
+    public bool Died { get; init; }
+    public bool AgainstAdvice { get; init; }
+    public int Medicines { get; init; }
+    public DateTime? ExpectedDate { get; init; }
+    public string? PlannedTo { get; init; }
+    public string? CarePlan { get; init; }
+    public bool? PatientInformed { get; init; }
+    public DateTime? PlannedOn { get; init; }
+    public string? PlannedBy { get; init; }
+    public DateTime? NurseConfirmedOn { get; init; }
+    public string? NurseDischargeTo { get; init; }
+    public bool? MedicationExplained { get; init; }
+    public DateTime? FollowUpAppointment { get; init; }
+    public DateTime? NurseRecordedOn { get; init; }
+    public string? Nurse { get; init; }
+}
+
+/// <summary>A discharge diagnosis: the ICD code and its name (the one written on the diagnosis, else the ICD list's).</summary>
+public sealed class DischargeDiagnosisRow
+{
+    public string? Code { get; init; }
+    public string? Description { get; init; }
+    public bool Primary { get; init; }
+    public string? Remarks { get; init; }
+}
+
+/// <summary>
 /// What the detailed journey reads from HIS (issue #4). Every query is a read-only SELECT with NOLOCK,
 /// filtered by SetupID and ProjectID. The reservation must belong to the doctor's patients (<see cref="MyPatients"/>).
 /// </summary>
@@ -453,6 +502,8 @@ public interface IJourneyQueries
     Task<AppointmentRow?> AppointmentAsync(int admissionRequestNo, CancellationToken ct);
     Task<PreInductionRow?> PreInductionAsync(int reservationId, CancellationToken ct);
     Task<AntibioticRow?> AntibioticAsync(int reservationId, CancellationToken ct);
+    Task<DischargeRow?> DischargeAsync(int admissionNo, CancellationToken ct);
+    Task<IReadOnlyList<DischargeDiagnosisRow>> DischargeDiagnosesAsync(int admissionNo, CancellationToken ct);
 }
 
 public sealed class JourneyQueries(HisDb his) : IJourneyQueries
@@ -1082,5 +1133,59 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
             ORDER BY p.CreatedOn DESC
             """;
         return (await his.QueryAsync<PreInductionRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct)).FirstOrDefault();
+    }
+
+    /// <summary>The discharge summary, plan and nurse's discharge of the admission; null when HIS has none of them.</summary>
+    public async Task<DischargeRow?> DischargeAsync(int admissionNo, CancellationToken ct)
+    {
+        if (admissionNo <= 0) return null;
+        const string sql = """
+            SELECT ds.DischargeNo, ds.DischargeDate AS SummaryDate,
+                   dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, ds.DoctorID, 0, 0) AS SummaryDoctor, ds.CreatedOn AS SummaryWrittenOn,
+                   ds.ActualDischargeDate, NULLIF(dbo.fn_GetMemberName(@SetupId, ds.ActualDischargeby, 0), '') AS ActualDischargeBy,
+                   ds.FinalDiagnosis, ds.ConditionOnDischarge, ds.SignificantFindings, ds.DischargeInstructions AS Instructions,
+                   ds.FollowupPlan AS FollowUpPlan, ds.Remarks, ds.DaysStayed,
+                   CAST(ds.DischargeDisposition AS int) AS DispositionCode,
+                   CASE WHEN ds.DischargeDisposition > 0 THEN NULLIF(dbo.fn_GetParameterDescription(@SetupId, 7, 414, ds.DischargeDisposition, 0, 1), '') END AS Disposition,
+                   CAST(ISNULL(ds.IsPatientDied, 0) AS bit) AS Died, CAST(ISNULL(ds.LAMA, 0) AS bit) AS AgainstAdvice,
+                   ISNULL(med.N, 0) AS Medicines,
+                   pl.ExpectedDate, pl.DischargeTo AS PlannedTo, pl.CarePlan, pl.InformedPatient AS PatientInformed,
+                   pl.CreatedOn AS PlannedOn, NULLIF(dbo.fn_GetMemberName(@SetupId, pl.CreatedBy, 0), '') AS PlannedBy,
+                   nd.ConfirmedDate AS NurseConfirmedOn, nd.DischargeTo AS NurseDischargeTo, nd.MedicationExplained,
+                   nd.AppointmentDate AS FollowUpAppointment, nd.CreatedOn AS NurseRecordedOn,
+                   NULLIF(dbo.fn_GetMemberName(@SetupId, nd.CreatedBy, 0), '') AS Nurse
+            FROM (SELECT 1 AS One) one
+            OUTER APPLY (SELECT TOP 1 * FROM dbo.INP_DischargeSummary x WITH (NOLOCK)
+                         WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId AND x.AdmissionNo = @No AND x.Status IN (1, 2)
+                         ORDER BY x.DischargeNo DESC) ds
+            OUTER APPLY (SELECT COUNT(*) AS N FROM dbo.INP_DischargeMedicine m WITH (NOLOCK)
+                         WHERE m.SetupID = @SetupId AND m.ProjectID = @ProjectId AND m.DischargeNo = ds.DischargeNo AND ISNULL(m.Status, 0) <> 4) med
+            OUTER APPLY (SELECT TOP 1 * FROM dbo.INP_DischargePlanning x WITH (NOLOCK)
+                         WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId AND x.AdmissionNo = @No AND ISNULL(x.IsActive, 1) = 1
+                         ORDER BY x.LineItemNo DESC) pl
+            OUTER APPLY (SELECT TOP 1 * FROM dbo.INP_NursesDischarge x WITH (NOLOCK)
+                         WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId AND x.AdmissionNo = @No AND ISNULL(x.IsActive, 1) = 1
+                         ORDER BY x.LineItemNo DESC) nd
+            WHERE ds.DischargeNo IS NOT NULL OR pl.AdmissionNo IS NOT NULL OR nd.AdmissionNo IS NOT NULL
+            """;
+        return (await his.QueryAsync<DischargeRow>(sql, new { his.SetupId, his.ProjectId, No = admissionNo }, ct)).FirstOrDefault();
+    }
+
+    /// <summary>The diagnoses on the admission's latest written discharge summary, primary first, in HIS's order.</summary>
+    public Task<IReadOnlyList<DischargeDiagnosisRow>> DischargeDiagnosesAsync(int admissionNo, CancellationToken ct)
+    {
+        if (admissionNo <= 0) return Task.FromResult<IReadOnlyList<DischargeDiagnosisRow>>([]);
+        const string sql = """
+            SELECT NULLIF(LTRIM(RTRIM(d.CodeID)), '') AS Code,
+                   COALESCE(NULLIF(LTRIM(RTRIM(d.DiagnosisDescription)), ''), icd.Ascii_Desc) AS Description,
+                   CAST(ISNULL(d.IsPrimaryDiagnosis, 0) AS bit) AS [Primary], NULLIF(d.Remarks, '') AS Remarks
+            FROM dbo.INP_DischargeDiagnosis d WITH (NOLOCK)
+            LEFT JOIN dbo.HIS_ICD10_AM_DISEASE icd WITH (NOLOCK) ON icd.SetupID = d.SetupID AND icd.Code_Id = d.CodeID
+            WHERE d.SetupID = @SetupId AND d.ProjectID = @ProjectId AND d.AdmissionNo = @No AND ISNULL(d.IsActive, 1) = 1
+              AND d.DischargeNo = (SELECT MAX(x.DischargeNo) FROM dbo.INP_DischargeSummary x WITH (NOLOCK)
+                                   WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId AND x.AdmissionNo = @No AND x.Status IN (1, 2))
+            ORDER BY CASE WHEN d.IsPrimaryDiagnosis = 1 THEN 0 ELSE 1 END, d.Sequence
+            """;
+        return his.QueryAsync<DischargeDiagnosisRow>(sql, new { his.SetupId, his.ProjectId, No = admissionNo }, ct);
     }
 }

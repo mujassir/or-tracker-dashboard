@@ -272,6 +272,17 @@ export interface JourneySection {
   rows?: Record<string, string | null>[] | null;
 }
 
+/** One timed event inside a step. Planned: a time set ahead, not something that happened. Note: something to look at. */
+export interface JourneyEvent {
+  at: string;
+  label: string;
+  who: string | null;
+  planned: boolean;
+  note: string | null;
+  /** The title of the step's section that holds the event's detail: the timeline scrolls to it. */
+  section: string | null;
+}
+
 export interface JourneyStep {
   id: string;
   number: number;
@@ -287,6 +298,8 @@ export interface JourneyStep {
   warning?: string | null;
   /** A step after the OR flow (post-op vitals and labs). */
   afterSurgery?: boolean;
+  /** What happened inside the step, earliest first: drawn as the step's own timeline. */
+  events?: JourneyEvent[];
 }
 
 export interface Journey {

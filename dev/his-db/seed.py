@@ -128,6 +128,10 @@ DOCTORS = [
 ANAESTHETISTS = [(1101, "Dr. Maya Aziz", 6, 106, 5101), (1102, "Dr. Faisal Qureshi", 6, 106, 5102)]
 NURSES = [(6001, "Nurse Aisha Noor"), (6002, "Nurse John Mathew"), (6003, "Nurse Mariam Ali"), (6004, "Nurse Grace Thomas")]
 STAFF_USER = (7001, "Front Desk Clerk")
+# Discharge (journey step 11): dispositions and the ICD-10 codes of the discharge diagnoses.
+DISPOSITIONS = {1: "Home", 2: "Home with home healthcare", 3: "Transferred to another facility"}
+DISCHARGE_ICD = {"K80.20": "Calculus of gallbladder without cholecystitis", "I10": "Essential (primary) hypertension",
+                 "K40.90": "Unilateral inguinal hernia, without obstruction or gangrene", "Z48.81": "Aftercare following surgery"}
 
 PROCEDURES = [
     ("030101", "Laparoscopic cholecystectomy", 1), ("030102", "Inguinal hernia repair", 1), ("030103", "Appendectomy", 1),
@@ -267,6 +271,11 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
     # Anaesthesia evaluation results (His_PreAnesthesiaII.EvaluationResult): HIS parameter group 1, type 143. Labels made up.
     for code, name in EVAL_RESULTS.items():
         add("STP_Parameter", ParameterGroup=1, ParameterType=143, ParameterCode=code, Description=name, DescriptionN=name)
+    # Discharge disposition (STP_Parameter group 7, type 414) and the ICD-10 codes on the discharge diagnoses
+    for code, label in DISPOSITIONS.items():
+        add("STP_Parameter", ParameterGroup=7, ParameterType=414, ParameterCode=code, Description=label, DescriptionN=label)
+    for code, name in DISCHARGE_ICD.items():
+        add("HIS_ICD10_AM_DISEASE", code_id=code, Ascii_Desc=name, Ascii_Shor=name[:20], Valid=1)
     # The pre-op checklist's items (HIS_PreOperativeCheckList.LineItemID = SrNo), with their group. Wording made up; item 1 is the
     # patient ID check (Journey:IdVerificationItemIds).
     for no, header, item in [
@@ -363,6 +372,38 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
                 add("EMR_ConsentFormLog", PatientID=patient, TransactionNo=8000000 + i, ConsentID=3, FilePath=f"/consents/a{adm_no}.pdf",
                     ConsentType="General", CreatedBy=STAFF_USER[0], CreatedOn=day(expected, 8, 40), EditedBy=STAFF_USER[0],
                     EditedOn=day(expected, 8, 45), Status=2)
+            # Discharge: a plan for every admission; once the stay is over, the doctor's summary, diagnoses, take-home medicines
+            # and the nurse's discharge. A few still in hospital already have their summary written (discharge pending).
+            out_day = expected + 3
+            discharged = out_day < 0
+            add("INP_DischargePlanning", AdmissionNo=adm_no, LineItemNo=1, DischargeTo="Home", ExpectedDate=day(out_day, 12),
+                RequireFollowUp=1, CarePlan="Wound care, mobilise, analgesia as needed", InformedPatient=1,
+                CreatedBy=NURSES[i % 4][0], CreatedOn=day(expected, 14))
+            if discharged or i % 4 == 0:
+                dno = 400001 + i
+                add("INP_DischargeSummary", DischargeNo=dno, DischargeDate=day(out_day, 10), AdmissionNo=adm_no, PatientType=PATIENT_TYPE,
+                    PatientID=patient, ClinicID=clinic, DoctorID=did, FinalDiagnosis="Planned surgery, uneventful post-op course",
+                    ConditionOnDischarge="Stable, afebrile, tolerating diet, mobilising independently",
+                    SignificantFindings="Post-op labs within normal limits", PlanOfCare="Surgery", FollowupPlan="Surgical clinic in 1 week",
+                    DischargeInstructions="Keep wound dry for 48 hours. Return if fever, wound redness or worsening pain.",
+                    DaysStayed=3, Status=2, IsPatientDied=0, LAMA=0, DischargeDisposition=1 + i % 3,
+                    ActualDischargeDate=day(out_day, 12) if discharged else None, ActualDischargeby=NURSES[(i + 2) % 4][0] if discharged else None,
+                    ActualDischargeON=day(out_day, 12) if discharged else None,
+                    CreatedBy=STAFF_USER[0], CreatedOn=day(out_day, 10) if discharged else day(-1, 16))
+                # The surgery's diagnosis first (primary), and hypertension for every third patient.
+                dx = ["K80.20" if i % 2 == 0 else "K40.90"] + (["I10"] if i % 3 == 0 else [])
+                for seq, code in enumerate(dx, 1):
+                    add("INP_DischargeDiagnosis", DischargeNo=dno, AdmissionNo=adm_no, CodeID=code, Sequence=seq, IsPrimaryDiagnosis=1 if seq == 1 else 0,
+                        DiagnosisType=1, Type=1, CreatedOn=day(out_day, 10))
+                for line, med in enumerate([1001, 1002], 1):
+                    add("INP_DischargeMedicine", MedicineCode=med, DischargeNo=dno, LineItemNo=line, PatientType=PATIENT_TYPE, PatientID=patient,
+                        StartDate=day(out_day), DoseDailyQuantity=1, DoseDurationDays=5, FrequencyID=2, RouteID=1, Status=1,
+                        CreatedOn=day(out_day, 10))
+            if discharged:
+                add("INP_NursesDischarge", AdmissionNo=adm_no, PlanningLineItemNo=1, LineItemNo=1, DischargeStatus=1, SignedForm=1,
+                    ConfirmedDate=day(out_day, 11, 30), RequireFollowUp=1, AppointmentDate=day(out_day + 7, 10), MedicationGiven=1,
+                    MedicationExplained=1, EmergencyNoGiven=1, DischargeTo="Home", Status=1,
+                    CreatedBy=NURSES[(i + 2) % 4][0], CreatedOn=day(out_day, 11, 30))
             adm_no += 1
         if status == 4:
             req_no += 1
