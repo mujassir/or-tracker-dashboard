@@ -697,7 +697,7 @@ public sealed class JourneyServiceTests
             Antibiotic = new AntibioticRow { Given = true, Antibiotic = "Cefazolin 2 g", GivenAt = OpDay.AddHours(8).AddMinutes(25), RecordedOn = OpDay.AddHours(10).AddMinutes(30), RecordedBy = "Nurse Aisha Noor" },
         };
         var step = Step(await Build(f), "holding");
-        Assert.Equal("04 08:00 Surgeon sign-in (WHO) | 04 08:10 Anaesthetist sign-in (WHO) | 04 08:25 Pre-op antibiotic given: Cefazolin 2 g (Recorded 2 h 5 min later by Nurse Aisha Noor)",
+        Assert.Equal("04 08:00 Surgeon sign-in (WHO) | 04 08:10 Anaesthetist sign-in (WHO) | 04 08:25 Pre-op antibiotic given (Recorded 2 h 5 min later by Nurse Aisha Noor)",
             Events(step));
 
         // Recorded within the hour: no note.
@@ -711,7 +711,9 @@ public sealed class JourneyServiceTests
         var f = new Fake
         {
             PreInduction = new PreInductionRow { RoomIn = OpDay.AddHours(8).AddMinutes(40), RoomOut = OpDay.AddHours(11).AddMinutes(40) },
-            Rounds = { new AldreteRoundRow { Round = 1, Total = 7, At = OpDay.AddHours(12) }, new AldreteRoundRow { Round = 2, Total = 10, At = OpDay.AddHours(12).AddMinutes(45) } },
+            Rounds = { new AldreteRoundRow { Round = 1, Total = 7, At = OpDay.AddHours(12) },
+                new AldreteRoundRow { Round = 2, Total = 8, At = OpDay.AddHours(12).AddMinutes(20) }, // the middle round: not on the timeline
+                new AldreteRoundRow { Round = 3, Total = 10, At = OpDay.AddHours(12).AddMinutes(45) } },
             RecoveryNote = new RecoveryNoteRow { NoteDate = OpDay.AddHours(13), Nurse = "Nurse Grace Thomas", DischargeScore = 10 },
         };
         var step = Step(await Build(f), "or");

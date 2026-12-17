@@ -665,7 +665,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
     internal static JourneyEvent? PreOpAntibioticEvent(AntibioticRow? a, DateTime? orDate)
     {
         if (a?.Given is not true || AntibioticAt(a, orDate) is not { } at || at.TimeOfDay == TimeSpan.Zero) return null;
-        return Ev(at, Tidy(a.Antibiotic) is { } name ? $"Pre-op antibiotic given: {name}" : "Pre-op antibiotic given",
+        // The drug is in the Pre-op antibiotic section, not on the timeline.
+        return Ev(at, "Pre-op antibiotic given",
             note: LateNote(at, a.RecordedOn, a.RecordedBy), section: "Pre-op antibiotic");
     }
 
@@ -851,7 +852,10 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
         var who = Tidy(note?.Nurse ?? aldrete?.Nurse);
         var events = new List<JourneyEvent?> { Ev(left, "Discharged from recovery", note?.Nurse, section: "Recovery") };
-        events.AddRange(rounds.Select(r => Ev(r.At, $"Aldrete score {r.Total}/10",
+        // Aldrete on the timeline: the first and the last score only; every round is in the Aldrete scores section.
+        var timed = rounds.Where(r => r.At is not null).OrderBy(r => r.At).ToList();
+        var firstLast = timed.Count <= 2 ? timed : [timed[0], timed[^1]];
+        events.AddRange(firstLast.Select(r => Ev(r.At, $"Aldrete score {r.Total}/10",
             note: r.Total < _o.AldreteDischargeMin ? $"Below {_o.AldreteDischargeMin}: not ready to leave" : null, section: "Aldrete scores")));
         events.AddRange(meds.Select(m => Ev(m.GivenAt, MedLabel(m), section: "Pain and nausea")));
         var step = status == OrFlow.Done
@@ -1207,21 +1211,20 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         : s.TotalHours >= 1 ? $"{(int)s.TotalHours} h{(s.Minutes > 0 ? $" {s.Minutes} min" : "")}"
         : $"{(int)s.TotalMinutes} min";
 
-    /// <summary>Each lab order: ordered, first sample collected and received, all resulted. The order number when there is more than one.</summary>
+    /// <summary>Each lab order: ordered, first sample collected and received, all resulted. No order number on the timeline: each event links to its order's section.</summary>
     private static IEnumerable<JourneyEvent?> LabEvents(List<LabBundle> bundles, string what, Func<LabBundle, string> section)
     {
         foreach (var b in bundles)
         {
-            var of = bundles.Count > 1 ? $" (order {b.Order.OrderNo})" : "";
             var sec = section(b);
             var collected = b.Results.Where(r => r.CollectedOn is not null).MinBy(r => r.CollectedOn);
             var received = b.Results.Where(r => r.ReceivedOn is not null).MinBy(r => r.ReceivedOn);
             var allResulted = b.Results.Count > 0 && b.Results.All(r => r.ResultedOn is not null);
             var resulted = allResulted ? b.Results.MaxBy(r => r.ResultedOn) : null;
-            yield return Ev(b.Order.OrderDate, $"{what} ordered{of}", b.Order.OrderingDoctor, section: sec);
-            yield return Ev(collected?.CollectedOn, $"Sample collected{of}", collected?.CollectedBy, section: sec);
-            yield return Ev(received?.ReceivedOn, $"Received in the lab{of}", received?.ReceivedBy, section: sec);
-            yield return Ev(resulted?.ResultedOn, $"{what} resulted{of}", resulted?.ResultedBy, section: sec);
+            yield return Ev(b.Order.OrderDate, $"{what} ordered", b.Order.OrderingDoctor, section: sec);
+            yield return Ev(collected?.CollectedOn, "Sample collected", collected?.CollectedBy, section: sec);
+            yield return Ev(received?.ReceivedOn, "Received in the lab", received?.ReceivedBy, section: sec);
+            yield return Ev(resulted?.ResultedOn, $"{what} resulted", resulted?.ResultedBy, section: sec);
         }
     }
 

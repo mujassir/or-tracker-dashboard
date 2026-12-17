@@ -24,7 +24,7 @@ export interface OrBookData { from: string; to: string; doctor: { doctorId: numb
 
 type Mode = 'day' | 'week';
 /** What the page showed, to come back to it. */
-interface OrBookViewState { mode: Mode; anchor: string; picked: number[]; hideCancelled: boolean; }
+interface OrBookViewState { mode: Mode; anchor: string; picked: number[] | null; hideCancelled: boolean; }
 
 /** A booking laid out in a time-grid column: lane and lane count side by side where bookings overlap. */
 interface Placed { b: OrBooking; top: number; height: number; lane: number; lanes: number; }
@@ -54,7 +54,7 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
       <div>
         <h1>OR Book</h1>
         @if (mine()) {
-          @if (viewing.doctor(); as v) { <p class="muted">Bookings of <strong>{{ v.name }}</strong> in every operating room, from HIS. View only: bookings are made and changed in HIS.</p> }
+          @if (viewing.doctor(); as v) { <p class="muted">Bookings of <strong>{{ v.name }}</strong> from HIS, in the rooms they are booked in. View only: bookings are made and changed in HIS.</p> }
         } @else {
           <p class="muted">Every operating room's bookings from HIS. View only: bookings are made and changed in HIS.</p>
         }
@@ -87,10 +87,10 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
         </button>
         @if (roomMenu()) {
           <div class="room-menu" role="group" aria-label="Rooms to show">
-            <label class="opt all"><input type="checkbox" [checked]="allRooms()" (change)="pickAll($any($event.target))" /> All ORs</label>
-            @for (t of data()?.theatres ?? []; track t.theatreId) {
-              <label class="opt"><input type="checkbox" [checked]="picked().includes(t.theatreId)" (change)="toggleRoom(t.theatreId, $any($event.target))" /> {{ t.name }}</label>
-            }
+            <label class="opt all"><input type="checkbox" [checked]="allRooms()" [indeterminate]="someRooms()" (change)="pickAll($any($event.target))" /> All ORs</label>
+            @for (t of pickable(); track t.theatreId) {
+              <label class="opt"><input type="checkbox" [checked]="isPicked(t.theatreId)" (change)="toggleRoom(t.theatreId, $any($event.target))" /> {{ t.name }}</label>
+            } @empty { <p class="faint opt-none">No rooms {{ mine() ? 'with bookings ' : '' }}in this {{ mode() }}.</p> }
           </div>
         }
       </div>
@@ -114,6 +114,11 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
 
       @if (d.theatres.length === 0) {
         <p class="card muted">HIS has no operating rooms set up (INP_OTMain).</p>
+      } @else if (mine() && shown().length === 0) {
+        <!-- A doctor's book with nothing in view: one line, not a grid of empty rooms -->
+        <p class="card muted nothing">No bookings of {{ viewing.doctor()?.name ?? 'this doctor' }} {{ mode() === 'day' ? 'this day' : 'this week' }}{{ inRooms() }}.</p>
+      } @else if (rooms().length === 0) {
+        <p class="card muted nothing">No rooms picked. Tick rooms under Rooms, or All ORs.</p>
       } @else if (board(); as rows) {
         <!-- Week, all rooms: rooms down, days across -->
         <div class="card board-wrap">
@@ -191,7 +196,7 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
               </div>
             }
           </div>
-          @if (shown().length === 0) { <p class="muted empty">No bookings{{ mine() ? ' of ' + (viewing.doctor()?.name ?? 'this doctor') : '' }} in this {{ mode() }}{{ picked().length === 1 ? ' for this room' : picked().length > 1 ? ' for these rooms' : '' }}.</p> }
+          @if (shown().length === 0) { <p class="muted empty">No bookings{{ mine() ? ' of ' + (viewing.doctor()?.name ?? 'this doctor') : '' }} in this {{ mode() }}{{ inRooms() }}.</p> }
         </div>
       }
     }
@@ -250,6 +255,7 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
     .room-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; min-width: 200px; padding: 6px; background: var(--surface-solid);
       border: 1px solid var(--border-strong); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); }
     .room-menu .opt { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; color: var(--text); font-weight: 500; flex: 1; }
+    .room-menu .opt-none { margin: 0; padding: 6px 8px; font-size: 13px; }
     .room-menu .opt:hover { background: var(--surface-hover); }
     .room-menu .opt.all { border-bottom: 1px solid var(--border); border-radius: 6px 6px 0 0; margin-bottom: 4px; font-weight: 650; }
     .check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
@@ -308,6 +314,7 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
     .blk:has(.ovr) .doc, .blk:has(.ovr) .t, .chipb:has(.ovr) .t { padding-right: 18px; }
     .chipb { position: relative; }
     .drawer .over-t { color: var(--warn); }
+    .nothing { padding: 16px; margin: 0; }
     .empty { padding: 12px 16px; margin: 0; border-top: 1px solid var(--border); }
 
     /* Week board: rooms by days */
@@ -366,15 +373,14 @@ export class OrBookPage {
 
   mode = signal<Mode>('day');
   anchor = signal(iso(new Date()));
-  /** The rooms picked; none is every room. */
-  picked = signal<number[]>([]);
+  /** The rooms ticked, by id; null is All ORs (every room in the menu ticked). An empty list is none ticked. */
+  picked = signal<number[] | null>(null);
   roomMenu = signal(false);
   private roomPicker = viewChild<ElementRef<HTMLElement>>('roomPicker');
   roomLabel = computed(() => {
-    const p = this.picked(), all = this.data()?.theatres ?? [];
-    if (p.length === 0 || p.length >= all.length) return 'All ORs';
-    if (p.length === 1) return all.find(t => t.theatreId === p[0])?.name ?? `OR ${p[0]}`;
-    return `${p.length} ORs`;
+    if (this.allRooms()) return 'All ORs';
+    const r = this.rooms();
+    return r.length === 0 ? 'No ORs' : r.length === 1 ? r[0].name : `${r.length} ORs`;
   });
   hideCancelled = signal(false);
   busy = signal(false);
@@ -406,13 +412,25 @@ export class OrBookPage {
   /** Bookings in view: the rooms picked, cancelled ones unless hidden. */
   shown = computed(() => {
     const d = this.data(), p = this.picked(), hide = this.hideCancelled();
-    return (d?.bookings ?? []).filter(b => (p.length === 0 || p.includes(b.theatreId)) && !(hide && b.status === 'cancelled'));
+    return (d?.bookings ?? []).filter(b => (p === null || p.includes(b.theatreId)) && !(hide && b.status === 'cancelled'));
   });
   cancelledCount = computed(() => this.shown().filter(b => b.status === 'cancelled').length);
 
-  private rooms = computed(() => {
-    const all = this.data()?.theatres ?? [], p = this.picked();
-    return p.length === 0 ? all : all.filter(t => p.includes(t.theatreId));
+  /**
+   * The rooms the menu offers: every room, but on a doctor's book only the rooms where the doctor has a booking in the period
+   * (cancelled ones count unless hidden), so the calendar is not mostly empty rooms.
+   */
+  pickable = computed(() => {
+    const all = this.data()?.theatres ?? [];
+    if (!this.mine()) return all;
+    const hide = this.hideCancelled();
+    const used = new Set((this.data()?.bookings ?? []).filter(b => !(hide && b.status === 'cancelled')).map(b => b.theatreId));
+    return all.filter(t => used.has(t.theatreId));
+  });
+  /** The rooms in view: the ticked ones of those offered. */
+  rooms = computed(() => {
+    const p = this.picked();
+    return p === null ? this.pickable() : this.pickable().filter(t => p.includes(t.theatreId));
   });
 
   days = computed(() => {
@@ -425,7 +443,7 @@ export class OrBookPage {
 
   /** Week with all rooms: a board, rooms down and days across. Null for the time grid. */
   board = computed(() => {
-    if (this.mode() !== 'week' || (this.picked().length === 1 && !this.allRooms())) return null; // one room's week: the time grid
+    if (this.mode() !== 'week' || (this.picked() !== null && this.rooms().length === 1)) return null; // one room's week: the time grid
     const days = this.days(), list = this.shown();
     return this.rooms().map(theatre => ({
       theatre,
@@ -463,7 +481,7 @@ export class OrBookPage {
 
   constructor() {
     const v = this.cache.view<OrBookViewState>(this.viewKey);
-    if (v) { this.mode.set(v.mode); this.anchor.set(v.anchor); this.picked.set(v.picked ?? []); this.hideCancelled.set(v.hideCancelled); }
+    if (v) { this.mode.set(v.mode); this.anchor.set(v.anchor); this.picked.set(v.picked?.length ? v.picked : null); this.hideCancelled.set(v.hideCancelled); }
     effect(() => {
       const view: OrBookViewState = { mode: this.mode(), anchor: this.anchor(), picked: this.picked(), hideCancelled: this.hideCancelled() };
       untracked(() => this.cache.keepView(this.viewKey, view));
@@ -514,19 +532,24 @@ export class OrBookPage {
   step(n: number): void { this.anchor.set(iso(addDays(parseDay(this.anchor()), this.mode() === 'day' ? n : 7 * n))); }
   goToday(): void { this.anchor.set(iso(new Date())); }
   goTo(v: string): void { if (/^\d{4}-\d{2}-\d{2}$/.test(v)) this.anchor.set(v); }
-  /** Every room in view: none ticked (All ORs), or each one ticked. */
-  allRooms = computed(() => { const n = this.picked().length; return n === 0 || n >= (this.data()?.theatres.length ?? 0); });
-  /** All ORs: the room ticks cleared. Unticking it changes nothing (there is no "no room"), so its box stays ticked. */
-  pickAll(box: HTMLInputElement): void { this.picked.set([]); box.checked = true; }
-  /**
-   * Ticks or unticks a room, building the selection one by one: ticking every room keeps them all ticked (and is all);
-   * unticking the last one is All ORs. The box is set to the outcome afterwards, as the click changes it before Angular does.
-   */
+  /** All ORs: every room offered is ticked. */
+  allRooms = computed(() => {
+    const p = this.picked(), offered = this.pickable();
+    return p === null || (offered.length > 0 && offered.every(t => p.includes(t.theatreId)));
+  });
+  /** Some rooms ticked, not all: All ORs shows a dash. */
+  someRooms = computed(() => !this.allRooms() && this.rooms().length > 0);
+  isPicked(id: number): boolean { const p = this.picked(); return p === null || p.includes(id); }
+  /** " in this room" / " in these rooms" when not every room is in view. */
+  inRooms = computed(() => this.allRooms() ? '' : this.rooms().length === 1 ? ' in this room' : ' in these rooms');
+  /** All ORs ticks every room, so one can then be unticked; unticking it unticks every room. */
+  pickAll(box: HTMLInputElement): void { this.picked.set(box.checked ? null : []); }
+  /** Ticks or unticks one room. Unticking one from All ORs leaves every other room ticked; ticking the last one is All ORs. */
   toggleRoom(id: number, box: HTMLInputElement): void {
-    const p = this.picked(), all = (this.data()?.theatres ?? []).map(t => t.theatreId);
+    const offered = this.pickable().map(t => t.theatreId), p = this.picked() ?? offered;
     const next = p.includes(id) ? p.filter(x => x !== id) : [...p, id];
-    this.picked.set(all.filter(x => next.includes(x)));
-    box.checked = this.picked().includes(id);
+    this.picked.set(offered.every(x => next.includes(x)) ? null : offered.filter(x => next.includes(x)));
+    box.checked = this.isPicked(id);
   }
   closeRoomMenu(e: MouseEvent): void {
     if (this.roomMenu() && !this.roomPicker()?.nativeElement.contains(e.target as Node)) this.roomMenu.set(false);
