@@ -9,7 +9,7 @@ import { Viewing } from '../core/viewing';
 import { fmtDate, fmtDateTime } from '../shared/format';
 import { OrTimes } from '../shared/or-times';
 import { StageStrip, StripStage } from '../shared/stage-strip';
-import { StepTimeline } from '../shared/step-timeline';
+import { StepTimeline, TimelineTarget } from '../shared/step-timeline';
 
 /** Where the chosen journey view (list or wizard) is kept between visits. */
 const VIEW_KEY = 'ortracker.journeyView';
@@ -77,7 +77,13 @@ const VIEW_KEY = 'ortracker.journeyView';
                   @if (s.sections.length) { <ng-container *ngTemplateOutlet="stepDetail; context: { $implicit: s }" /> }
                   @else { <p class="empty">{{ s.missingMessage || 'No details recorded in HIS for this step.' }}</p> }
                 } @else {
-                  <!-- Post-Op: every step after surgery, then the comparison, on one page. -->
+                  <!-- Post-Op: every step after surgery, then the comparison, on one page, beside one timeline of all their events. -->
+                  <div class="sdw"><div class="sd" [class.has-tl]="postOpEventCount() > 1">
+                  @if (postOpEventCount() > 1) {
+                    <v-step-timeline [steps]="postOpSteps()" role="region" aria-label="After surgery timeline"
+                                     (hover)="hoverTarget($event)" (pick)="goSection($event.step, $event.section)" />
+                  }
+                  <div class="sd-main">
                   @for (s of postOpSteps(); track s.id) {
                     <section class="po" [class]="s.status" [attr.aria-labelledby]="'po-' + s.id">
                       <div class="po-head">
@@ -92,7 +98,7 @@ const VIEW_KEY = 'ortracker.journeyView';
                           <span class="faint small">@if (s.when) { {{ dateTime(s.when) }} } @if (s.who) { · {{ s.who }} }</span>
                         </div>
                       </div>
-                      @if (s.sections.length) { <div class="po-detail"><ng-container *ngTemplateOutlet="stepDetail; context: { $implicit: s }" /></div> }
+                      @if (s.sections.length) { <div class="po-detail"><ng-container *ngTemplateOutlet="stepDetail; context: { $implicit: s, tl: false }" /></div> }
                     </section>
                   }
                   <section class="po" aria-labelledby="po-compare">
@@ -100,6 +106,7 @@ const VIEW_KEY = 'ortracker.journeyView';
                       <div class="body"><h3 id="po-compare">Pre-op vs post-op</h3><span class="faint small">Latest value on each side of surgery</span></div></div>
                     <ng-container *ngTemplateOutlet="comparison; context: { $implicit: j }" />
                   </section>
+                  </div></div></div>
                 }
               </div>
               <footer class="wiz-nav">
@@ -227,12 +234,13 @@ const VIEW_KEY = 'ortracker.journeyView';
       }
     </ng-template>
 
-    <ng-template #stepDetail let-s>
-      <!-- The step's own timeline beside its sections (a wide step), or above them (a narrow one). -->
-      <div class="sdw"><div class="sd" [class.has-tl]="(s.events?.length ?? 0) > 1">
-      @if ((s.events?.length ?? 0) > 1) {
-        <v-step-timeline [step]="s" role="region" [attr.aria-label]="s.title + ' timeline'"
-                         (hover)="hoverSec.set(secId(s, $event))" (pick)="goSection(s, $event)" />
+    <ng-template #stepDetail let-s let-tl="tl">
+      <!-- The step's own timeline beside its sections (a wide step), or above them (a narrow one). Not on the Post-Op stage (tl false),
+           which has one timeline for all its steps. -->
+      <div class="sdw"><div class="sd" [class.has-tl]="tl !== false && (s.events?.length ?? 0) > 1">
+      @if (tl !== false && (s.events?.length ?? 0) > 1) {
+        <v-step-timeline [steps]="[s]" role="region" [attr.aria-label]="s.title + ' timeline'"
+                         (hover)="hoverTarget($event)" (pick)="goSection($event.step, $event.section)" />
       }
       <div class="sd-main">
       @for (sec of s.sections; track sec.title) {
@@ -463,6 +471,8 @@ export class JourneyPage {
 
   /** The steps after surgery (recovery, post-op vitals and labs). */
   postOpSteps = computed(() => (this.data()?.steps ?? []).filter(s => s.afterSurgery));
+  /** How many events the Post-Op stage's one timeline has. */
+  postOpEventCount = computed(() => this.postOpSteps().reduce((n, s) => n + (s.events?.length ?? 0), 0));
   /** The first step after the OR flow, where the list puts its "After surgery" heading. */
   firstAfterId = computed(() => this.postOpSteps()[0]?.id ?? null);
 
@@ -626,6 +636,10 @@ export class JourneyPage {
   /** The element id of a step's section ("sec-or-times"). */
   secId(s: JourneyStep, title: string | null): string | null {
     return title ? 'sec-' + (s.id + '-' + title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : null;
+  }
+  /** Highlights the section of the timeline event hovered or focused; none when it leaves. */
+  hoverTarget(t: TimelineTarget | null): void {
+    this.hoverSec.set(t ? this.secId(t.step, t.section) : null);
   }
   /** Scrolls to an event's section, below the top bar and the pinned journey graph, and flashes it. */
   goSection(s: JourneyStep, title: string | null): void {

@@ -988,7 +988,7 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             var rows = b.Results.Select(r => Row(
                 ("Test", r.TestName ?? r.TestCode), ("Value", r.Value ?? r.TextResult), ("Unit", ExtractUnit(r.Range)), ("Reference", r.Range),
                 ("Flag", string.IsNullOrWhiteSpace(r.CriticalFlag) ? r.Flag : $"critical {r.CriticalFlag}"),
-                ("Collected", Join(Dt(r.CollectedOn), r.CollectedBy)), ("Received", Join(Dt(r.ReceivedOn), r.ReceivedBy)),
+                // Collected and received are left out of the table: the timeline has them (sample collected, received in the lab).
                 ("Resulted", Join(Dt(r.ResultedOn), r.ResultedBy)))).ToList();
             sections.Add(new JourneySection($"Order {b.Order.OrderNo}", fields, rows));
         }
@@ -1008,7 +1008,24 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         if (vitals.Count == 0) return new JourneyStep(id, n, title, "missing", null, null, null, "Not recorded in HIS", []);
         var last = vitals[^1];
         return new JourneyStep(id, n, title, "done", last.At, Tidy(last.Row.Nurse), $"{vitals.Count} reading(s)", null,
-            [new JourneySection("Readings", [], VitalsPivot(vitals))]) { Events = Timeline(vitals.Select(v => Ev(v.At, VitalsLabel(v.Row), v.Row.Nurse, section: "Readings"))) };
+            [new JourneySection("Readings", [], VitalsPivot(vitals))]) { Events = Timeline(VitalsEvents(vitals)) };
+    }
+
+    /// <summary>
+    /// Post-op vitals on the timeline: HIS takes many readings, so only the first and the latest, the latest saying how many came
+    /// after the first. The Readings table keeps them all.
+    /// </summary>
+    private static IEnumerable<JourneyEvent?> VitalsEvents(List<(JourneyVitalRow Row, DateTime At)> vitals)
+    {
+        var first = vitals[0];
+        yield return Ev(first.At, "First " + Lower(VitalsLabel(first.Row)), first.Row.Nurse, section: "Readings");
+        if (vitals.Count == 1) yield break;
+        var last = vitals[^1];
+        var since = vitals.Count - 1;
+        yield return Ev(last.At, "Latest " + Lower(VitalsLabel(last.Row)), last.Row.Nurse,
+            note: since > 1 ? $"{since} readings since the first" : null, section: "Readings");
+
+        static string Lower(string s) => char.ToLowerInvariant(s[0]) + s[1..];
     }
 
     /// <summary>

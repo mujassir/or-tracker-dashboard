@@ -502,6 +502,21 @@ public sealed class JourneyServiceTests
         Assert.Equal("done", Step(await Build(f), "discharge").Status);
     }
 
+    [Fact]
+    public async Task Post_op_vitals_put_only_the_first_and_latest_reading_on_the_timeline()
+    {
+        var f = new Fake();
+        for (var h = 0; h < 6; h++)
+            f.Vitals.Add(new JourneyVitalRow { AdmissionNo = 20, LineItemNo = h + 1, VitalSignDate = OpDay.AddHours(14 + h * 4), Systolic = 120 + h, Diastolic = 80, Pulse = 70 + h });
+        var step = Step(await Build(f), "postop-vitals");
+        Assert.Equal(["First vitals: BP 120/80, pulse 70", "Latest vitals: BP 125/80, pulse 75"], step.Events.Select(e => e.Label));
+        Assert.Equal("5 readings since the first", step.Events[1].Note);
+        Assert.Equal(7, step.Sections.Single().Rows![0].Count);   // the Readings table keeps all six readings (and the measure column)
+
+        f.Vitals.RemoveRange(1, 5);
+        Assert.Equal(["First vitals: BP 120/80, pulse 70"], Step(await Build(f), "postop-vitals").Events.Select(e => e.Label));
+    }
+
     private static JourneyStep Step(JourneyDto j, string id) => j.Steps.Single(s => s.Id == id);
 
     [Fact]
