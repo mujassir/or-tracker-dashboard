@@ -1016,6 +1016,15 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
     for mid, name in NURSES + [STAFF_USER]:
         sentry.append("INSERT INTO dbo.SEC_Member (SetupID, MemberID, MemberName, MemberNameN, LoginName, EmployeeID, IsActive) "
                       f"VALUES ('{SETUP}', {mid}, N'{name}', N'{name}', 'user{mid}', 0, 1);")
+    # Roles (made up): every doctor is a Surgeon in this hospital, the first doctor also OR Director; nurses and the clerk have theirs.
+    # For trying Vida:AdminRoles / Vida:DoctorRoles on the Profile page.
+    sentry.append(f"INSERT INTO dbo.SEC_Role (SetupID, RoleID, RoleName, IsActive) VALUES ('{SETUP}', 1, 'System Administrator', 1), "
+                  f"('{SETUP}', 2, 'OR Director', 1), ('{SETUP}', 3, 'Surgeon', 1), ('{SETUP}', 4, 'OR Nurse', 1), ('{SETUP}', 5, 'OR Coordinator', 1);")
+    doctors = [member for _d, _n, _s, _c, member, _a, dummy, _w in everyone if not dummy]
+    grants = [(m, 3) for m in doctors] + [(doctors[0], 2)] + [(mid, 4) for mid, _n in NURSES] + [(STAFF_USER[0], 5)]
+    for member, role in grants:
+        sentry.append(f"INSERT INTO dbo.SEC_MemberRoleRelation (SetupID, MemberID, RoleID, IsActive) VALUES ('{SETUP}', {member}, {role}, 1);")
+        sentry.append(f"INSERT INTO dbo.SEC_ProjectMemberRole (SetupID, ProjectID, MemberID, RoleID, IsAllowed) VALUES ('{SETUP}', {PROJECT}, {member}, {role}, 1);")
     sentry.append(f"INSERT INTO dbo.SEC_ConsentForm (SetupID, ConsentID, ConsentName) VALUES ('{SETUP}', 1, 'General surgical consent'), "
                   f"('{SETUP}', 2, 'Anaesthesia consent'), ('{SETUP}', 3, 'General consent for admission and treatment');")
     return hisgenx + "\n".join(sentry) + "\nGO\n"

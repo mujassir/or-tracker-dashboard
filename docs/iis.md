@@ -46,6 +46,47 @@ Create `appsettings.Production.json` in the site folder (it is never in the pack
 - **Change the admin password.** `admin` / `123` is the default for local use only.
 - After signing in, `/api/health` shows whether HIS is reachable, and which server, database and login the app is connected with.
 
+## Sign-in with HIS users (VIDA)
+
+HIS users sign in with their own HIS user name and password, which the app sends to the VIDA authentication API (`Vida` section).
+The settings login (`Auth`) is checked first and stays as a backup. For now every HIS user who signs in is an **admin**.
+
+```json
+"Vida": {
+  "ServerUrl": "https://vidawebaccess.hmg.local:8036/api",
+  "LoginPath": "Authentication/Authenticate",
+  "UserNameField": "userName", "PasswordField": "password",
+  "SetupIdField": "setupId", "ProjectIdField": "projectId",
+  "ExtraFields": { },
+  "AdminRoles": [ ], "DoctorRoles": [ ]
+}
+```
+
+- Every login sends the hospital from the `His` section: `{"setupId": "010266", "projectId": 15, "userName": "…", "password": "…"}`.
+  An empty `SetupIdField` / `ProjectIdField` leaves that one out.
+- `LoginPath`, the field names and `ExtraFields` (more fields sent with every login, as strings) follow the VIDA API's
+  login request; change them here if VIDA expects another shape. VIDA refuses with a non-2xx status or an answer flag such as
+  `"isSuccess": false`. Each attempt logs the HTTP status and the answer's field names (never values or the password).
+- The server must trust VIDA's HTTPS certificate. `AllowUntrustedCertificate: true` skips the check: for testing only.
+- Roles are read from SENTRY (`SEC_MemberRoleRelation`, `SEC_ProjectMemberRole`, `SEC_Role`), so the SQL login needs SELECT on
+  them (listed in `/api/health` under `missingPermissions` until granted).
+- **One-time code (OTP).** When VIDA's login answer has a flag such as `isOtpRequired: true` (`Vida:Otp:RequiredFlags`, any depth),
+  the sign-in page asks for the code. The app sends it to `Vida:Otp:VerifyPath` (`Mode: "verify"`) with the user name, the hospital,
+  `Vida:Otp:OtpField` and the first answer's reference fields (`Vida:Otp:CarryFields`, such as `otpToken`; kept on the server, never
+  in the browser). With `Mode: "resubmit"` the login is posted again with the password and the code instead. A code expires after
+  `ExpiryMinutes` (5) and allows `MaxAttempts` (5) tries; "Send a new code" repeats the first step. Values added to `RequiredFlags`
+  or `CarryFields` in settings are added to the built-in names.
+- **Logs.** Every VIDA call logs the URL, what was sent (the password and code only as their length, tokens hidden), the HTTP
+  status, time, VIDA's message and answer; failures log the cause (DNS, refused connection, TLS certificate, time-out). Every
+  attempt also logs an `AUDIT sign-in <outcome>` line. `Vida:LogAnswerValues` (on) logs a successful answer's values (the user's
+  details), not just its field names: turn it off once sign-in works.
+- **Profile → Diagnostics** (click your name at the bottom of the menu): the last sign-in's VIDA call, how the SENTRY member was
+  found, the HIS connection and missing grants, the VIDA settings, SENTRY read times and visible columns, the last 100 sign-in
+  attempts on the server (with outcome and VIDA's message or error), and **Check VIDA connection** (DNS, certificate, HTTP from
+  the server). **Copy diagnostics** copies it all as JSON. When VIDA is down, sign in with the settings login to see it.
+- `AdminRoles` / `DoctorRoles`: SENTRY role ids or names (or roles in VIDA's answer). The **Profile** page (click your name at the
+  bottom of the menu) shows the user's VIDA answer, SENTRY record, roles, and which list they match. Not enforced yet.
+
 ## Deploy or update
 
 1. Stop the site (or drop an `app_offline.htm` in the site folder) so the DLLs are not locked.

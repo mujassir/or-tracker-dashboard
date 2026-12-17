@@ -58,8 +58,11 @@ const NAV: NavGroup[] = [
           }
         </div>
         <div class="me">
-          <span class="avatar" aria-hidden="true" [attr.title]="rail() ? auth.user()?.displayName : null">{{ initials() }}</span>
-          <span class="who"><strong>{{ auth.user()?.displayName }}</strong><small>{{ auth.user()?.userName }}</small></span>
+          <a class="profile" routerLink="/profile" routerLinkActive="active" ariaCurrentWhenActive="page" (click)="menuOpen.set(false)"
+             [attr.title]="rail() ? auth.user()?.displayName + ' · Profile' : 'Your profile'">
+            <span class="avatar" aria-hidden="true">{{ initials() }}</span>
+            <span class="who"><strong>{{ auth.user()?.displayName }}</strong><small>{{ auth.user()?.userName }}</small></span>
+          </a>
           <button class="icon-btn quiet" type="button" (click)="logout()" aria-label="Sign out" title="Sign out"><v-icon name="logout" /></button>
         </div>
       </nav>
@@ -127,6 +130,9 @@ const NAV: NavGroup[] = [
     .nav-scroll a:focus-visible { outline-offset: -2px; }
     .lbl { overflow: hidden; text-overflow: ellipsis; }
     .me { display: flex; align-items: center; gap: 10px; padding: 10px; margin-top: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+    .profile { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; color: inherit; border-radius: 8px; margin: -4px; padding: 4px; }
+    .profile:hover { text-decoration: none; background: var(--surface-hover); }
+    .profile.active .who strong { color: var(--accent-strong); }
     .avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 700; font-size: 12.5px; color: #fff;
               background: linear-gradient(140deg, #14b8a6, #0f766e); }
     .who { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.3; }

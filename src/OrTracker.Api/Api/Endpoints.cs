@@ -13,34 +13,13 @@ namespace OrTracker.Api.Api;
 
 public static class Endpoints
 {
-    public sealed record LoginBody(string? UserName, string? Password);
-    public sealed record Me(string UserName, string DisplayName, string Role);
-
     public static void MapApi(this WebApplication app)
     {
         var api = app.MapGroup("/api");
 
         // ── Sign-in ──
         var auth = api.MapGroup("/auth");
-        auth.MapGet("/status", (HttpContext http) => new { User = http.User.Identity?.IsAuthenticated == true ? MeOf(http.User) : null });
-        auth.MapPost("/login", async (LoginBody body, HttpContext http, AdminLogin admin) =>
-        {
-            if (!admin.Check(body.UserName, body.Password)) throw AppError.Unauthorized("User name or password is incorrect.");
-            var id = new ClaimsIdentity([
-                new Claim(ClaimTypes.Name, admin.UserName),
-                new Claim("display", admin.DisplayName),
-                new Claim(ClaimTypes.Role, AdminLogin.Role),
-                new Claim("issued", DateTime.UtcNow.ToString("O")),
-            ], CookieAuthenticationDefaults.AuthenticationScheme);
-            await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(id));
-            return new Me(admin.UserName, admin.DisplayName, AdminLogin.Role);
-        });
-        auth.MapPost("/logout", async (HttpContext http) =>
-        {
-            await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-            return Results.NoContent();
-        });
-        auth.MapGet("/me", (ClaimsPrincipal user) => MeOf(user)).RequireAuthorization();
+        auth.MapSignIn(); // sign-in, sign-out, profile (Auth/SignInEndpoints.cs)
 
         // ── Everything else needs the sign-in ──
         var app_ = api.MapGroup("").RequireAuthorization();
@@ -256,9 +235,6 @@ public static class Endpoints
             return await missed.BuildAsync(doctor, days, ct);
         });
     }
-
-    private static Me MeOf(ClaimsPrincipal u) =>
-        new(u.Identity!.Name!, u.FindFirstValue("display") ?? "", u.FindFirstValue(ClaimTypes.Role) ?? "");
 
     private static DateOnly? ParseDate(string? s, string name) =>
         string.IsNullOrWhiteSpace(s) ? null

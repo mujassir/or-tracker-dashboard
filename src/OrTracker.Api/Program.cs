@@ -31,6 +31,19 @@ builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(P
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.Configure<HisOptions>(builder.Configuration.GetSection("His"));
 builder.Services.AddSingleton<AdminLogin>();
+// HIS users sign in with their own credentials, checked by the VIDA API ("Vida" section); their roles are read from SENTRY.
+builder.Services.Configure<VidaOptions>(builder.Configuration.GetSection("Vida"));
+builder.Services.AddHttpClient<VidaLogin>().ConfigurePrimaryHttpMessageHandler(sp =>
+{
+    var handler = new HttpClientHandler();
+    if (sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<VidaOptions>>().Value.AllowUntrustedCertificate)
+        handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+    return handler;
+});
+builder.Services.AddSingleton<SignInLog>();      // the last sign-in attempts, for the profile
+builder.Services.AddSingleton<OtpChallenges>();  // sign-ins waiting for VIDA's one-time code
+builder.Services.AddScoped<HisUsers>();
+builder.Services.AddScoped<UserProfiles>();
 builder.Services.AddSingleton<HisDb>();
 builder.Services.Configure<DashboardOptions>(builder.Configuration.GetSection("Dashboard"));
 builder.Services.Configure<JourneyOptions>(builder.Configuration.GetSection("Journey"));

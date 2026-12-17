@@ -74,6 +74,9 @@ public static class HisObjects
         "STP_Parameter",
     ];
 
-    /// <summary>Tables in the SENTRY database: SELECT. SEC_Member is read by fn_GetMemberName (cross-database, so it needs its own grant).</summary>
-    public static readonly string[] SentryTables = ["SEC_ConsentForm", "SEC_Member"];
+    /// <summary>
+    /// Tables in the SENTRY database: SELECT. SEC_Member is read by fn_GetMemberName (cross-database, so it needs its own grant), and
+    /// with the role tables for the signed-in user's profile.
+    /// </summary>
+    public static readonly string[] SentryTables = ["SEC_ConsentForm", "SEC_Member", "SEC_MemberRoleRelation", "SEC_ProjectMemberRole", "SEC_Role"];
 }

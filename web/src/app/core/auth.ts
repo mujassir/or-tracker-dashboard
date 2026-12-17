@@ -4,8 +4,11 @@ import { CanActivateFn, Router } from '@angular/router';
 import { catchError, firstValueFrom, throwError } from 'rxjs';
 import { Api } from './api';
 
-export interface Me { userName: string; displayName: string; role: string; }
+/** source: 'vida' for a HIS user, 'settings' for the backup login. */
+export interface Me { userName: string; displayName: string; role: string; source: 'vida' | 'settings'; }
 export interface AuthStatus { user: Me | null; }
+/** VIDA wants a one-time code before it signs the user in: ask for it, and post it back with challengeId. */
+export interface OtpNeeded { otpRequired: true; challengeId: string; message: string | null; expiresInSeconds: number; attemptsLeft: number; }
 export interface ApiError { code: string; message: string; status: number; }
 
 export function toApiError(e: unknown): ApiError {
@@ -37,10 +40,18 @@ export class Auth {
     return this.checked;
   }
 
-  async login(userName: string, password: string): Promise<void> {
-    const me = await firstValueFrom(this.api.post<Me>('auth/login', { userName, password }));
+  /**
+   * Signs in. Resolves null when signed in, or with the one-time code step when VIDA asks for one: then call again with the code and
+   * its challengeId (and the password, which "resubmit" mode needs; it is never stored).
+   */
+  async login(userName: string, password: string, otp?: { code: string; challengeId: string }): Promise<OtpNeeded | null> {
+    const body = otp ? { userName, password, otp: otp.code, challengeId: otp.challengeId } : { userName, password };
+    const res = await firstValueFrom(this.api.post<Me | OtpNeeded>('auth/login', body));
+    if ('otpRequired' in res && res.otpRequired) return res;
+    const me = res as Me;
     this.user.set(me);
     this.checked = Promise.resolve({ user: me });
+    return null;
   }
 
   async logout(): Promise<void> {

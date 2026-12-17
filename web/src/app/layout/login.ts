@@ -1,7 +1,7 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Auth, toApiError } from '../core/auth';
+import { Auth, OtpNeeded, toApiError } from '../core/auth';
 
 @Component({
   selector: 'v-login',
@@ -9,14 +9,33 @@ import { Auth, toApiError } from '../core/auth';
   template: `
     <div class="wrap">
     <div class="brand"><span class="mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span><span>OR Tracker<small>Patient journey</small></span></div>
-    <form class="card box" (submit)="submit($event)">
-      <h1>Sign in</h1>
-      <p class="muted lead">Sign in to follow each surgical patient's journey.</p>
-      <label>User name <input name="u" [(ngModel)]="userName" autocomplete="username" required /></label>
-      <label>Password <input name="p" type="password" [(ngModel)]="password" autocomplete="current-password" required /></label>
-      @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
-      <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Signing in…' : 'Sign in' }}</button>
-    </form>
+    @if (otp(); as o) {
+      <!-- Step 2: VIDA sent a one-time code. The password stays in this page only, for "resubmit" mode and for a new code. -->
+      <form class="card box" (submit)="verify($event)">
+        <h1>Enter the code</h1>
+        <p class="muted lead">{{ o.message || 'A one-time code was sent to you. Enter it to finish signing in.' }}</p>
+        <label>One-time code
+          <input name="otp" [(ngModel)]="code" autocomplete="one-time-code" inputmode="numeric" maxlength="12" required autofocus />
+        </label>
+        @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
+        <button class="btn primary" type="submit" [disabled]="busy() || !code.trim()">{{ busy() ? 'Checking…' : 'Verify and sign in' }}</button>
+        <div class="row links">
+          <button type="button" class="link" (click)="resend()" [disabled]="busy()">Send a new code</button>
+          <span class="spacer"></span>
+          <button type="button" class="link" (click)="back()" [disabled]="busy()">Use another account</button>
+        </div>
+        <p class="faint small">Signing in as {{ userName }} · the code expires in {{ minutes(o.expiresInSeconds) }}.</p>
+      </form>
+    } @else {
+      <form class="card box" (submit)="submit($event)">
+        <h1>Sign in</h1>
+        <p class="muted lead">Sign in with your HIS user name and password.</p>
+        <label>User name <input name="u" [(ngModel)]="userName" autocomplete="username" required /></label>
+        <label>Password <input name="p" type="password" [(ngModel)]="password" autocomplete="current-password" required /></label>
+        @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
+        <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Signing in…' : 'Sign in' }}</button>
+      </form>
+    }
     </div>
   `,
   styles: `
@@ -35,6 +54,12 @@ import { Auth, toApiError } from '../core/auth';
     label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text-2); }
     input { width: 100%; min-height: 40px; }
     .btn.primary { min-height: 40px; width: 100%; font-size: 14.5px; }
+    input[name=otp] { font-size: 20px; letter-spacing: .3em; text-align: center; font-variant-numeric: tabular-nums; }
+    .links { margin-top: -4px; }
+    .link { all: unset; cursor: pointer; color: var(--accent-strong); font-size: 13px; font-weight: 550; border-radius: 4px; }
+    .link:hover { text-decoration: underline; }
+    .link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .link[disabled] { opacity: .5; cursor: default; }
   `,
 })
 export class Login {
@@ -43,17 +68,58 @@ export class Login {
   private route = inject(ActivatedRoute);
   userName = '';
   password = '';
+  code = '';
   busy = signal(false);
   error = signal<string | null>(null);
+  /** VIDA's one-time code step, when it asked for one. */
+  otp = signal<OtpNeeded | null>(null);
 
   async submit(e: Event): Promise<void> {
     e.preventDefault();
     this.busy.set(true); this.error.set(null);
     try {
-      await this.auth.login(this.userName.trim(), this.password);
-      const next = this.route.snapshot.queryParamMap.get('next');
-      await this.router.navigateByUrl(next && next.startsWith('/') && !next.startsWith('//') ? next : '/doctors');
+      const step = await this.auth.login(this.userName.trim(), this.password);
+      if (step) { this.code = ''; this.otp.set(step); return; }
+      await this.done();
     } catch (err) { this.error.set(toApiError(err).message); this.password = ''; }
     finally { this.busy.set(false); }
+  }
+
+  async verify(e: Event): Promise<void> {
+    e.preventDefault();
+    const o = this.otp();
+    if (!o) return;
+    this.busy.set(true); this.error.set(null);
+    try {
+      const again = await this.auth.login(this.userName.trim(), this.password, { code: this.code.trim(), challengeId: o.challengeId });
+      if (again) { this.otp.set(again); this.error.set('VIDA asked for a new code.'); this.code = ''; return; }
+      await this.done();
+    } catch (err) {
+      const a = toApiError(err);
+      this.code = '';
+      if (a.code === 'OTP_EXPIRED') { this.back(); }
+      this.error.set(a.message);
+    } finally { this.busy.set(false); }
+  }
+
+  /** A new code: the first step again, with the password kept on this page. */
+  async resend(): Promise<void> {
+    this.busy.set(true); this.error.set(null);
+    try {
+      const step = await this.auth.login(this.userName.trim(), this.password);
+      if (step) { this.otp.set(step); this.code = ''; return; }
+      await this.done();
+    } catch (err) { this.error.set(toApiError(err).message); }
+    finally { this.busy.set(false); }
+  }
+
+  back(): void { this.otp.set(null); this.password = ''; this.code = ''; this.error.set(null); }
+
+  minutes(s: number): string { const m = Math.max(1, Math.round(s / 60)); return `${m} minute${m === 1 ? '' : 's'}`; }
+
+  private async done(): Promise<void> {
+    this.password = ''; this.code = ''; this.otp.set(null);
+    const next = this.route.snapshot.queryParamMap.get('next');
+    await this.router.navigateByUrl(next && next.startsWith('/') && !next.startsWith('//') ? next : '/doctors');
   }
 }

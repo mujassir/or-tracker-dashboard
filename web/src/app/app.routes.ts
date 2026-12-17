@@ -7,6 +7,7 @@ import { MissedPage } from './features/missed';
 import { MissedDoctorsPage } from './features/missed-doctors';
 import { OrBookPage } from './features/or-book';
 import { PatientsPage } from './features/patients';
+import { ProfilePage } from './features/profile';
 import { Login } from './layout/login';
 import { Shell } from './layout/shell';
 
@@ -22,6 +23,7 @@ export const routes: Routes = [
       { path: 'missed', component: MissedPage, title: 'Missed opportunities · OR Tracker' },
       { path: 'missed-doctors', component: MissedDoctorsPage, title: 'Missed Summary · OR Tracker' },
       { path: 'or-book', component: OrBookPage, title: 'OR Book · OR Tracker' },
+      { path: 'profile', component: ProfilePage, title: 'Profile · OR Tracker' },
       { path: 'doctor-or-book', component: OrBookPage, data: { scope: 'doctor' }, title: 'OR Book · OR Tracker' },
     ],
   },
