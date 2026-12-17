@@ -1138,7 +1138,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
     private static string? YesNo(bool? b) => b switch { true => "Yes", false => "No", null => null };
 
-    private static JourneyField F(string label, string? value) => new(label, Tidy(value));
+    /// <summary>A field; HIS rich text (RTF) is read to plain text, one line per paragraph (<see cref="HisText.Plain"/>).</summary>
+    private static JourneyField F(string label, string? value) => new(label, HisText.IsRtf(value) ? HisText.Plain(value) : Tidy(value));
 
     /// <summary>
     /// A step's sections in the order of its timeline: a section with events goes by its first event. A section with none stays right after

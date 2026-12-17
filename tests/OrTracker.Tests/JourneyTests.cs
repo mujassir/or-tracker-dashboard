@@ -465,7 +465,7 @@ public sealed class JourneyServiceTests
             Discharge = new DischargeRow
             {
                 DischargeNo = 400001, SummaryWrittenOn = out_.AddHours(-2), SummaryDoctor = "Dr. Sara Malik", Disposition = "Home",
-                ConditionOnDischarge = "Stable", Medicines = 2, NurseConfirmedOn = out_.AddMinutes(-30), Nurse = "Nurse Aisha Noor",
+                ConditionOnDischarge = @"{\rtf1\ansi{\fonttbl{\f0\fnil Verdana;}}\pard\f0\fs17 stable \par no bleeding \par }", Medicines = 2, NurseConfirmedOn = out_.AddMinutes(-30), Nurse = "Nurse Aisha Noor",
                 FollowUpAppointment = out_.AddDays(7),
             },
         };
@@ -479,6 +479,7 @@ public sealed class JourneyServiceTests
         var summary = step.Sections[0].Fields.ToDictionary(x => x.Label, x => x.Value);
         Assert.Equal("3", summary["Days in hospital"]);        // admitted the day before surgery, out two days after
         Assert.Equal("2 prescribed", summary["Take-home medicines"]);
+        Assert.Equal("• Stable\n• No bleeding", summary["Condition on discharge"]);   // HIS rich text, read to lines
         Assert.Equal("Yes", step.Sections[1].Rows![0]["Primary"]);
         Assert.Equal(["Discharge summary written", "Nurse's discharge", "Discharged", "Follow-up appointment"], step.Events.Select(e => e.Label));
     }

@@ -315,7 +315,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
 .tabs button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0; }
 dl.kv dt { color: var(--text-3); }
-dl.kv dd { margin: 0; }
+dl.kv dd { margin: 0; white-space: pre-line; } /* a value of several lines (HIS rich text) keeps its lines */
 details summary { cursor: pointer; }
 details summary:focus-visible { outline: 2px solid var(--focus); }
 

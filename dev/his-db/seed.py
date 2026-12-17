@@ -24,6 +24,13 @@ def day(offset: int, hh: int = 0, mm: int = 0) -> Raw:
     return Raw(f"DATEADD(minute, {hh * 60 + mm}, DATEADD(day, {offset}, CAST(CAST(GETDATE() AS date) AS datetime)))")
 
 
+def rich(*lines: str) -> str:
+    """Free text as HIS's rich text boxes keep it (RTF, as on the discharge summary): one paragraph per line."""
+    body = "".join(f"{line} \\par " for line in lines)
+    return ("{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang2057{\\fonttbl{\\f0\\fnil\\fcharset0 Verdana;}}"
+            " \\viewkind4\\uc1\\pard\\f0\\fs17 " + body + "}")
+
+
 def day_plus(at: Raw, minutes: int) -> Raw:
     """`at` (a day() value) plus some minutes."""
     return Raw(f"DATEADD(minute, {minutes}, {at})")
@@ -383,9 +390,14 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
                 dno = 400001 + i
                 add("INP_DischargeSummary", DischargeNo=dno, DischargeDate=day(out_day, 10), AdmissionNo=adm_no, PatientType=PATIENT_TYPE,
                     PatientID=patient, ClinicID=clinic, DoctorID=did, FinalDiagnosis="Planned surgery, uneventful post-op course",
-                    ConditionOnDischarge="Stable, afebrile, tolerating diet, mobilising independently",
-                    SignificantFindings="Post-op labs within normal limits", PlanOfCare="Surgery", FollowupPlan="Surgical clinic in 1 week",
-                    DischargeInstructions="Keep wound dry for 48 hours. Return if fever, wound redness or worsening pain.",
+                    # Every other summary as HIS's rich text boxes keep it (RTF), the rest as plain text.
+                    ConditionOnDischarge=rich("stable", "afebrile, tolerating diet", "mobilising independently") if i % 2 else "Stable, afebrile, tolerating diet, mobilising independently",
+                    SignificantFindings=rich("Post-op labs within normal limits", "") if i % 2 else "Post-op labs within normal limits",
+                    PlanOfCare="Surgery",
+                    FollowupPlan=rich("Surgical clinic in 1 week", "* Paracetamol 1 g as needed .") if i % 2 else "Surgical clinic in 1 week",
+                    DischargeInstructions=rich("Keep wound dry for 48 hours .", "* No heavy lifting for 3 weeks", "* Return if fever or wound redness .")
+                    if i % 2 else "Keep wound dry for 48 hours. Return if fever, wound redness or worsening pain.",
+                    Remarks=rich("none") if i % 2 else None,
                     DaysStayed=3, Status=2, IsPatientDied=0, LAMA=0, DischargeDisposition=1 + i % 3,
                     ActualDischargeDate=day(out_day, 12) if discharged else None, ActualDischargeby=NURSES[(i + 2) % 4][0] if discharged else None,
                     ActualDischargeON=day(out_day, 12) if discharged else None,
