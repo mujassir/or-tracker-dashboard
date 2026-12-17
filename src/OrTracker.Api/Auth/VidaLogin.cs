@@ -41,10 +41,19 @@ public sealed class VidaOptions
     /// <summary>Accept a certificate the server does not trust (an internal CA not installed on it). Only for testing.</summary>
     public bool AllowUntrustedCertificate { get; set; }
 
-    /// <summary>A user with any of these roles (SENTRY role id or name) is an admin. Not enforced yet.</summary>
+    /// <summary>
+    /// Only HIS users with a role in AdminRoles or DoctorRoles (global, or for His:ProjectId) may sign in, as that role. Off: every
+    /// HIS user is an admin.
+    /// </summary>
+    public bool EnforceRoles { get; set; } = true;
+
+    /// <summary>How long a user's role is reused before SENTRY is read again.</summary>
+    public int RoleCacheMinutes { get; set; } = 5;
+
+    /// <summary>A user with any of these roles (SENTRY role id or name) is an admin.</summary>
     public string[] AdminRoles { get; set; } = [];
 
-    /// <summary>A user with any of these roles is a doctor. Not enforced yet.</summary>
+    /// <summary>A user with any of these roles is a doctor (and not an admin).</summary>
     public string[] DoctorRoles { get; set; } = [];
 
     /// <summary>The field of VIDA's login answer that holds the user's token (a JWT), sent to this API on every request.</summary>
@@ -137,9 +146,6 @@ public sealed record VidaTrace
     public string? Error { get; init; }
 }
 
-/// <summary>A GET on the VIDA server, with no credentials: whether its name resolves, its certificate, and the HTTP status.</summary>
-public sealed record VidaProbe(string Url, bool Configured, IReadOnlyList<string> Addresses, string? DnsError, int? Status, string? Reason,
-    long ElapsedMs, string? Certificate, string? CertificateProblem, string? Error, string ServerTime);
 
 public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IOptions<OrTracker.Api.His.HisOptions> his,
     IMemoryCache cache, ILogger<VidaLogin> log)
@@ -259,55 +265,6 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
             log.LogError(e, "VIDA token check for user {User}: GET {Url} failed after {Elapsed} ms: {Reason}", userId, url, watch.ElapsedMilliseconds, why);
             return $"transient:VIDA could not check the token: {why}";
         }
-    }
-
-    /// <summary>
-    /// A GET on ServerUrl with no credentials, to tell DNS, connection, certificate and HTTP problems apart on the server.
-    /// Uses its own connection so the certificate can be read; the configured certificate rule still applies.
-    /// </summary>
-    public async Task<VidaProbe> ProbeAsync(CancellationToken ct)
-    {
-        var url = _o.ServerUrl;
-        var now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-        if (!_o.IsConfigured) return new VidaProbe("", false, [], null, null, null, 0, null, null, "Vida:ServerUrl is not set.", now);
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var addresses = new List<string>();
-        string? dnsError = null, cert = null, certProblem = null, error = null, reason = null;
-        int? status = null;
-        try
-        {
-            var host = new Uri(url).Host;
-            addresses.AddRange((await System.Net.Dns.GetHostAddressesAsync(host, ct)).Select(a => a.ToString()));
-        }
-        catch (Exception e) when (e is System.Net.Sockets.SocketException or UriFormatException or ArgumentException)
-        {
-            dnsError = e.Message;
-        }
-
-        using var handler = new HttpClientHandler
-        {
-            ServerCertificateCustomValidationCallback = (_, c, _, errors) =>
-            {
-                if (c is not null) cert = $"{c.Subject}; issued by {c.Issuer}; valid {c.NotBefore:yyyy-MM-dd} to {c.NotAfter:yyyy-MM-dd}";
-                if (errors != System.Net.Security.SslPolicyErrors.None) certProblem = errors.ToString();
-                return errors == System.Net.Security.SslPolicyErrors.None || _o.AllowUntrustedCertificate;
-            },
-        };
-        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(Math.Clamp(_o.TimeoutSeconds, 1, 120)) };
-        try
-        {
-            using var res = await client.GetAsync(url, ct);
-            status = (int)res.StatusCode;
-            reason = res.ReasonPhrase;
-        }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
-        {
-            error = Diagnose(e, _o.TimeoutSeconds);
-        }
-        var probe = new VidaProbe(url, true, addresses, dnsError, status, reason, watch.ElapsedMilliseconds, cert, certProblem, error, now);
-        log.LogInformation("VIDA check: GET {Url}: addresses {Addresses}, DNS error {DnsError}, HTTP {Status} {Reason} in {Elapsed} ms, certificate {Certificate}, certificate problem {CertificateProblem}, error {Error}",
-            url, string.Join(",", addresses), dnsError ?? "none", status, reason, probe.ElapsedMs, cert ?? "none", certProblem ?? "none", error ?? "none");
-        return probe;
     }
 
     /// <summary>Why a call failed, in words: the innermost cause (DNS, refused, TLS certificate, time-out) and the message chain.</summary>

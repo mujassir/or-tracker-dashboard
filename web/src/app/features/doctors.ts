@@ -105,6 +105,8 @@ interface DoctorsView { query: string; applied: string; sort: { key: SortKey; de
     table.data th, table.data td { padding-left: 10px; padding-right: 10px; }
     table.data th.num { white-space: normal; min-width: 64px; max-width: 104px; line-height: 1.35; font-size: 11.5px; letter-spacing: .03em; }
     table.data th.num, table.data td.num { padding-left: 8px; padding-right: 8px; }
+    /* Counts centred under their headings (the app's numbers are right-aligned elsewhere). */
+    table.data th.num, table.data td.num, table.data th.num button { text-align: center; }
     td.act { width: 1%; padding-left: 8px; }
     .view-btn { padding: 6px 10px; }
     .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }

@@ -130,7 +130,9 @@ interface SummaryView { days: number; stage: string | null; query: string; sort:
     .doc .faint { display: block; }
     /* Twelve columns: narrow number columns with their headings on two or three lines, so the table fits a laptop screen. */
     table.data th, table.data td { padding-inline: 6px; }
-    table.data th.num button { white-space: normal; text-align: right; line-height: 1.2; font-size: 10.5px; letter-spacing: .02em; }
+    table.data th.num button { white-space: normal; text-align: center; line-height: 1.2; font-size: 10.5px; letter-spacing: .02em; }
+    /* Counts centred under their headings (the app's numbers are right-aligned elsewhere). */
+    table.data th.num, table.data td.num { text-align: center; }
     table.data th.num { width: 1%; min-width: 52px; max-width: 78px; }
     td.total { font-weight: 700; color: var(--bad); }
     td.zero { color: var(--text-3); }
@@ -167,7 +169,7 @@ export class MissedDoctorsPage {
     { days: 180, label: '6M', title: 'Requested in the last 6 months' },
     { days: 365, label: '1Y', title: 'Requested in the last year' },
   ];
-  days = signal(30);
+  days = signal(7); // 1W by default
   data = signal<MissedByDoctor | null>(null);
   busy = signal(false);
   error = signal<string | null>(null);

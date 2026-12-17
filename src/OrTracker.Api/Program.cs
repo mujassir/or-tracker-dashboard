@@ -43,6 +43,8 @@ builder.Services.AddHttpClient<VidaLogin>().ConfigurePrimaryHttpMessageHandler(s
 builder.Services.AddSingleton<SignInLog>();      // the last sign-in attempts, for the profile
 builder.Services.AddScoped<HisUsers>();
 builder.Services.AddScoped<UserProfiles>();
+builder.Services.AddScoped<IHisRoleSource, SentryRoleSource>(); // a HIS user's roles, for their app role
+builder.Services.AddScoped<RoleCheck>();
 builder.Services.AddSingleton<HisDb>();
 builder.Services.Configure<DashboardOptions>(builder.Configuration.GetSection("Dashboard"));
 builder.Services.Configure<JourneyOptions>(builder.Configuration.GetSection("Journey"));
@@ -125,6 +127,7 @@ app.UseDefaultFiles();
 app.UseStaticFiles(pageFiles);
 app.UseAuthentication();
 app.UseErrorHandling(); // after sign-in, so every log line of a request carries its user
+app.UseDoctorScope();   // a doctor's requests: their own doctor only
 app.UseAuthorization();
 app.MapApi();
 app.MapFallback("/api/{**rest}", () => Results.NotFound(new { error = new { code = "NOT_FOUND", message = "No such API route." } }));

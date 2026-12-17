@@ -17,7 +17,6 @@ export interface Profile {
   memberLookup: string | null;
   tokenExpires: string | null;
   tokenCheck: string | null;
-  diagnostics: { title: string; fields: Field[] }[];
   sentryParts: { part: string; elapsedMs: number; rows: number; error: string | null }[];
   sentryColumns: Record<string, string[]>;
   recentSignIns: SignInAttempt[];
@@ -31,11 +30,6 @@ interface SignInAttempt {
   time: string; userName: string; via: string; outcome: string; memberId: number | null; memberLookup: string | null;
   trace: VidaTrace | null; remoteIp: string | null; userAgent: string | null;
 }
-interface VidaProbe {
-  url: string; configured: boolean; addresses: string[]; dnsError: string | null; status: number | null; reason: string | null;
-  elapsedMs: number; certificate: string | null; certificateProblem: string | null; error: string | null; serverTime: string;
-}
-
 /**
  * The signed-in user: who they are, what VIDA said at sign-in, their SENTRY record and roles, and which of the role lists in
  * settings they match. A first version, to check HIS sign-in against real users.
@@ -50,7 +44,6 @@ interface VidaProbe {
         <p class="muted">Your account as OR Tracker and HIS know it.</p>
       </div>
       <div class="row">
-        <button type="button" class="btn" (click)="copy()" [disabled]="!p()">{{ copied() ? 'Copied' : 'Copy diagnostics' }}</button>
         <button type="button" class="btn" (click)="load()" [disabled]="busy()"><v-icon name="refresh" [size]="16" /> Refresh</button>
       </div>
     </div>
@@ -79,7 +72,7 @@ interface VidaProbe {
           }
         </dl>
         @if (p.source === 'settings') {
-          <p class="faint small">The backup login from appsettings.json is not a HIS user: there is no HIS record or role to show.</p>
+          <p class="faint small">A login from appsettings.json (<code>Auth</code>), not a HIS user: its role comes from the settings, and there is no HIS record to show.</p>
         }
       </section>
 
@@ -87,9 +80,11 @@ interface VidaProbe {
         <section class="card">
           <h2>Access by role</h2>
           <p class="muted small">
-            By the role lists in settings (<code>Vida:AdminRoles</code>, <code>Vida:DoctorRoles</code>) you would be
+            By the role lists in settings (<code>Vida:AdminRoles</code>, <code>Vida:DoctorRoles</code>) you are
             <strong class="cap">{{ p.access.wouldBe === 'none' ? 'neither admin nor doctor' : p.access.wouldBe }}</strong>.
-            @if (!p.access.enforced) { Not enforced yet: everyone who signs in with HIS is an admin for now. }
+            Only roles that are global or for this hospital count; admin wins over doctor.
+            @if (p.access.enforced) { Users with neither role cannot sign in. Role changes in HIS apply within 5 minutes. }
+            @else { Not enforced (<code>Vida:EnforceRoles</code> is off): everyone who signs in with HIS is an admin. }
           </p>
           <p class="faint small">Admin roles: {{ list(p.access.adminRoles) }} · Doctor roles: {{ list(p.access.doctorRoles) }}</p>
 
@@ -142,27 +137,7 @@ interface VidaProbe {
       }
 
       <h2 class="section">Diagnostics</h2>
-      <p class="faint small">For investigating sign-in and HIS problems on this server. Built in {{ p.elapsedMs }} ms. "Copy diagnostics" copies all of it (no passwords, codes or tokens).</p>
-
-      <section class="card">
-        <div class="row between">
-          <h2>VIDA connection</h2>
-          <button type="button" class="btn sm" (click)="checkVida()" [disabled]="checking()">{{ checking() ? 'Checking…' : 'Check VIDA connection' }}</button>
-        </div>
-        <p class="faint small">A plain GET on the VIDA server from this server, with no credentials: does its name resolve, is its certificate trusted, does it answer.</p>
-        @if (probe(); as v) {
-          <dl class="kv fields">
-            <dt>URL</dt><dd>{{ v.url || '—' }}</dd>
-            <dt>DNS</dt><dd [class.bad]="v.dnsError">{{ v.dnsError ? 'Failed: ' + v.dnsError : (v.addresses.join(', ') || '—') }}</dd>
-            <dt>HTTP</dt><dd [class.bad]="!v.status">{{ v.status ? v.status + ' ' + (v.reason || '') : 'No answer' }} <span class="faint">({{ v.elapsedMs }} ms)</span></dd>
-            <dt>Certificate</dt><dd>{{ v.certificate || '—' }}</dd>
-            @if (v.certificateProblem) { <dt>Certificate problem</dt><dd class="bad">{{ v.certificateProblem }}</dd> }
-            @if (v.error) { <dt>Error</dt><dd class="bad">{{ v.error }}</dd> }
-            <dt>Checked at</dt><dd>{{ v.serverTime }} (server time)</dd>
-          </dl>
-        }
-        @if (probeError()) { <p class="notice bad">{{ probeError() }}</p> }
-      </section>
+      <p class="faint small">For investigating sign-in and HIS problems. Built in {{ p.elapsedMs }} ms.</p>
 
       <section class="card">
         <div class="row between">
@@ -179,15 +154,6 @@ interface VidaProbe {
         } @else { <p class="faint small">This browser has not called VIDA yet.</p> }
         @if (browserCheck(); as b) { <p class="notice" [class.bad]="!b.ok" [class.good]="b.ok">{{ b.text }}</p> }
       </section>
-
-      <div class="grid two">
-        @for (d of p.diagnostics; track d.title) {
-          <section class="card">
-            <h2>{{ d.title }}</h2>
-            <dl class="kv fields">@for (f of d.fields; track f.name) { <dt>{{ f.name }}</dt><dd>{{ f.value || '—' }}</dd> }</dl>
-          </section>
-        }
-      </div>
 
       @if (p.sentryParts.length || objectKeys(p.sentryColumns).length) {
         <section class="card">
@@ -287,17 +253,6 @@ export class ProfilePage {
     finally { this.busy.set(false); }
   }
 
-  readonly probe = signal<VidaProbe | null>(null);
-  readonly probeError = signal<string | null>(null);
-  readonly checking = signal(false);
-  readonly copied = signal(false);
-
-  async checkVida(): Promise<void> {
-    this.checking.set(true); this.probeError.set(null);
-    try { this.probe.set(await firstValueFrom(this.api.get<VidaProbe>('auth/vida-check'))); }
-    catch (e) { this.probeError.set(toApiError(e).message); }
-    finally { this.checking.set(false); }
-  }
 
   /**
    * Can this browser call VIDA's login? A POST with no user and no password (so no account is touched): any answer means VIDA is
@@ -322,18 +277,6 @@ export class ProfilePage {
       }
     } catch (e) { this.browserCheck.set({ ok: false, text: toApiError(e).message }); }
     finally { this.browserChecking.set(false); }
-  }
-
-  /** Everything on the page as JSON, to paste into a ticket or a chat. */
-  async copy(): Promise<void> {
-    const text = JSON.stringify({ copiedAt: new Date().toISOString(), page: location.href, profile: this.p(), vidaCheck: this.probe(), browserTrace: this.browserTrace, browserCheck: this.browserCheck(), userAgent: navigator.userAgent }, null, 2);
-    try { await navigator.clipboard.writeText(text); }
-    catch {
-      const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
-      document.execCommand('copy'); t.remove();
-    }
-    this.copied.set(true);
-    setTimeout(() => this.copied.set(false), 2000);
   }
 
   traceFields(t: VidaTrace): { name: string; value: string; bad?: boolean }[] {

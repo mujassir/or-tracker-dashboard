@@ -51,7 +51,7 @@ Create `appsettings.Production.json` in the site folder (it is never in the pack
 HIS users sign in with their HIS user ID and password **at VIDA, from the browser**: the sign-in page posts to VIDA's login API,
 gets VIDA's token, keeps it in the browser and sends it to this app's API with every request (`Authorization: Bearer …`). The API
 checks the token on each request. The settings login (`Auth`, a user name that is not a number) stays as a backup and uses a
-cookie. For now every HIS user who signs in is an **admin**.
+cookie. A HIS user signs in as **admin** or **doctor** by their HIS roles (below); one with neither is refused.
 
 ```json
 "Vida": {
@@ -62,7 +62,9 @@ cookie. For now every HIS user who signs in is an **admin**.
   "ExtraFields": { },
   "TokenField": "access_token",
   "Token": { "SigningKey": "", "ValidateUrl": "", "AcceptUnsignedTokens": true, "MaxSessionHours": 8, "CheckHospital": true },
-  "AdminRoles": [ ], "DoctorRoles": [ ]
+  "EnforceRoles": true, "RoleCacheMinutes": 5,
+  "AdminRoles": [ "99999", "100076" ],
+  "DoctorRoles": [ "23", "24", "100052", "100134", "100403", "100710" ]
 }
 ```
 
@@ -98,12 +100,27 @@ in again. A refused token answers 401 with the reason in the `X-Auth-Error` head
   logs an `AUDIT sign-in <outcome>` line marked "reported by the browser". These reports are not trusted for anything else. The
   API's own lines: `AUDIT sign-in signed-in … via vida` when it accepts a new token, `VIDA token refused: … <reason>` on each
   refusal. Passwords, codes and tokens are never sent to the API or logged.
-- **Profile → Diagnostics** (click your name at the bottom of the menu): the token's claims and expiry, how the token is checked,
-  this browser's last VIDA call, **Check VIDA from this browser** (reachability and CORS), **Check VIDA connection** (from the
-  server), the HIS connection and missing grants, SENTRY reads, and the last 100 sign-in attempts. **Copy diagnostics** copies it
-  all as JSON.
-- Roles are read from SENTRY (`SEC_MemberRoleRelation`, `SEC_ProjectMemberRole`, `SEC_Role`), so the SQL login needs SELECT on
-  them. `AdminRoles` / `DoctorRoles` (SENTRY role ids or names) are matched on the profile. Not enforced yet.
+- **Profile** (admins only; click your name at the bottom of the menu): the user's HIS record and roles, the token's claims and
+  expiry, how the token is checked, this browser's last VIDA call, **Check VIDA from this browser** (reachability and CORS),
+  SENTRY reads, and the last 100 sign-in attempts.
+- **No role.** A user VIDA accepts but with no role in `AdminRoles` or `DoctorRoles` is told their role is not set up for
+  OR Tracker and to contact IT, with their user ID and all their HIS roles (this hospital's and others'); logged as
+  `AUDIT sign-in no-role`.
+- **Roles.** The user's roles are read from SENTRY (`SEC_MemberRoleRelation` global, `SEC_ProjectMemberRole` per hospital,
+  `SEC_Role` names), so the SQL login needs SELECT on them. A role counts when it is global or for `His:ProjectId`; roles in other
+  hospitals do not. A role id (or name) in `AdminRoles` makes the user an admin, in `DoctorRoles` a doctor; admin wins. Users with
+  neither, or whose roles cannot be read (HIS down, a missing grant), are refused with the reason, which the sign-in page shows and
+  the log records (`VIDA user refused`). A user's role is kept for `RoleCacheMinutes`, so a role change in HIS applies within that
+  time. `EnforceRoles: false` makes every HIS user an admin, as before.
+- **What a doctor sees.** The Doctor pages (Dashboard, OR Book, Missed opportunities, Patients, journeys) with their own data only:
+  what an admin sees after picking that doctor on the Doctors page. Their doctor is the HIS doctor linked to their member
+  (`HIS_Doctor.MemberID`), else the VIDA token's `DoctorId`; a doctor with neither is refused. The API holds them to it: another
+  doctor's data and the Admin/Director pages (Surgeries, the all-doctors OR Book, Missed summary) answer 403, logged as
+  `AUDIT refused`. Admins see everything, as before.
+- **Test users.** `Auth:Users` adds settings logins with a role, for trying roles without VIDA:
+  `[{ "UserName": "test.admin", "Password": "…", "DisplayName": "Test Admin", "Role": "admin" }, …]`. Role is `admin` or `doctor`;
+  a doctor also needs `DoctorId` (the HIS doctor whose data they see). A user with no password never signs in. They work on any server that has them in its settings: leave them out of
+  production, or remove them once testing is done.
 
 ## Deploy or update
 

@@ -1,7 +1,7 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Auth, OtpNeeded, toApiError } from '../core/auth';
+import { Auth, OtpNeeded, toApiError, NoRole, SignInError } from '../core/auth';
 
 @Component({
   selector: 'v-login',
@@ -9,7 +9,26 @@ import { Auth, OtpNeeded, toApiError } from '../core/auth';
   template: `
     <div class="wrap">
     <div class="brand"><span class="mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span><span>OR Tracker<small>Patient journey</small></span></div>
-    @if (otp(); as o) {
+    @if (noRole(); as n) {
+      <!-- Signed in at VIDA, but no role of theirs is listed for this app. -->
+      <section class="card box" role="alert" aria-labelledby="norole-title">
+        <h1 id="norole-title">You can't use OR Tracker yet</h1>
+        <p class="muted lead">{{ noRoleMessage() }}</p>
+        <p class="small">Signed in as <strong>{{ n.name || 'HIS user' }}</strong>&nbsp;<span class="faint">(user ID {{ n.userId }})</span>.</p>
+        <div class="roles">
+          <h2>Your roles for this hospital</h2>
+          @if (rolesHere(n).length) {
+            <ul>@for (r of rolesHere(n); track $index) { <li><span>{{ r.roleName || 'Role' }}</span><code>{{ r.roleId }}</code></li> }</ul>
+          } @else { <p class="faint small">None.</p> }
+          @if (rolesElsewhere(n).length) {
+            <h2>Roles in other hospitals <span class="faint">(these don't count here)</span></h2>
+            <ul>@for (r of rolesElsewhere(n); track $index) { <li><span>{{ r.roleName || 'Role' }} <span class="faint">· hospital {{ r.projectId }}</span></span><code>{{ r.roleId }}</code></li> }</ul>
+          }
+        </div>
+        <p class="faint small">When you contact IT, give them your user ID and these roles.</p>
+        <button class="btn primary" type="button" (click)="backFromNoRole()">Use another account</button>
+      </section>
+    } @else if (otp(); as o) {
       <!-- Step 2: VIDA sent a one-time code. The password stays in this page only, for "resubmit" mode and for a new code. -->
       <form class="card box" (submit)="verify($event)">
         <h1>Enter the code</h1>
@@ -57,6 +76,11 @@ import { Auth, OtpNeeded, toApiError } from '../core/auth';
     .btn.primary { min-height: 40px; width: 100%; font-size: 14.5px; }
     input[name=otp] { font-size: 20px; letter-spacing: .3em; text-align: center; font-variant-numeric: tabular-nums; }
     .links { margin-top: -4px; }
+    .roles { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2, transparent); }
+    .roles h2 { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); margin: 4px 0 0; }
+    .roles ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+    .roles li { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+    .roles code { font-size: 12px; color: var(--text-3); }
     .link { all: unset; cursor: pointer; color: var(--accent-strong); font-size: 13px; font-weight: 550; border-radius: 4px; }
     .link:hover { text-decoration: underline; }
     .link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -74,6 +98,22 @@ export class Login {
   error = signal<string | null>(null);
   /** VIDA's one-time code step, when it asked for one. */
   otp = signal<OtpNeeded | null>(null);
+  /** Signed in at VIDA, but none of the user's roles may use this app: who they are and their roles. */
+  noRole = signal<NoRole | null>(null);
+  noRoleMessage = signal('');
+  rolesHere = (n: NoRole) => n.roles.filter(r => r.thisHospital);
+  rolesElsewhere = (n: NoRole) => n.roles.filter(r => !r.thisHospital);
+  backFromNoRole(): void { this.noRole.set(null); this.userName = ''; this.password = ''; this.error.set(null); }
+
+  /** Shows the no-role panel for a NO_ROLE refusal; true when it did. */
+  private showNoRole(err: unknown): boolean {
+    if (!(err instanceof SignInError) || err.code !== 'NO_ROLE' || !err.noRole) return false;
+    this.otp.set(null); this.password = ''; this.code = '';
+    this.noRoleMessage.set(err.message);
+    this.noRole.set(err.noRole);
+    return true;
+  }
+
   /** Why the last session ended, when the server said (a refused VIDA token). */
   reason = signal<string | null>(this.route.snapshot.queryParamMap.get('reason'));
 
@@ -84,7 +124,7 @@ export class Login {
       const step = await this.auth.login(this.userName.trim(), this.password);
       if (step) { this.code = ''; this.otp.set(step); return; }
       await this.done();
-    } catch (err) { this.error.set(toApiError(err).message); this.password = ''; }
+    } catch (err) { if (!this.showNoRole(err)) { this.error.set(toApiError(err).message); this.password = ''; } }
     finally { this.busy.set(false); }
   }
 
@@ -99,6 +139,7 @@ export class Login {
       if (again) { this.otp.set(again); this.error.set('VIDA asked for a new code.'); this.code = ''; return; }
       await this.done();
     } catch (err) {
+      if (this.showNoRole(err)) return;
       const a = toApiError(err);
       this.code = '';
       if (a.code !== 'OTP_INVALID') { this.back(); }

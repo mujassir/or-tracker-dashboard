@@ -2,7 +2,7 @@ import { afterNextRender, Component, computed, DestroyRef, effect, ElementRef, i
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
-import { Auth } from '../core/auth';
+import { Auth, isDoctor } from '../core/auth';
 import { Period } from '../core/period';
 import { Preload } from '../core/preload';
 import { Theme } from '../core/theme';
@@ -41,14 +41,14 @@ const NAV: NavGroup[] = [
     <div class="layout" [class.open]="menuOpen()" [class.rail]="rail()">
       <nav class="side" aria-label="Menu">
         <div class="brand-row">
-          <a class="brand" routerLink="/doctors" [attr.title]="rail() ? 'OR Tracker' : null">
+          <a class="brand" [routerLink]="doctor() ? '/dashboard' : '/doctors'" [attr.title]="rail() ? 'OR Tracker' : null">
             <span class="mark" aria-hidden="true"><v-icon name="or-dashboard" [size]="18" [stroke]="2" /></span>
             <span class="word">OR Tracker<small>Patient journey</small></span>
           </a>
           <button class="icon-btn close" type="button" (click)="menuOpen.set(false)" aria-label="Close menu"><v-icon name="close" /></button>
         </div>
         <div class="nav-scroll">
-          @for (g of nav; track g.label) {
+          @for (g of nav(); track g.label) {
             <div class="group" role="presentation"><span>{{ g.label }}</span></div>
             @for (i of g.items; track i.path) {
               <a [routerLink]="i.path" routerLinkActive="active" ariaCurrentWhenActive="page" [attr.title]="rail() ? i.label : null" (click)="menuOpen.set(false)">
@@ -58,11 +58,19 @@ const NAV: NavGroup[] = [
           }
         </div>
         <div class="me">
-          <a class="profile" routerLink="/profile" routerLinkActive="active" ariaCurrentWhenActive="page" (click)="menuOpen.set(false)"
-             [attr.title]="rail() ? auth.user()?.displayName + ' · Profile' : 'Your profile'">
-            <span class="avatar" aria-hidden="true">{{ initials() }}</span>
-            <span class="who"><strong>{{ auth.user()?.displayName }}</strong><small>{{ auth.user()?.userName }}</small></span>
-          </a>
+          @if (doctor()) {
+            <!-- The Profile page is for admins: a doctor sees who is signed in, without a link. -->
+            <div class="profile" [attr.title]="rail() ? auth.user()?.displayName : null">
+              <span class="avatar" aria-hidden="true">{{ initials() }}</span>
+              <span class="who"><strong>{{ auth.user()?.displayName }}</strong><small>{{ auth.user()?.userName }}</small></span>
+            </div>
+          } @else {
+            <a class="profile" routerLink="/profile" routerLinkActive="active" ariaCurrentWhenActive="page" (click)="menuOpen.set(false)"
+               [attr.title]="rail() ? auth.user()?.displayName + ' · Profile' : 'Your profile'">
+              <span class="avatar" aria-hidden="true">{{ initials() }}</span>
+              <span class="who"><strong>{{ auth.user()?.displayName }}</strong><small>{{ auth.user()?.userName }}</small></span>
+            </a>
+          }
           <button class="icon-btn quiet" type="button" (click)="logout()" aria-label="Sign out" title="Sign out"><v-icon name="logout" /></button>
         </div>
       </nav>
@@ -77,8 +85,14 @@ const NAV: NavGroup[] = [
           <div class="scope">
             @if (adminPage()) {
               <!-- Admin/Director pages cover every doctor: no "viewing as". -->
+            } @else if (doctor()) {
+              <!-- A doctor sees their own data: nothing to switch. -->
             } @else if (viewing.doctor(); as d) {
-              <span class="viewing" role="status"><v-icon name="eye" [size]="16" /> Viewing as <strong>{{ d.name }}</strong></span>
+              @if (self()) {
+                <span class="viewing" role="status"><v-icon name="eye" [size]="16" /> Your own data</span>
+              } @else {
+                <span class="viewing" role="status"><v-icon name="eye" [size]="16" /> Viewing as <strong>{{ d.name }}</strong></span>
+              }
             } @else {
               <span class="faint">No doctor selected. Pick one on the <a routerLink="/doctors">Doctors</a> page.</span>
             }
@@ -90,9 +104,13 @@ const NAV: NavGroup[] = [
                 @if (periodError(); as e) { <span class="bad err" role="alert">{{ e }}</span> }
               </div>
             }
-            @if (viewing.doctor() && !adminPage()) {
+            @if (viewing.doctor() && !adminPage() && !doctor()) {
               <a class="btn" routerLink="/doctors">Switch doctor</a>
-              <button class="btn ghost" type="button" (click)="viewing.clear()">Stop viewing</button>
+              @if (auth.user()?.doctorId) {
+                @if (!self()) { <button class="btn ghost" type="button" (click)="auth.viewSelf()">Back to my data</button> }
+              } @else {
+                <button class="btn ghost" type="button" (click)="viewing.clear()">Stop viewing</button>
+              }
             }
           </div>
           <button class="icon-btn quiet theme" type="button" (click)="theme.toggle()" [attr.aria-label]="theme.mode() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
@@ -131,7 +149,7 @@ const NAV: NavGroup[] = [
     .lbl { overflow: hidden; text-overflow: ellipsis; }
     .me { display: flex; align-items: center; gap: 10px; padding: 10px; margin-top: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
     .profile { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; color: inherit; border-radius: 8px; margin: -4px; padding: 4px; }
-    .profile:hover { text-decoration: none; background: var(--surface-hover); }
+    a.profile:hover { text-decoration: none; background: var(--surface-hover); }
     .profile.active .who strong { color: var(--accent-strong); }
     .avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 700; font-size: 12.5px; color: #fff;
               background: linear-gradient(140deg, #14b8a6, #0f766e); }
@@ -202,7 +220,11 @@ export class Shell {
     this.rail.set(!this.rail());
     try { localStorage.setItem('ortracker.rail', this.rail() ? '1' : '0'); } catch { /* storage unavailable */ }
   }
-  nav = NAV;
+  /** The doctor viewed is the user's own (an admin who is also a doctor). */
+  self = computed(() => !!this.auth.user()?.doctorId && this.viewing.doctor()?.doctorId === this.auth.user()?.doctorId);
+  /** A doctor's menu: the Doctor pages only. */
+  doctor = computed(() => isDoctor(this.auth.user()));
+  nav = computed(() => this.doctor() ? NAV.filter(g => g !== NAV[0]) : NAV);
   private ctx = viewChild<ElementRef<HTMLElement>>('ctx');
 
   constructor() {

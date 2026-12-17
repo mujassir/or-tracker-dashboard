@@ -4,18 +4,32 @@ import { CanActivateFn, Router } from '@angular/router';
 import { catchError, firstValueFrom, throwError } from 'rxjs';
 import { API, Api } from './api';
 import { VidaClient } from './vida';
+import { Viewing } from './viewing';
 
 /** source: 'vida' for a HIS user (signed in at VIDA), 'settings' for the backup login. */
-export interface Me { userName: string; displayName: string; role: string; source: 'vida' | 'settings'; }
+/**
+ * role: 'admin' or 'doctor'. doctorId: the user's own HIS doctor. A doctor sees only that doctor's data; an admin who is also a
+ * doctor sees it by default and can pick any other doctor.
+ */
+export interface Me { userName: string; displayName: string; role: string; source: 'vida' | 'settings'; doctorId?: number | null; }
+
+/** A doctor (not an admin): sees the Doctor pages with their own data only. */
+export const isDoctor = (u: Me | null | undefined): boolean => u?.role === 'doctor';
 /** tokenError: why this browser's VIDA token was refused (expired, session too old, another hospital). */
 export interface AuthStatus { user: Me | null; tokenError?: string | null; }
 /** VIDA wants a one-time code before it signs the user in. carry: what VIDA's first answer gave to send back with the code. */
 export interface OtpNeeded { otpRequired: true; message: string | null; carry: Record<string, string>; }
 export interface ApiError { code: string; message: string; status: number; }
 
-/** A sign-in that did not work, with a code the sign-in page can act on. */
+/** One of a user's HIS roles, as the server read them from SENTRY. */
+export interface HisRoleInfo { roleId: number; roleName: string | null; scope: string; projectId: number | null; thisHospital: boolean; }
+
+/** Signed in at VIDA, but none of the user's roles is listed for this app: who they are and every role they have. */
+export interface NoRole { userId: string; name: string | null; projectId: number; roles: HisRoleInfo[]; }
+
+/** A sign-in that did not work, with a code the sign-in page can act on (NO_ROLE: noRole says who and which roles). */
 export class SignInError extends Error {
-  constructor(readonly code: string, message: string) { super(message); }
+  constructor(readonly code: string, message: string, readonly noRole?: NoRole) { super(message); }
 }
 
 export function toApiError(e: unknown): ApiError {
@@ -45,6 +59,7 @@ export class Auth {
   private api = inject(Api);
   private router = inject(Router);
   private vida = inject(VidaClient);
+  private viewing = inject(Viewing);
   readonly user = signal<Me | null>(null);
   private checked: Promise<AuthStatus> | null = null;
 
@@ -57,6 +72,7 @@ export class Auth {
       this.checked = firstValueFrom(this.api.get<AuthStatus>('auth/status')).then(s => {
         if (!s.user && this.token) localStorage.removeItem(TOKEN_KEY); // a token the server no longer accepts
         this.user.set(s.user);
+        this.pinDoctor(s.user);
         return s;
       });
       this.checked.catch(() => { this.checked = null; });
@@ -100,6 +116,10 @@ export class Auth {
           return null;
         } catch (e) {
           localStorage.removeItem(TOKEN_KEY);
+          const body = e instanceof HttpErrorResponse ? (e.error as { error?: { code?: string; message?: string } & NoRole } | null)?.error : null;
+          if (body?.code === 'NO_ROLE')
+            throw new SignInError('NO_ROLE', body.message ?? 'Your role is not set up to use OR Tracker.',
+              { userId: body.userId, name: body.name, projectId: body.projectId, roles: body.roles ?? [] });
           const a = toApiError(e);
           throw new SignInError('TOKEN_REFUSED', `VIDA signed you in, but this app did not accept the sign-in: ${a.message}`);
         }
@@ -107,8 +127,19 @@ export class Auth {
     }
   }
 
+  /** A doctor always views their own doctor (the server holds them to it too); an admin who is a doctor, until they pick another. */
+  private pinDoctor(me: Me | null): void {
+    if (!me?.doctorId) return;
+    if (isDoctor(me) || !this.viewing.doctor()) this.viewing.set({ doctorId: me.doctorId, name: me.displayName });
+  }
+
+  /** Back to the user's own doctor (an admin who is a doctor). */
+  viewSelf(): void { this.pinDoctor(this.user() && { ...this.user()!, role: 'doctor' }); }
+
   private signedIn(me: Me): void {
+    this.viewing.clear(); // another user's choice must not carry over
     this.user.set(me);
+    this.pinDoctor(me);
     this.checked = Promise.resolve({ user: me });
   }
 
@@ -148,6 +179,14 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
       return throwError(() => e);
     }),
   );
+};
+
+/** Admin/Director pages: a doctor goes to their dashboard instead. */
+export const adminGuard: CanActivateFn = async () => {
+  const auth = inject(Auth);
+  const router = inject(Router);
+  const s = await auth.status().catch(() => null);
+  return isDoctor(s?.user) ? router.createUrlTree(['/dashboard']) : true;
 };
 
 export const authGuard: CanActivateFn = async (_route, state) => {

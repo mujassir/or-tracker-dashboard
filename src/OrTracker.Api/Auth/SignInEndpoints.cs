@@ -12,12 +12,14 @@ namespace OrTracker.Api.Auth;
 /// Sign-in. HIS users sign in at VIDA from the browser (with its one-time code step when VIDA asks for one), then send VIDA's token
 /// with every request (VidaTokenAuth). This API gives the browser VIDA's login settings (/config), records what the browser saw
 /// (/attempt) and confirms the token (/session). The backup admin from settings ("Auth") signs in here with a cookie (/login).
-/// For now every HIS user is an admin; the roles they would have are shown on their profile, not enforced.
+/// A HIS user's role (admin or doctor) comes from their SENTRY roles (RoleCheck); one with neither is refused. Settings users
+/// (Auth, Auth:Users) have the role the settings give them.
 /// </summary>
 public static class SignInEndpoints
 {
     public sealed record LoginBody(string? UserName, string? Password);
-    public sealed record Me(string UserName, string DisplayName, string Role, string Source);
+    /// <summary>DoctorId: for a doctor, the HIS doctor whose data they see (theirs).</summary>
+    public sealed record Me(string UserName, string DisplayName, string Role, string Source, int? DoctorId = null);
 
     /// <summary>What the browser reports of a sign-in at VIDA (no password, code or token). Not trusted: only logged and shown.</summary>
     public sealed record BrowserAttempt(string? UserName, string? Outcome, VidaTrace? Trace);
@@ -59,11 +61,12 @@ public static class SignInEndpoints
             };
         });
 
-        // The backup admin from settings. HIS users do not sign in here: their browser signs in at VIDA.
+        // The backup admin and test users from settings. HIS users do not sign in here: their browser signs in at VIDA.
         auth.MapPost("/login", async (LoginBody body, HttpContext http, AdminLogin admin, SignInLog signIns, ILoggerFactory logs) =>
         {
             var userName = (body.UserName ?? "").Trim();
-            var ok = admin.Check(userName, body.Password);
+            var account = admin.Find(userName, body.Password);
+            var ok = account is not null;
             Record(http, signIns, logs, new SignInAttempt
             {
                 UserName = userName, Via = "settings", Outcome = ok ? "signed-in" : "wrong-password",
@@ -72,21 +75,22 @@ public static class SignInEndpoints
             if (!ok) throw AppError.Unauthorized("User name or password is incorrect.");
             var claims = new List<Claim>
             {
-                new(ClaimTypes.Name, admin.UserName),
-                new("display", admin.DisplayName),
-                new(ClaimTypes.Role, AdminLogin.Role),
+                new(ClaimTypes.Name, account!.UserName),
+                new("display", account.DisplayName),
+                new(ClaimTypes.Role, account.Role),
                 new(UserProfiles.SourceClaim, "settings"),
                 new("issued", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
             };
+            if (account.DoctorId is { } doctorId) claims.Add(new(DoctorScope.DoctorClaim, doctorId.ToString(CultureInfo.InvariantCulture)));
             await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
                 new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
-            return new Me(admin.UserName, admin.DisplayName, AdminLogin.Role, "settings");
+            return new Me(account.UserName, account.DisplayName, account.Role, "settings", account.DoctorId);
         });
 
         // After VIDA signed the user in: the browser calls this with the new token. The token is checked like on every request; a
         // refused one answers 401 with the reason (X-Auth-Error). Both are logged and kept in the recent sign-ins, as the server's own
         // record of the sign-in.
-        auth.MapPost("/session", async (HttpContext http, SignInLog signIns, UserProfiles profiles, ILoggerFactory logs, CancellationToken ct) =>
+        auth.MapPost("/session", async (HttpContext http, SignInLog signIns, UserProfiles profiles, HisDb his, ILoggerFactory logs, CancellationToken ct) =>
         {
             var result = VidaTokenAuth.HasBearer(http.Request) ? await http.AuthenticateAsync(VidaTokenAuth.SchemeName) : AuthenticateResult.NoResult();
             var attempt = new SignInAttempt
@@ -98,6 +102,25 @@ public static class SignInEndpoints
             };
             if (!result.Succeeded)
             {
+                // Signed in at VIDA, but none of their roles is listed for this app: say so plainly, with their roles (403, NO_ROLE).
+                if (http.Items[VidaTokenAuth.NoRoleItem] is ValueTuple<string, string?, RoleVerdict> noRole)
+                {
+                    var (userId, name, verdict) = noRole;
+                    Record(http, signIns, logs, attempt with { UserName = userId, Outcome = "no-role", MemberId = int.TryParse(userId, out var mid) ? mid : null });
+                    return Results.Json(new
+                    {
+                        Error = new
+                        {
+                            Code = "NO_ROLE",
+                            Message = "Your role is not set up to use OR Tracker. Please contact the IT team and ask them to add your role to OR Tracker.",
+                            UserId = userId, Name = name, his.ProjectId,
+                            Roles = (verdict.All ?? []).Select(r => new
+                            {
+                                r.RoleId, r.RoleName, r.Scope, r.ProjectId, ThisHospital = AppRoles.CountsHere(r, his.ProjectId),
+                            }).OrderByDescending(r => r.ThisHospital).ThenBy(r => r.ProjectId).ThenBy(r => r.RoleName),
+                        },
+                    }, statusCode: StatusCodes.Status403Forbidden);
+                }
                 Record(http, signIns, logs, attempt);
                 return Results.Challenge(authenticationSchemes: [VidaTokenAuth.SchemeName]); // 401, the reason in X-Auth-Error
             }
@@ -141,11 +164,13 @@ public static class SignInEndpoints
         });
         auth.MapGet("/me", (ClaimsPrincipal user) => MeOf(user)).RequireAuthorization();
 
-        // The signed-in user's profile, with what is needed to investigate sign-in and HIS problems on the server.
-        auth.MapGet("/profile", (HttpContext http, UserProfiles profiles, CancellationToken ct) => profiles.BuildAsync(http, ct)).RequireAuthorization();
-        // Can this server reach VIDA? DNS, certificate and HTTP status, with no credentials.
-        auth.MapGet("/vida-check", (VidaLogin vida, CancellationToken ct) => vida.ProbeAsync(ct)).RequireAuthorization();
+        // The signed-in user's profile, with what is needed to investigate sign-in and HIS problems on the server. Admins only.
+        auth.MapGet("/profile", (HttpContext http, UserProfiles profiles, CancellationToken ct) => profiles.BuildAsync(http, ct)).RequireAuthorization(AdminOnly);
     }
+
+    /// <summary>Signed in as an admin: a doctor gets 403.</summary>
+    private static void AdminOnly(Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder p) =>
+        p.RequireAuthenticatedUser().RequireRole(AppRoles.Admin);
 
     private static void Record(HttpContext http, SignInLog signIns, ILoggerFactory logs, SignInAttempt a)
     {
@@ -165,5 +190,6 @@ public static class SignInEndpoints
     }
 
     private static Me MeOf(ClaimsPrincipal u) =>
-        new(u.Identity!.Name!, u.FindFirstValue("display") ?? "", u.FindFirstValue(ClaimTypes.Role) ?? "", u.FindFirstValue(UserProfiles.SourceClaim) ?? "settings");
+        new(u.Identity!.Name!, u.FindFirstValue("display") ?? "", u.FindFirstValue(ClaimTypes.Role) ?? "", u.FindFirstValue(UserProfiles.SourceClaim) ?? "settings",
+            DoctorScope.DoctorOf(u));
 }

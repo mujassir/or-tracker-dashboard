@@ -48,6 +48,7 @@ public sealed class VidaAuthTests : IClassFixture<VidaAuthTests.App>
             .UseSetting("DataFolder", _data).UseSetting("LogFolder", Path.Combine(_data, "logs"))
             .UseSetting("Vida:ServerUrl", "https://vida.test/api")
             .UseSetting("Vida:Token:AcceptUnsignedTokens", "false")
+            .UseSetting("Vida:EnforceRoles", "false") // no HIS here: RoleTests covers roles
             .UseSetting("His:SetupId", "010266").UseSetting("His:ProjectId", "15")
             .UseSetting("Vida:AdminRoles:0", "OR Admin")
             .ConfigureTestServices(s => s.AddHttpClient<VidaLogin>().ConfigurePrimaryHttpMessageHandler(() => Vida)));
@@ -82,7 +83,7 @@ public sealed class VidaAuthTests : IClassFixture<VidaAuthTests.App>
 
     /// <summary>A token like VIDA's: its claims, for this hospital, issued now, a week long, signed with key (or Key).</summary>
     public static string Token(string? key = Key, string id = "2804", string group = "010266", string facility = "15",
-        DateTime? issued = null, DateTime? expires = null)
+        DateTime? issued = null, DateTime? expires = null, string doctorId = "0")
     {
         var at = issued ?? DateTime.UtcNow;
         var d = new SecurityTokenDescriptor
@@ -90,7 +91,7 @@ public sealed class VidaAuthTests : IClassFixture<VidaAuthTests.App>
             Claims = new Dictionary<string, object>
             {
                 ["sub"] = id, ["id"] = id, ["email"] = "test.user@example.test", ["Name"] = "TEST USER", ["EmployeeId"] = "1485",
-                ["FacilityGroupId"] = group, ["FacilityId"] = facility, ["DoctorId"] = "0", ["SESSIONID"] = "s-123",
+                ["FacilityGroupId"] = group, ["FacilityId"] = facility, ["DoctorId"] = doctorId, ["SESSIONID"] = "s-123",
             },
             IssuedAt = at, NotBefore = at, Expires = expires ?? at.AddDays(7),
             SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key ?? Key)), SecurityAlgorithms.HmacSha256),
