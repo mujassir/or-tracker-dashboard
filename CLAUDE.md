@@ -1,0 +1,4 @@
+- Never include local data or any appsettings file in the IIS package; the server keeps its own.
+- To reset the dev HIS data, run `docker compose down -v && docker compose up -d`.
+- Before using real HIS, confirm the Journey settings ids with the HIS team, since they differ per hospital.
+- Change dashboard thresholds in the `Dashboard` section of `appsettings.json`.

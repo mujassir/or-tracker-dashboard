@@ -31,6 +31,8 @@ public sealed class JourneyCoreRow
     public int? AnaesthetistId { get; init; }
     public string? Anaesthetist { get; init; }
     public string? Procedures { get; init; }
+    /// <summary>The procedures' standard OR time, minutes (<see cref="ProcedureStandardTime"/>); null when HIS has none.</summary>
+    public int? StandardMinutes { get; init; }
     public DateTime? BookedOn { get; init; }
     public string? BookedByName { get; init; }
     public DateTime? ConfirmedOn { get; init; }
@@ -66,6 +68,9 @@ public sealed class AdmissionRequestDetailRow
     public decimal? EstimatedCost { get; init; }
     public bool Emergency { get; init; }
     public string? TypeOfAdmission { get; init; }
+    /// <summary>The insurer on the request (HIS_Company); null for a cash patient.</summary>
+    public int? CompanyId { get; init; }
+    public string? Insurer { get; init; }
 }
 
 public sealed class AdmissionDetailRow
@@ -138,6 +143,9 @@ public sealed class JourneyVitalRow
 public sealed class ChecklistRow
 {
     public int LineItemId { get; init; }
+    /// <summary>The item's wording and its group, from HIS_PreOperativeCheckListSupport (SrNo = LineItemID); null when HIS has none.</summary>
+    public string? ItemText { get; init; }
+    public string? ItemGroup { get; init; }
     public string? Comments { get; init; }
     public bool? IsYes { get; init; }
     public DateTime? EndorsedOn { get; init; }
@@ -156,6 +164,7 @@ public sealed class SafetyChecklistRow
 
 public sealed class ConsentRow
 {
+    public int ConsentId { get; init; }
     public string? ConsentName { get; init; }
     public DateTime? SignedOn { get; init; }
     public string? SignedBy { get; init; }
@@ -193,6 +202,8 @@ public sealed class EvaluationRow
     public bool? HighRiskConsentTaken { get; init; }
     public DateTime? CreatedOn { get; init; }
     public bool FromClinic { get; init; }
+    /// <summary>His_PreAnesthesiaII.IsNPOPerGuidlines: the NPO (fasting) instruction given per the guidelines.</summary>
+    public bool? NpoPerGuidelines { get; init; }
 }
 
 public sealed class AnesthesiaCarePlanRow
@@ -200,6 +211,8 @@ public sealed class AnesthesiaCarePlanRow
     public DateTime? PlanDate { get; init; }
     public string? Plan { get; init; }
     public string? CreatedBy { get; init; }
+    public string? PreMedication { get; init; }
+    public string? AdministrationMethods { get; init; }
 }
 
 public sealed class AnestheticTechniqueRow
@@ -303,6 +316,154 @@ public sealed class RecoveryNoteRow
     public DateTime? NoteDate { get; init; }
     public string? TransferredTo { get; init; }
     public string? Nurse { get; init; }
+    public string? AnaesthetistNote { get; init; }
+    public string? NursesNote { get; init; }
+    public string? AnalgesiaPlan { get; init; }
+    public string? Reassessment { get; init; }
+    public int? DischargeScore { get; init; }
+    /// <summary>The ward nurse who took the patient over (INP_NursingOperativeReport.WardNurseId).</summary>
+    public string? WardNurse { get; init; }
+}
+
+/// <summary>One Aldrete assessment in recovery: the total of its criteria.</summary>
+public sealed class AldreteRoundRow
+{
+    public int Round { get; init; }
+    public int Total { get; init; }
+    /// <summary>The assessment's score on each criterion, by ScoreTypeID (see JourneyOptions.AldreteCriteria).</summary>
+    public int? Score1 { get; init; }
+    public int? Score2 { get; init; }
+    public int? Score3 { get; init; }
+    public int? Score4 { get; init; }
+    public int? Score5 { get; init; }
+    public string? Time { get; init; }
+    public DateTime? At { get; init; }
+}
+
+/// <summary>The latest insurance approval of the admission request (HIS_ApprovalMain).</summary>
+public sealed class ApprovalRow
+{
+    public int ApprovalNo { get; init; }
+    public int? Status { get; init; }
+    public string? StatusLabel { get; init; }
+    public string? Insurer { get; init; }
+    public string? InsurerApprovalNo { get; init; }
+    public DateTime? SubmittedOn { get; init; }
+    public DateTime? DecidedOn { get; init; }
+    public DateTime? ValidTo { get; init; }
+    public double? RequestedAmount { get; init; }
+    public double? ApprovedAmount { get; init; }
+    public string? Remarks { get; init; }
+}
+
+/// <summary>A radiology report of the patient before surgery (HIS_RadReport).</summary>
+public sealed class RadReportRow
+{
+    public string? Study { get; init; }
+    public DateTime? StudyOn { get; init; }
+    public DateTime? ReportedOn { get; init; }
+    public string? Findings { get; init; }
+    public bool Reported { get; init; }
+}
+
+/// <summary>The anaesthesia-clinic appointment: the OTID 999 reservation of the admission request.</summary>
+public sealed class AppointmentRow
+{
+    public DateTime? Date { get; init; }
+    public string? TimeStart { get; init; }
+    public string? Anaesthetist { get; init; }
+    public DateTime? BookedOn { get; init; }
+    public string? BookedBy { get; init; }
+}
+
+/// <summary>
+/// The pre-op antibiotic, as the surgical site infection form records it (INP_SurgicalSiteInfection): whether one was given, which, and when.
+/// </summary>
+public sealed class AntibioticRow
+{
+    /// <summary>True: given (PreOpAntibioticYes); false: not given (PreOpAntibioticNo); null: neither ticked.</summary>
+    public bool? Given { get; init; }
+    public string? Antibiotic { get; init; }
+    /// <summary>When it was given. HIS may keep the time alone (on 1900-01-01) or the date alone (00:00).</summary>
+    public DateTime? GivenAt { get; init; }
+    public DateTime? RecordedOn { get; init; }
+    public string? RecordedBy { get; init; }
+}
+
+/// <summary>The anaesthetist's pre-induction record (HIS_AnesthesiaPreInduction): the room times and the checks before induction.</summary>
+public sealed class PreInductionRow
+{
+    public DateTime? RoomIn { get; init; }
+    public DateTime? RoomOut { get; init; }
+    public DateTime? AnaesthesiaStart { get; init; }
+    public DateTime? AnaesthesiaEnd { get; init; }
+    public DateTime? SurgeryStart { get; init; }
+    public DateTime? SurgeryEnd { get; init; }
+    public bool? Reassessed { get; init; }
+    public bool? ChartReviewed { get; init; }
+    public bool? ConsentSigned { get; init; }
+    public bool? Npo { get; init; }
+    public string? NpoSince { get; init; }
+    public bool? FullStomach { get; init; }
+    public int? Pulse { get; init; }
+    public int? Systolic { get; init; }
+    public int? Diastolic { get; init; }
+    public double? Spo2 { get; init; }
+    public string? Temperature { get; init; }
+    public string? Condition { get; init; }
+    public string? Complications { get; init; }
+    public string? Remarks { get; init; }
+    public string? Anaesthetist { get; init; }
+    public DateTime? CreatedOn { get; init; }
+}
+
+/// <summary>
+/// The admission's discharge (step 11): the doctor's discharge summary (INP_DischargeSummary, the latest one HIS counts as written,
+/// status 1 or 2 as fn_IsDischargeSummaryCreated reads it), the discharge plan (INP_DischargePlanning) and the nurse's discharge
+/// (INP_NursesDischarge), the latest active record of each. Take-home medicines are counted only: their names are in the pharmacy
+/// database, which the app does not read.
+/// </summary>
+public sealed class DischargeRow
+{
+    public int? DischargeNo { get; init; }
+    public DateTime? SummaryDate { get; init; }
+    public string? SummaryDoctor { get; init; }
+    public DateTime? SummaryWrittenOn { get; init; }
+    public DateTime? ActualDischargeDate { get; init; }
+    public string? ActualDischargeBy { get; init; }
+    public string? FinalDiagnosis { get; init; }
+    public string? ConditionOnDischarge { get; init; }
+    public string? SignificantFindings { get; init; }
+    public string? Instructions { get; init; }
+    public string? FollowUpPlan { get; init; }
+    public string? Remarks { get; init; }
+    public int? DaysStayed { get; init; }
+    public int? DispositionCode { get; init; }
+    public string? Disposition { get; init; }
+    public bool Died { get; init; }
+    public bool AgainstAdvice { get; init; }
+    public int Medicines { get; init; }
+    public DateTime? ExpectedDate { get; init; }
+    public string? PlannedTo { get; init; }
+    public string? CarePlan { get; init; }
+    public bool? PatientInformed { get; init; }
+    public DateTime? PlannedOn { get; init; }
+    public string? PlannedBy { get; init; }
+    public DateTime? NurseConfirmedOn { get; init; }
+    public string? NurseDischargeTo { get; init; }
+    public bool? MedicationExplained { get; init; }
+    public DateTime? FollowUpAppointment { get; init; }
+    public DateTime? NurseRecordedOn { get; init; }
+    public string? Nurse { get; init; }
+}
+
+/// <summary>A discharge diagnosis: the ICD code and its name (the one written on the diagnosis, else the ICD list's).</summary>
+public sealed class DischargeDiagnosisRow
+{
+    public string? Code { get; init; }
+    public string? Description { get; init; }
+    public bool Primary { get; init; }
+    public string? Remarks { get; init; }
 }
 
 /// <summary>
@@ -312,6 +473,8 @@ public sealed class RecoveryNoteRow
 public interface IJourneyQueries
 {
     Task<JourneyCoreRow?> CoreAsync(int doctorId, int reservationId, CancellationToken ct);
+    /// <summary>The journey's core of a surgery request with no OR reservation (ReservationId 0), if it is one of the doctor's.</summary>
+    Task<JourneyCoreRow?> CoreByRequestAsync(int doctorId, int admissionRequestNo, CancellationToken ct);
     Task<AdmissionRequestDetailRow?> AdmissionRequestAsync(int admissionRequestNo, CancellationToken ct);
     Task<AdmissionDetailRow?> AdmissionAsync(int admissionNo, CancellationToken ct);
     Task<IReadOnlyList<LabOrderRow>> LabOrdersAsync(byte patientType, int patientId, int admissionNo, CancellationToken ct);
@@ -335,13 +498,23 @@ public interface IJourneyQueries
     Task<IReadOnlyList<RecoveryMedRow>> RecoveryMedsAsync(int reservationId, CancellationToken ct);
     Task<RecoveryAirwayRow?> RecoveryAirwayAsync(int reservationId, CancellationToken ct);
     Task<RecoveryNoteRow?> RecoveryNoteAsync(int reservationId, CancellationToken ct);
+    Task<IReadOnlyList<AldreteRoundRow>> AldreteRoundsAsync(int reservationId, CancellationToken ct);
+    Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, int admissionNo, CancellationToken ct);
+    Task<IReadOnlyList<RadReportRow>> RadiologyAsync(byte patientType, int patientId, DateTime from, DateTime toExclusive, CancellationToken ct);
+    Task<AppointmentRow?> AppointmentAsync(int admissionRequestNo, CancellationToken ct);
+    Task<PreInductionRow?> PreInductionAsync(int reservationId, CancellationToken ct);
+    Task<AntibioticRow?> AntibioticAsync(int reservationId, CancellationToken ct);
+    Task<DischargeRow?> DischargeAsync(int admissionNo, CancellationToken ct);
+    Task<IReadOnlyList<DischargeDiagnosisRow>> DischargeDiagnosesAsync(int admissionNo, CancellationToken ct);
 }
 
 public sealed class JourneyQueries(HisDb his) : IJourneyQueries
 {
     public async Task<JourneyCoreRow?> CoreAsync(int doctorId, int reservationId, CancellationToken ct)
     {
-        var sql = MyPatients.Cte("o.OTReservationID = @ReservationId") + """
+        var procedures = SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
+        var standard = ProcedureStandardTime.Minutes(his.Options, "o.OTReservationID", "o.PrimaryDoctorID");
+        var sql = MyPatients.Cte("o.OTReservationID = @ReservationId") + $$"""
 
             SELECT o.OTReservationID AS ReservationId, o.AdmissionRequestNo, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,
                    dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, o.PatientType, o.PatientID, 0, 0) AS PatientName,
@@ -351,7 +524,7 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
                    o.AnesthesiaType, o.ASA AS Asa, b.SurgeryPriority AS Priority, o.Status, ot.Description AS Theatre,
                    o.PrimaryDoctorID AS SurgeonId, d.DoctorName AS Surgeon,
                    an.DoctorID AS AnaesthetistId, an.DoctorName AS Anaesthetist,
-                   dbo.fn_INP_GetOTProceduresDescription(@SetupId, @ProjectId, o.OTReservationID) AS Procedures,
+                   {{procedures}} AS Procedures, {{standard}} AS StandardMinutes,
                    o.BookedOn, dbo.fn_GetMemberName(@SetupId, o.BookedBy, 0) AS BookedByName,
                    o.ConfirmedOn, dbo.fn_GetMemberName(@SetupId, o.ConfirmedBy, 0) AS ConfirmedByName,
                    o.RescheduledOn, dbo.fn_GetMemberName(@SetupId, o.RescheduledBy, 0) AS RescheduledByName,
@@ -391,6 +564,48 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
         return (await his.QueryAsync<JourneyCoreRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, ReservationId = reservationId }, ct)).FirstOrDefault();
     }
 
+    /// <summary>
+    /// A surgery request that never reached the OR (a missed opportunity): the patient, the request's latest OT booking request and the
+    /// admission it led to, with no reservation (ReservationId 0, no OR date). The doctor rule is the missed opportunities page's.
+    /// </summary>
+    public async Task<JourneyCoreRow?> CoreByRequestAsync(int doctorId, int admissionRequestNo, CancellationToken ct)
+    {
+        if (admissionRequestNo <= 0) return null;
+        const string sql = """
+            SELECT 0 AS ReservationId, r.AdmissionRequestNo, ISNULL(a.AdmissionNo, 0) AS AdmissionNo, r.PatientType, r.PatientID AS PatientId,
+                   dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, r.PatientType, r.PatientID, 0, 0) AS PatientName,
+                   p.FirstName, p.LastName, p.Gender, p.DateofBirth AS DateOfBirth,
+                   CASE WHEN ISNULL(r.EmergencyAdmissionReq, 0) = 1 THEN 1 ELSE b.SurgeryPriority END AS Priority, 0 AS Status,
+                   r.DoctorID AS SurgeonId, dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0, 0) AS Surgeon,
+                   b.OTBookingRequestNo AS BookingNo, b.RequestDate AS BookingRequestDate, b.PlannedSurgeryDateTime AS PlannedSurgery,
+                   b.AssistanceDoctorIDs AS AssistantDoctors, b.Status AS BookingStatus,
+                   CASE WHEN b.DoctorID IS NOT NULL THEN dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, b.DoctorID, 0, 0) END AS BookingDoctor
+            FROM dbo.INP_AdmissionRequest r WITH (NOLOCK)
+            LEFT JOIN dbo.HIS_Patient p WITH (NOLOCK)
+              ON p.SetupID = r.SetupID AND p.ProjectID = r.ProjectID AND p.PatientType = r.PatientType AND p.PatientID = r.PatientID
+            OUTER APPLY (
+                SELECT TOP 1 b.OTBookingRequestNo, b.RequestDate, b.Status, b.PlannedSurgeryDateTime, b.SurgeryPriority, b.DoctorID, b.AssistanceDoctorIDs
+                FROM dbo.INP_OTBookingRequest b WITH (NOLOCK)
+                WHERE b.SetupID = r.SetupID AND b.ProjectID = r.ProjectID AND b.AdmissionRequestNo = r.AdmissionRequestNo
+                ORDER BY CASE WHEN ISNULL(b.Status, 0) = 4 THEN 1 ELSE 0 END, b.RequestDate DESC, b.OTBookingRequestNo DESC
+            ) b
+            OUTER APPLY (
+                SELECT TOP 1 a.AdmissionNo, a.AdmittingDoctorID, a.PerformingDoctorID
+                FROM dbo.INP_Admission a WITH (NOLOCK)
+                WHERE a.SetupID = r.SetupID AND a.ProjectID = r.ProjectID AND a.AdmissionRequestNo = r.AdmissionRequestNo
+                ORDER BY a.AdmissionDate DESC
+            ) a
+            WHERE r.SetupID = @SetupId AND r.ProjectID = @ProjectId AND r.AdmissionRequestNo = @No
+              AND (r.DoctorID = @DoctorId OR r.AdmittingDoctorID = @DoctorId OR b.DoctorID = @DoctorId
+                   OR a.AdmittingDoctorID = @DoctorId OR a.PerformingDoctorID = @DoctorId)
+              AND NOT EXISTS (SELECT 1 FROM dbo.HIS_DoctorBlockedPatient bp WITH (NOLOCK)
+                               WHERE bp.SetupID = r.SetupID AND bp.ProjectID = r.ProjectID AND bp.DoctorID = @DoctorId
+                                 AND bp.PatientType = r.PatientType AND bp.PatientID = r.PatientID AND ISNULL(bp.Status, 1) = 1)
+            """;
+        return (await his.QueryAsync<JourneyCoreRow>(sql, new { his.SetupId, his.ProjectId, DoctorId = doctorId, No = admissionRequestNo }, ct))
+            .FirstOrDefault();
+    }
+
     public async Task<AdmissionRequestDetailRow?> AdmissionRequestAsync(int admissionRequestNo, CancellationToken ct)
     {
         if (admissionRequestNo <= 0) return null;
@@ -403,7 +618,8 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
                    r.PreOperativeOrders AS PreOpOrders, r.OtherRiskFactors AS RiskFactors,
                    r.PastMedicalHistory, r.PastSurgicalHistory, r.EstimatedCost,
                    CAST(CASE WHEN r.EmergencyAdmissionReq = 1 THEN 1 ELSE 0 END AS bit) AS Emergency,
-                   r.TypeOfAdmission
+                   r.TypeOfAdmission, NULLIF(r.CompanyID, 0) AS CompanyId,
+                   CASE WHEN r.CompanyID > 0 THEN NULLIF(dbo.fn_HIS_GetCompanyName(@SetupId, @ProjectId, r.CompanyID, 0, 0), '') END AS Insurer
             FROM dbo.INP_AdmissionRequest r WITH (NOLOCK)
             WHERE r.SetupID = @SetupId AND r.ProjectID = @ProjectId AND r.AdmissionRequestNo = @No
             """;
@@ -457,6 +673,9 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
             LEFT JOIN dbo.LAB_ResultValueBased rv WITH (NOLOCK)
               ON rv.SetupID = od.SetupID AND rv.ProjectID = od.ProjectID AND rv.OrderNo = od.OrderNo AND rv.OrderLineItemNo = od.LineItemNo
             WHERE od.SetupID = @SetupId AND od.ProjectID = @ProjectId AND od.OrderNo IN @OrderNos
+              -- A test with a text result (histopathology) is listed once, below; not also here as an empty value row.
+              AND NOT EXISTS (SELECT 1 FROM dbo.LAB_ResultTextBased tx WITH (NOLOCK)
+                              WHERE tx.SetupID = od.SetupID AND tx.ProjectID = od.ProjectID AND tx.OrderNo = od.OrderNo AND tx.OrderLineItemNo = od.LineItemNo)
             UNION ALL
             SELECT od.OrderNo, od.LineItemNo, od.TestID, t.TestCode, t.Description,
                    CAST(NULL AS nvarchar(100)), CAST(NULL AS varchar(20)), CAST(NULL AS varchar(30)),
@@ -497,10 +716,13 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
     public Task<IReadOnlyList<ChecklistRow>> PreOpChecklistAsync(int reservationId, CancellationToken ct)
     {
         const string sql = """
-            SELECT c.LineItemID AS LineItemId, c.Comments, CAST(c.IsYes AS bit) AS IsYes,
+            SELECT c.LineItemID AS LineItemId, s.CheckList AS ItemText, s.CheckListHeader AS ItemGroup, c.Comments, CAST(c.IsYes AS bit) AS IsYes,
                    c.EndorsedOn, dbo.fn_GetMemberName(@SetupId, c.EndorsedBy, 0) AS EndorsedBy,
                    c.ReceivedOn, dbo.fn_GetMemberName(@SetupId, c.ReceivedBy, 0) AS ReceivedBy
             FROM dbo.HIS_PreOperativeCheckList c WITH (NOLOCK)
+            -- The item's wording, as the HIS screen shows it (the support table has no setup columns; one row per item number).
+            OUTER APPLY (SELECT TOP 1 x.CheckList, x.CheckListHeader FROM dbo.HIS_PreOperativeCheckListSupport x WITH (NOLOCK)
+                         WHERE x.SrNo = c.LineItemID ORDER BY x.OperativeCheckListType) s
             WHERE c.SetupID = @SetupId AND c.ProjectID = @ProjectId AND c.OTReservationID = @Id AND ISNULL(c.IsActive, 1) = 1
             ORDER BY c.LineItemID
             """;
@@ -509,14 +731,19 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
 
     public async Task<SafetyChecklistRow?> SafetyChecklistAsync(int reservationId, CancellationToken ct)
     {
-        // One row per checklist item; the verify columns carry the sign-off.
+        // One row per checklist item; the verify columns carry the sign-off. The surgeon and the anaesthetist may sign on different
+        // rows: each one's latest sign-off, from whichever row has it (as the patient list reads them).
         const string sql = """
-            SELECT TOP 1 s.DoctorVerifyOn, dbo.fn_GetMemberName(@SetupId, s.DoctorVerifyBy, 0) AS DoctorVerifyBy,
-                   s.AnesthtistVerifyOn AS AnaesthetistVerifyOn, dbo.fn_GetMemberName(@SetupId, s.AnesthtistVerifyBy, 0) AS AnaesthetistVerifyBy
-            FROM dbo.INP_SurgicalSafetyCheckList s WITH (NOLOCK)
-            WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId AND s.OTReservationID = @Id
-              AND (s.DoctorVerifyOn IS NOT NULL OR s.AnesthtistVerifyOn IS NOT NULL)
-            ORDER BY s.DoctorVerifyOn DESC
+            SELECT d.DoctorVerifyOn, dbo.fn_GetMemberName(@SetupId, d.DoctorVerifyBy, 0) AS DoctorVerifyBy,
+                   a.AnesthtistVerifyOn AS AnaesthetistVerifyOn, dbo.fn_GetMemberName(@SetupId, a.AnesthtistVerifyBy, 0) AS AnaesthetistVerifyBy
+            FROM (SELECT 1 AS One) x
+            OUTER APPLY (SELECT TOP 1 s.DoctorVerifyOn, s.DoctorVerifyBy FROM dbo.INP_SurgicalSafetyCheckList s WITH (NOLOCK)
+                          WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId AND s.OTReservationID = @Id AND s.DoctorVerifyOn IS NOT NULL
+                          ORDER BY s.DoctorVerifyOn DESC) d
+            OUTER APPLY (SELECT TOP 1 s.AnesthtistVerifyOn, s.AnesthtistVerifyBy FROM dbo.INP_SurgicalSafetyCheckList s WITH (NOLOCK)
+                          WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId AND s.OTReservationID = @Id AND s.AnesthtistVerifyOn IS NOT NULL
+                          ORDER BY s.AnesthtistVerifyOn DESC) a
+            WHERE d.DoctorVerifyOn IS NOT NULL OR a.AnesthtistVerifyOn IS NOT NULL
             """;
         return (await his.QueryAsync<SafetyChecklistRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct)).FirstOrDefault();
     }
@@ -526,7 +753,7 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
         // EMR_ConsentFormLog has no admission link: take the patient's consents in the window around the surgery.
         // Status 2 = signed (EMR_SignConsentDetail sets it with EditedBy/EditedOn). Names as HIS reads them: SENTRY SEC_ConsentForm by ConsentID.
         const string sql = """
-            SELECT COALESCE(cf.ConsentName, c.ConsentType, 'Consent ' + CAST(c.ConsentID AS varchar(10))) AS ConsentName,
+            SELECT c.ConsentID AS ConsentId, COALESCE(cf.ConsentName, c.ConsentType, 'Consent ' + CAST(c.ConsentID AS varchar(10))) AS ConsentName,
                    CASE WHEN c.Status = 2 THEN COALESCE(c.EditedOn, c.CreatedOn) END AS SignedOn,
                    CASE WHEN c.Status = 2 THEN dbo.fn_GetMemberName(@SetupId, COALESCE(c.EditedBy, c.CreatedBy), 0) END AS SignedBy
             FROM dbo.EMR_ConsentFormLog c WITH (NOLOCK)
@@ -572,7 +799,8 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
                    NULLIF(x.Evaluator2, '') AS Evaluator2, x.EvaluatorDate2, NULLIF(x.EvaluatorComment2, '') AS Comment2,
                    NULLIF(x.Evalutor3, '') AS Evaluator3, x.EvaluatorDate3, NULLIF(x.EvaluatorComment3, '') AS Comment3,
                    x.AnesthesiaConsentFormTaken AS ConsentTaken, x.HighRiskConsentFormTaken AS HighRiskConsentTaken,
-                   x.CreatedOn, CAST(CASE WHEN o.OTID = 999 THEN 1 ELSE 0 END AS bit) AS FromClinic
+                   x.CreatedOn, CAST(CASE WHEN o.OTID = 999 THEN 1 ELSE 0 END AS bit) AS FromClinic,
+                   x.IsNPOPerGuidlines AS NpoPerGuidelines
             """ + "\n" + string.Format(AnaesthesiaReservations, "dbo.His_PreAnesthesiaII");
         return (await his.QueryAsync<EvaluationRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId, Req = admissionRequestNo }, ct)).FirstOrDefault();
     }
@@ -583,7 +811,9 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
             SELECT TOP 1
                    DATEADD(minute, ISNULL(DATEDIFF(minute, 0, TRY_CONVERT(time, NULLIF(LTRIM(c.AnesthesiaCarePlanTime), ''))), 0),
                            CAST(c.AnesthesiaCarePlanDate AS datetime)) AS PlanDate,
-                   c.AnesthesiaPlan AS [Plan], dbo.fn_GetMemberName(@SetupId, c.CreatedBy, 0) AS CreatedBy
+                   c.AnesthesiaPlan AS [Plan], dbo.fn_GetMemberName(@SetupId, c.CreatedBy, 0) AS CreatedBy,
+                   NULLIF(LTRIM(RTRIM(c.PreAnesthesiaMedication)), '') AS PreMedication,
+                   NULLIF(LTRIM(RTRIM(c.AdministrationMethods)), '') AS AdministrationMethods
             FROM dbo.INP_AnesthesiaCarePlan c WITH (NOLOCK)
             WHERE c.SetupID = @SetupId AND c.ProjectID = @ProjectId AND c.OTReservationID = @Id
             ORDER BY c.AnesthesiaCarePlanDate DESC, c.AnesthesiaCarePlanTime DESC, c.LineItemNo DESC
@@ -780,7 +1010,11 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
                    NULLIF(STUFF(CASE WHEN r.Transferred_Room = 1 THEN ', Room' ELSE '' END
                               + CASE WHEN r.Transferred_Ward = 1 THEN ', Ward' ELSE '' END
                               + CASE WHEN r.Transferred_Other = 1 THEN ', Other' ELSE '' END, 1, 2, ''), '') AS TransferredTo,
-                   dbo.fn_GetMemberName(@SetupId, COALESCE(r.RecoveryNurseId, n.CreatedBy), 0) AS Nurse
+                   dbo.fn_GetMemberName(@SetupId, COALESCE(r.RecoveryNurseId, n.CreatedBy), 0) AS Nurse,
+                   NULLIF(n.AnesthesiologistNote, '') AS AnaesthetistNote, NULLIF(n.NursesNote, '') AS NursesNote,
+                   NULLIF(n.PostOperativeAnalgesiaPlan, '') AS AnalgesiaPlan, NULLIF(n.AnesthesiologistReAssessment, '') AS Reassessment,
+                   CAST(n.DischargeAldreteScore AS int) AS DischargeScore,
+                   CASE WHEN r.WardNurseId > 0 THEN dbo.fn_GetMemberName(@SetupId, r.WardNurseId, 0) END AS WardNurse
             FROM dbo.INP_RecoveryRoomNote n WITH (NOLOCK)
             LEFT JOIN dbo.INP_NursingOperativeReport r WITH (NOLOCK)
               ON r.SetupID = n.SetupID AND r.ProjectID = n.ProjectID AND r.OTReservationID = n.OTReservationID
@@ -788,5 +1022,173 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
             ORDER BY n.CreatedOn DESC
             """;
         return (await his.QueryAsync<RecoveryNoteRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct)).FirstOrDefault();
+    }
+
+    public Task<IReadOnlyList<AldreteRoundRow>> AldreteRoundsAsync(int reservationId, CancellationToken ct)
+    {
+        const string sql = """
+            SELECT a.LineItemNo AS [Round], SUM(CAST(a.Score AS int)) AS Total, MAX(a.[Time]) AS [Time], MAX(a.CreatedOn) AS [At],
+                   MAX(CASE WHEN a.ScoreTypeID = 1 THEN CAST(a.Score AS int) END) AS Score1,
+                   MAX(CASE WHEN a.ScoreTypeID = 2 THEN CAST(a.Score AS int) END) AS Score2,
+                   MAX(CASE WHEN a.ScoreTypeID = 3 THEN CAST(a.Score AS int) END) AS Score3,
+                   MAX(CASE WHEN a.ScoreTypeID = 4 THEN CAST(a.Score AS int) END) AS Score4,
+                   MAX(CASE WHEN a.ScoreTypeID = 5 THEN CAST(a.Score AS int) END) AS Score5
+            FROM dbo.INP_RecoveryRoomAldreteScore a WITH (NOLOCK)
+            WHERE a.SetupID = @SetupId AND a.ProjectID = @ProjectId AND a.OTReservationID = @Id
+            GROUP BY a.LineItemNo
+            ORDER BY a.LineItemNo
+            """;
+        return his.QueryAsync<AldreteRoundRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct);
+    }
+
+    /// <summary>
+    /// The latest insurance approval of the surgery (of the request or of its admission, <see cref="ApprovalLink"/>), as the planning board
+    /// reads it. Its status label is HIS parameter group 4, type 2.
+    /// </summary>
+    public async Task<ApprovalRow?> ApprovalAsync(int admissionRequestNo, int admissionNo, CancellationToken ct)
+    {
+        if (admissionRequestNo <= 0 && admissionNo <= 0) return null;
+        var sql = $$"""
+            SELECT TOP 1 am.ApprovalNo, am.Status,
+                   NULLIF(dbo.fn_GetParameterDescription(@SetupId, 4, 2, am.Status, 0, 0), '') AS StatusLabel,
+                   NULLIF(dbo.fn_HIS_GetCompanyName(@SetupId, @ProjectId, am.CompanyID, 0, 0), '') AS Insurer,
+                   NULLIF(LTRIM(RTRIM(am.CompanyApprovalNo)), '') AS InsurerApprovalNo,
+                   COALESCE(am.SubmitOn, am.ApprovalDate) AS SubmittedOn, COALESCE(am.ReceiptOn, am.FeedbackStatusOn) AS DecidedOn,
+                   COALESCE(am.ValidTo, am.ExpiryDate) AS ValidTo, am.RequestedAmount, am.ActualApprovedAmount AS ApprovedAmount,
+                   NULLIF(LTRIM(RTRIM(COALESCE(NULLIF(am.EApprovalRemarks, ''), NULLIF(am.Remarks1, ''), am.Remarks2))), '') AS Remarks
+            FROM dbo.HIS_ApprovalMain am WITH (NOLOCK)
+            OUTER APPLY (SELECT TOP 1 ad.ApprovalNo FROM dbo.INP_Admission ad WITH (NOLOCK)
+                          WHERE ad.SetupID = @SetupId AND ad.ProjectID = @ProjectId AND ad.AdmissionNo = @AdmissionNo AND @AdmissionNo > 0) ad
+            WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId
+              AND {{ApprovalLink.Sql("am", "@No", "@AdmissionNo", "ad.ApprovalNo")}}
+            ORDER BY am.ApprovalDate DESC, am.ApprovalNo DESC
+            """;
+        return (await his.QueryAsync<ApprovalRow>(sql, new { his.SetupId, his.ProjectId, No = admissionRequestNo, AdmissionNo = admissionNo }, ct)).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// The patient's radiology in the window before surgery. HIS_RadReport links to the invoice, not the admission: take the
+    /// patient's studies in the window. Reported when the report or findings are written.
+    /// </summary>
+    public Task<IReadOnlyList<RadReportRow>> RadiologyAsync(byte patientType, int patientId, DateTime from, DateTime toExclusive, CancellationToken ct)
+    {
+        const string sql = """
+            SELECT COALESCE(NULLIF(pr.ProcedureName, ''), rr.ProcedureID) AS Study,
+                   COALESCE(rr.StudyConductedOn, rr.CreatedOn) AS StudyOn,
+                   CASE WHEN NULLIF(LTRIM(rr.ResultFindings), '') IS NOT NULL OR DATALENGTH(rr.ReportData) > 0 THEN COALESCE(rr.EditedOn, rr.CreatedOn) END AS ReportedOn,
+                   NULLIF(LTRIM(RTRIM(rr.ResultFindings)), '') AS Findings,
+                   CAST(CASE WHEN NULLIF(LTRIM(rr.ResultFindings), '') IS NOT NULL OR DATALENGTH(rr.ReportData) > 0 THEN 1 ELSE 0 END AS bit) AS Reported
+            FROM dbo.HIS_RadReport rr WITH (NOLOCK)
+            LEFT JOIN dbo.HIS_Procedure pr WITH (NOLOCK) ON pr.SetupID = rr.SetupID AND pr.ProjectID = rr.ProjectID AND pr.ProcedureID = rr.ProcedureID
+            WHERE rr.SetupID = @SetupId AND rr.ProjectID = @ProjectId AND rr.PatientType = @PatientType AND rr.PatientID = @PatientId
+              AND COALESCE(rr.StudyConductedOn, rr.CreatedOn) >= @From AND COALESCE(rr.StudyConductedOn, rr.CreatedOn) < @To
+            ORDER BY COALESCE(rr.StudyConductedOn, rr.CreatedOn)
+            """;
+        return his.QueryAsync<RadReportRow>(sql, new { his.SetupId, his.ProjectId, PatientType = patientType, PatientId = patientId, From = from, To = toExclusive }, ct);
+    }
+
+    public async Task<AppointmentRow?> AppointmentAsync(int admissionRequestNo, CancellationToken ct)
+    {
+        if (admissionRequestNo <= 0) return null;
+        const string sql = """
+            SELECT TOP 1 o.OperationDate AS [Date], NULLIF(LTRIM(o.TimeStart), '') AS TimeStart,
+                   d.DoctorName AS Anaesthetist, o.BookedOn, dbo.fn_GetMemberName(@SetupId, o.BookedBy, 0) AS BookedBy
+            FROM dbo.INP_OTReservation o WITH (NOLOCK)
+            LEFT JOIN dbo.HIS_Doctor d WITH (NOLOCK) ON d.SetupID = o.SetupID AND d.ProjectID = o.ProjectID AND d.DoctorID = o.PrimaryDoctorID
+            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND o.OTID = 999 AND o.AdmissionRequestNo = @No
+              AND ISNULL(o.Status, 0) NOT IN (4, 5)
+            ORDER BY o.OperationDate DESC, o.OTReservationID DESC
+            """;
+        return (await his.QueryAsync<AppointmentRow>(sql, new { his.SetupId, his.ProjectId, No = admissionRequestNo }, ct)).FirstOrDefault();
+    }
+
+    /// <summary>The pre-op antibiotic of the reservation: the latest surgical site infection form recorded for it.</summary>
+    public async Task<AntibioticRow?> AntibioticAsync(int reservationId, CancellationToken ct)
+    {
+        if (reservationId <= 0) return null;
+        const string sql = """
+            SELECT TOP 1
+                   CAST(CASE WHEN s.PreOpAntibioticYes = 1 THEN 1 WHEN s.PreOpAntibioticNo = 1 THEN 0 END AS bit) AS Given,
+                   NULLIF(LTRIM(RTRIM(s.Antibiotic)), '') AS Antibiotic, s.PreOpAntibioticTime AS GivenAt,
+                   COALESCE(s.EditedOn, s.CreatedOn) AS RecordedOn,
+                   NULLIF(dbo.fn_GetMemberName(@SetupId, COALESCE(s.EditedBy, s.CreatedBy), 0), '') AS RecordedBy
+            FROM dbo.INP_SurgicalSiteInfection s WITH (NOLOCK)
+            WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId AND s.OTReservationID = @Id
+            ORDER BY s.TransactionDate DESC, s.TransactionNo DESC
+            """;
+        return (await his.QueryAsync<AntibioticRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct)).FirstOrDefault();
+    }
+
+    public async Task<PreInductionRow?> PreInductionAsync(int reservationId, CancellationToken ct)
+    {
+        const string sql = """
+            SELECT TOP 1 p.RoomInTime AS RoomIn, p.RoomOutTime AS RoomOut, p.AnesthesiaStartTime AS AnaesthesiaStart, p.AnesthesiaEndTime AS AnaesthesiaEnd,
+                   p.SurgeryStartTime AS SurgeryStart, p.SurgeryEndTime AS SurgeryEnd,
+                   p.IsPatientReassessedpriortoanesthesia AS Reassessed, p.IsChartReviewed AS ChartReviewed, p.IsConsentSigned AS ConsentSigned,
+                   p.IsNPO AS Npo, NULLIF(LTRIM(RTRIM(p.IsNPOsince)), '') AS NpoSince, p.IsFullStomach AS FullStomach,
+                   p.Pulse, p.BPH AS Systolic, p.BPL AS Diastolic, p.SpO2 AS Spo2, NULLIF(LTRIM(p.[Temp]), '') AS Temperature,
+                   NULLIF(p.AnaesthesiaCondition, '') AS Condition, NULLIF(p.AnaesthesiaComplications, '') AS Complications,
+                   NULLIF(p.Remarks, '') AS Remarks,
+                   COALESCE(NULLIF(LTRIM(p.Anesthetist), ''), d.DoctorName) AS Anaesthetist, p.CreatedOn
+            FROM dbo.HIS_AnesthesiaPreInduction p WITH (NOLOCK)
+            LEFT JOIN dbo.HIS_Doctor d WITH (NOLOCK) ON d.SetupID = p.SetupID AND d.ProjectID = p.ProjectID AND d.DoctorID = p.AnesthetistID
+            WHERE p.SetupID = @SetupId AND p.ProjectID = @ProjectId AND p.OTReservationID = @Id AND ISNULL(p.IsActive, 1) = 1
+            ORDER BY p.CreatedOn DESC
+            """;
+        return (await his.QueryAsync<PreInductionRow>(sql, new { his.SetupId, his.ProjectId, Id = reservationId }, ct)).FirstOrDefault();
+    }
+
+    /// <summary>The discharge summary, plan and nurse's discharge of the admission; null when HIS has none of them.</summary>
+    public async Task<DischargeRow?> DischargeAsync(int admissionNo, CancellationToken ct)
+    {
+        if (admissionNo <= 0) return null;
+        const string sql = """
+            SELECT ds.DischargeNo, ds.DischargeDate AS SummaryDate,
+                   dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, ds.DoctorID, 0, 0) AS SummaryDoctor, ds.CreatedOn AS SummaryWrittenOn,
+                   ds.ActualDischargeDate, NULLIF(dbo.fn_GetMemberName(@SetupId, ds.ActualDischargeby, 0), '') AS ActualDischargeBy,
+                   ds.FinalDiagnosis, ds.ConditionOnDischarge, ds.SignificantFindings, ds.DischargeInstructions AS Instructions,
+                   ds.FollowupPlan AS FollowUpPlan, ds.Remarks, ds.DaysStayed,
+                   CAST(ds.DischargeDisposition AS int) AS DispositionCode,
+                   CASE WHEN ds.DischargeDisposition > 0 THEN NULLIF(dbo.fn_GetParameterDescription(@SetupId, 7, 414, ds.DischargeDisposition, 0, 1), '') END AS Disposition,
+                   CAST(ISNULL(ds.IsPatientDied, 0) AS bit) AS Died, CAST(ISNULL(ds.LAMA, 0) AS bit) AS AgainstAdvice,
+                   ISNULL(med.N, 0) AS Medicines,
+                   pl.ExpectedDate, pl.DischargeTo AS PlannedTo, pl.CarePlan, pl.InformedPatient AS PatientInformed,
+                   pl.CreatedOn AS PlannedOn, NULLIF(dbo.fn_GetMemberName(@SetupId, pl.CreatedBy, 0), '') AS PlannedBy,
+                   nd.ConfirmedDate AS NurseConfirmedOn, nd.DischargeTo AS NurseDischargeTo, nd.MedicationExplained,
+                   nd.AppointmentDate AS FollowUpAppointment, nd.CreatedOn AS NurseRecordedOn,
+                   NULLIF(dbo.fn_GetMemberName(@SetupId, nd.CreatedBy, 0), '') AS Nurse
+            FROM (SELECT 1 AS One) one
+            OUTER APPLY (SELECT TOP 1 * FROM dbo.INP_DischargeSummary x WITH (NOLOCK)
+                         WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId AND x.AdmissionNo = @No AND x.Status IN (1, 2)
+                         ORDER BY x.DischargeNo DESC) ds
+            OUTER APPLY (SELECT COUNT(*) AS N FROM dbo.INP_DischargeMedicine m WITH (NOLOCK)
+                         WHERE m.SetupID = @SetupId AND m.ProjectID = @ProjectId AND m.DischargeNo = ds.DischargeNo AND ISNULL(m.Status, 0) <> 4) med
+            OUTER APPLY (SELECT TOP 1 * FROM dbo.INP_DischargePlanning x WITH (NOLOCK)
+                         WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId AND x.AdmissionNo = @No AND ISNULL(x.IsActive, 1) = 1
+                         ORDER BY x.LineItemNo DESC) pl
+            OUTER APPLY (SELECT TOP 1 * FROM dbo.INP_NursesDischarge x WITH (NOLOCK)
+                         WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId AND x.AdmissionNo = @No AND ISNULL(x.IsActive, 1) = 1
+                         ORDER BY x.LineItemNo DESC) nd
+            WHERE ds.DischargeNo IS NOT NULL OR pl.AdmissionNo IS NOT NULL OR nd.AdmissionNo IS NOT NULL
+            """;
+        return (await his.QueryAsync<DischargeRow>(sql, new { his.SetupId, his.ProjectId, No = admissionNo }, ct)).FirstOrDefault();
+    }
+
+    /// <summary>The diagnoses on the admission's latest written discharge summary, primary first, in HIS's order.</summary>
+    public Task<IReadOnlyList<DischargeDiagnosisRow>> DischargeDiagnosesAsync(int admissionNo, CancellationToken ct)
+    {
+        if (admissionNo <= 0) return Task.FromResult<IReadOnlyList<DischargeDiagnosisRow>>([]);
+        const string sql = """
+            SELECT NULLIF(LTRIM(RTRIM(d.CodeID)), '') AS Code,
+                   COALESCE(NULLIF(LTRIM(RTRIM(d.DiagnosisDescription)), ''), icd.Ascii_Desc) AS Description,
+                   CAST(ISNULL(d.IsPrimaryDiagnosis, 0) AS bit) AS [Primary], NULLIF(d.Remarks, '') AS Remarks
+            FROM dbo.INP_DischargeDiagnosis d WITH (NOLOCK)
+            LEFT JOIN dbo.HIS_ICD10_AM_DISEASE icd WITH (NOLOCK) ON icd.SetupID = d.SetupID AND icd.Code_Id = d.CodeID
+            WHERE d.SetupID = @SetupId AND d.ProjectID = @ProjectId AND d.AdmissionNo = @No AND ISNULL(d.IsActive, 1) = 1
+              AND d.DischargeNo = (SELECT MAX(x.DischargeNo) FROM dbo.INP_DischargeSummary x WITH (NOLOCK)
+                                   WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId AND x.AdmissionNo = @No AND x.Status IN (1, 2))
+            ORDER BY CASE WHEN d.IsPrimaryDiagnosis = 1 THEN 0 ELSE 1 END, d.Sequence
+            """;
+        return his.QueryAsync<DischargeDiagnosisRow>(sql, new { his.SetupId, his.ProjectId, No = admissionNo }, ct);
     }
 }
