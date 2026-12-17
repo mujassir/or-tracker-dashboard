@@ -95,12 +95,17 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
         }
       </div>
       <label class="check"><input type="checkbox" [checked]="hideCancelled()" (change)="hideCancelled.set($any($event.target).checked)" /> Hide cancelled</label>
-      @if (busy()) { <span class="faint" role="status">Loading…</span> }
     </div>
 
     @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
 
-    @if (data(); as d) {
+    @if (busy()) {
+      <!-- Loading a period not kept yet: a loader in the calendar's place, not the last period's calendar -->
+      <div class="card loader" role="status" aria-live="polite">
+        <span class="v-spin" aria-hidden="true"></span>
+        <span class="muted">Loading the OR book from HIS…</span>
+      </div>
+    } @else if (data(); as d) {
       <div class="summary">
         <span><strong>{{ shown().length - cancelledCount() }}</strong> {{ shown().length - cancelledCount() === 1 ? 'booking' : 'bookings' }}</span>
         @if (cancelledCount()) { <span class="faint">· {{ cancelledCount() }} cancelled</span> }
@@ -137,7 +142,8 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
                         <button type="button" class="chipb" [class]="'chipb s-' + b.status" [class.emerg]="b.emergency" (click)="selected.set(b)"
                           [attr.aria-label]="aria(b)">
                           <span class="t">{{ b.start ?? 'No time' }}{{ b.end ? '–' + b.end : '' }}</span>
-                          <span class="p">{{ b.patientName ?? 'MRN ' + b.mrn }}</span>
+                          <!-- Week: the slot, then the hospital's book the surgeon, a doctor's book the patient; then the procedure -->
+                          <span class="p">{{ mine() ? (b.patientName ?? 'MRN ' + b.mrn) : (b.surgeon ?? 'No surgeon') }}</span>
                           <span class="x">{{ firstProcedure(b) }}</span>
                           @if (b.overStandardMinutes) { <span class="ovr" [attr.title]="overText(b)"><v-icon name="clock" [size]="11" [stroke]="2.4" /></span> }
                         </button>
@@ -181,14 +187,14 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
                     [style.left]="'calc(' + (100 / p.lanes) * p.lane + '% + 2px)'" [style.width]="'calc(' + 100 / p.lanes + '% - 4px)'"
                     (click)="selected.set(p.b)" [attr.aria-label]="aria(p.b)">
                     @if (mode() === 'day') {
-                      <!-- Day view: the surgeon, then the procedure; the rest is in the details. -->
-                      <span class="doc" [attr.title]="p.b.surgeon">{{ p.b.surgeon ?? 'No surgeon' }}</span>
-                      <span class="x" [attr.title]="firstProcedure(p.b)">{{ firstProcedure(p.b) }}</span>
+                      <!-- Day view: the hospital's book, the surgeon only; a doctor's book, the procedure only (the doctor is known).
+                           The rest is in the details. -->
+                      @if (mine()) { <span class="doc" [attr.title]="firstProcedure(p.b)">{{ firstProcedure(p.b) }}</span> }
+                      @else { <span class="doc" [attr.title]="p.b.surgeon">{{ p.b.surgeon ?? 'No surgeon' }}</span> }
                     } @else {
                       <span class="t">{{ p.b.start }}–{{ p.b.end ?? '?' }}@if (p.b.emergency) { <em>Emergency</em> }</span>
-                      <span class="p">{{ p.b.patientName ?? 'MRN ' + p.b.mrn }}</span>
+                      <span class="p">{{ mine() ? (p.b.patientName ?? 'MRN ' + p.b.mrn) : (p.b.surgeon ?? 'No surgeon') }}</span>
                       <span class="x">{{ firstProcedure(p.b) }}</span>
-                      <span class="d">{{ p.b.surgeon }}</span>
                     }
                     @if (p.b.overStandardMinutes) { <span class="ovr" [attr.title]="overText(p.b)"><v-icon name="clock" [size]="11" [stroke]="2.4" /></span> }
                   </button>
@@ -315,6 +321,9 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
     .chipb { position: relative; }
     .drawer .over-t { color: var(--warn); }
     .nothing { padding: 16px; margin: 0; }
+    .loader { min-height: 320px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
+    .loader .v-spin { width: 32px; height: 32px; border-width: 3px; }
+    @media (prefers-reduced-motion: reduce) { .loader .v-spin { animation-duration: 2.4s; } }
     .empty { padding: 12px 16px; margin: 0; border-top: 1px solid var(--border); }
 
     /* Week board: rooms by days */
