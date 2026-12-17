@@ -12,6 +12,13 @@ public sealed class DashboardOptions
     /// <summary>A surgery that starts more than this many minutes after the planned start counts as a late start.</summary>
     public int LateStartMinutes { get; set; } = 15;
 
+    /// <summary>
+    /// A booking or surgery longer than its procedures' standard OR time (HIS's needed time) by more than this many minutes is shown as
+    /// over standard: the OR Book's booked slot, the journey's surgery time. 20 unless Dashboard:OrStandardToleranceMinutes is set
+    /// (0: any minute over).
+    /// </summary>
+    public int OrStandardToleranceMinutes { get; set; } = 20;
+
     /// <summary>"Needs my attention" looks at surgeries starting within this many hours.</summary>
     public int SurgeryWindowHours { get; set; } = 24;
 

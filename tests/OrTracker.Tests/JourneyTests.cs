@@ -95,14 +95,14 @@ public sealed class JourneyServiceTests
         BookedOn = OpDay.AddDays(-3), ConfirmedOn = OpDay.AddDays(-2), BookingNo = 50001, Priority = 2,
     };
 
-    private static Task<JourneyDto> Build(Fake f, bool requireCore = true)
+    private static Task<JourneyDto> Build(Fake f, bool requireCore = true, DashboardOptions? dashboard = null)
     {
         if (requireCore && f.Core is null) f.Core = SampleCore();
         return new JourneyService(f, Options.Create(new JourneyOptions
         {
             AnesthesiaTypes = new Dictionary<int, string> { [1] = "General" },
             IdVerificationItemIds = [1], GeneralConsentIds = [3],
-        }), Options.Create(new DashboardOptions()), Options.Create(new PlanningOptions())).BuildAsync(1001, 1, Now, CancellationToken.None);
+        }), Options.Create(dashboard ?? new DashboardOptions()), Options.Create(new PlanningOptions())).BuildAsync(1001, 1, Now, CancellationToken.None);
     }
 
     [Fact]
@@ -518,6 +518,41 @@ public sealed class JourneyServiceTests
     }
 
     private static JourneyStep Step(JourneyDto j, string id) => j.Steps.Single(s => s.Id == id);
+
+    [Fact]
+    public async Task Surgery_longer_than_its_standard_or_time_is_flagged_past_the_tolerance()
+    {
+        // The sample surgery runs 09:10 to 11:20: 130 min. Tolerance: 20 min by default.
+        static JourneyCoreRow With(int? standard)
+        {
+            var c = SampleCore();
+            return new JourneyCoreRow
+            {
+                ReservationId = c.ReservationId, AdmissionRequestNo = c.AdmissionRequestNo, AdmissionNo = c.AdmissionNo, PatientType = c.PatientType,
+                PatientId = c.PatientId, PatientName = c.PatientName, OperationDate = c.OperationDate, TimeStart = c.TimeStart, TimeEnd = c.TimeEnd,
+                ActualStart = c.ActualStart, ActualEnd = c.ActualEnd, AnesthesiaStart = c.AnesthesiaStart, AnesthesiaEnd = c.AnesthesiaEnd,
+                SurgeonId = c.SurgeonId, Surgeon = c.Surgeon, Procedures = c.Procedures, StandardMinutes = standard,
+            };
+        }
+        static JourneyField Surgery(JourneyStep s) => s.Sections.Single(x => x.Title == "Durations").Fields.Single(x => x.Label == "Surgery");
+        static string? Standard(JourneyStep s) => s.Sections.Single(x => x.Title == "Durations").Fields.Single(x => x.Label == "Standard time").Value;
+
+        var over = Step(await Build(new Fake { Core = With(90) }), "or");
+        Assert.Equal(("130 min (40 min over standard)", "warn"), (Surgery(over).Value, Surgery(over).Tone));
+        Assert.Equal("90 min", Standard(over));
+        Assert.Contains("surgery 40 min over standard", over.What);
+
+        var within = Step(await Build(new Fake { Core = With(120) }), "or"); // 10 min over: within 20
+        Assert.Equal(("130 min", null), (Surgery(within).Value, Surgery(within).Tone));
+        Assert.DoesNotContain("over standard", within.What);
+
+        var strict = Step(await Build(new Fake { Core = With(120) }, dashboard: new DashboardOptions { OrStandardToleranceMinutes = 0 }), "or");
+        Assert.Equal("warn", Surgery(strict).Tone);
+
+        var none = Step(await Build(new Fake { Core = With(null) }), "or"); // HIS has no standard time: nothing to compare
+        Assert.Null(Surgery(none).Tone);
+        Assert.Null(Standard(none));
+    }
 
     [Fact]
     public async Task Unknown_reservation_is_not_found()

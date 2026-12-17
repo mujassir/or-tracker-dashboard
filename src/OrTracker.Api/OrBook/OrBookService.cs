@@ -10,15 +10,18 @@ public sealed record Theatre(int TheatreId, string Name, int Bookings);
 /// One reservation placed on the calendar. StartMinute / EndMinute: minutes after midnight of <see cref="Date"/> (planned times),
 /// null when HIS has no readable start time (listed apart, as "time not set"). An end past midnight is cut at 1440.
 /// Status: booked (not yet confirmed), confirmed, in-progress (surgery started, not ended), done, cancelled.
+/// StandardMinutes: the procedures' standard OR time (HIS's needed time); BookedMinutes: the booked slot; OverStandardMinutes: how far the
+/// slot passes the standard, when by more than the tolerance (Dashboard:OrStandardToleranceMinutes), else null.
 /// </summary>
 public sealed record Booking(
     int ReservationId, int TheatreId, DateTime Date, string? Start, string? End, int? StartMinute, int? EndMinute,
     string? ActualStart, string? ActualEnd, string Status, bool Emergency,
     int PatientId, string Mrn, string? PatientName, int? AgeYears, string? Sex, int AdmissionNo,
     int? SurgeonId, string? Surgeon, string? Anaesthetist, string? Anaesthesia, string? Asa, string? Procedures, string? Remarks,
-    DateTime? BookedOn, DateTime? ConfirmedOn);
+    DateTime? BookedOn, DateTime? ConfirmedOn, int? StandardMinutes, int? BookedMinutes, int? OverStandardMinutes);
 
-public sealed record OrBookView(string From, string To, IReadOnlyList<Theatre> Theatres, IReadOnlyList<Booking> Bookings);
+/// <summary>The OR book of a period: every room, and the bookings (all, or one doctor's when <see cref="Doctor"/> is set).</summary>
+public sealed record OrBookView(string From, string To, OrTracker.Api.Dashboard.DoctorRef? Doctor, IReadOnlyList<Theatre> Theatres, IReadOnlyList<Booking> Bookings);
 
 /// <summary>The OR book: every operating room and its reservations in a period, for the read-only calendar.</summary>
 public sealed class OrBookService(IOrBookQueries his, IOptions<JourneyOptions> journey, IOptions<DashboardOptions> dashboard)
@@ -29,12 +32,12 @@ public sealed class OrBookService(IOrBookQueries his, IOptions<JourneyOptions> j
     private readonly JourneyOptions _j = journey.Value;
     private readonly DashboardOptions _d = dashboard.Value;
 
-    public async Task<OrBookView> BuildAsync(DateOnly from, DateOnly to, DateTime now, CancellationToken ct)
+    public async Task<OrBookView> BuildAsync(DateOnly from, DateOnly to, DateTime now, CancellationToken ct, DoctorInfo? doctor = null)
     {
         var f = from.ToDateTime(TimeOnly.MinValue);
         var t = to.AddDays(1).ToDateTime(TimeOnly.MinValue);
         var theatres = his.TheatresAsync(f, t, ct);
-        var rows = await his.BookingsAsync(f, t, ct);
+        var rows = await his.BookingsAsync(f, t, doctor?.DoctorId, ct);
         var bookings = rows.Select(r => Map(r, now)).ToList();
         var counts = bookings.Where(b => b.Status != "cancelled").GroupBy(b => b.TheatreId).ToDictionary(g => g.Key, g => g.Count());
         var rooms = (await theatres)
@@ -43,7 +46,8 @@ public sealed class OrBookService(IOrBookQueries his, IOptions<JourneyOptions> j
         // A booking in a room the room list does not have (a room of another type): the room is shown all the same.
         foreach (var id in bookings.Select(b => b.TheatreId).Distinct().Where(id => rooms.All(r => r.TheatreId != id)).ToList())
             rooms.Add(new Theatre(id, $"OR {id}", counts.GetValueOrDefault(id)));
-        return new OrBookView(from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), rooms.OrderBy(r => r.TheatreId).ToList(), bookings);
+        var who = doctor is null ? null : new OrTracker.Api.Dashboard.DoctorRef(doctor.DoctorId, doctor.DoctorName);
+        return new OrBookView(from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), who, rooms.OrderBy(r => r.TheatreId).ToList(), bookings);
     }
 
     public static string StatusOf(OrBookingRow r)
@@ -68,6 +72,8 @@ public sealed class OrBookService(IOrBookQueries his, IOptions<JourneyOptions> j
             if (em <= sm) em = 1440;                               // past midnight
             endMin = Math.Min(em, 1440);
         }
+        var booked = HisTime.Minutes(HisTime.Span(r.OperationDate, r.TimeStart, r.TimeEnd));
+        var standard = r.StandardMinutes is > 0 ? r.StandardMinutes : null;
         var age = r.DateOfBirth is { } dob ? (int?)Math.Max(0, (int)((now.Date - dob.Date).TotalDays / 365.25)) : null;
         return new Booking(
             r.ReservationId, r.TheatreId, r.OperationDate.Date, HisTime.Text(r.TimeStart), HisTime.Text(r.TimeEnd), startMin, endMin,
@@ -75,7 +81,8 @@ public sealed class OrBookService(IOrBookQueries his, IOptions<JourneyOptions> j
             r.PatientId, r.PatientId.ToString(CultureInfo.InvariantCulture), Tidy(r.PatientName), age,
             r.Gender switch { 1 => "Male", 2 => "Female", _ => null }, r.AdmissionNo,
             r.SurgeonId, Tidy(r.Surgeon), Tidy(r.Anaesthetist), Anaesthesia(r.AnesthesiaType), Tidy(r.Asa), Lines(r.Procedures),
-            HisText.Plain(r.Remarks), r.BookedOn, r.ConfirmedOn);
+            HisText.Plain(r.Remarks), r.BookedOn, r.ConfirmedOn,
+            standard, booked, ProcedureStandardTime.Over(booked, standard, _d.OrStandardToleranceMinutes));
     }
 
     private string? Anaesthesia(int? type) =>

@@ -47,6 +47,8 @@ FUNCTIONS = [
     "fn_IsOTReservationDone",
     "fn_IsSurgeryDone",
     "fn_LAB_GetSpecimenNameofTest",
+    # A procedure's standard (needed) OR time: the speciality's, else the procedure's (HIS_DoctorSpecialityProcedureMapping, HIS_Procedure)
+    "fn_HIS_GetProcedureSpecialityNeedTime",
 ]
 
 # Tables the app reads with its own SQL (where no procedure exists).

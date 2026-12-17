@@ -31,6 +31,8 @@ public sealed class JourneyCoreRow
     public int? AnaesthetistId { get; init; }
     public string? Anaesthetist { get; init; }
     public string? Procedures { get; init; }
+    /// <summary>The procedures' standard OR time, minutes (<see cref="ProcedureStandardTime"/>); null when HIS has none.</summary>
+    public int? StandardMinutes { get; init; }
     public DateTime? BookedOn { get; init; }
     public string? BookedByName { get; init; }
     public DateTime? ConfirmedOn { get; init; }
@@ -511,6 +513,7 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
     public async Task<JourneyCoreRow?> CoreAsync(int doctorId, int reservationId, CancellationToken ct)
     {
         var procedures = SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
+        var standard = ProcedureStandardTime.Minutes(his.Options, "o.OTReservationID", "o.PrimaryDoctorID");
         var sql = MyPatients.Cte("o.OTReservationID = @ReservationId") + $$"""
 
             SELECT o.OTReservationID AS ReservationId, o.AdmissionRequestNo, o.AdmissionNo, o.PatientType, o.PatientID AS PatientId,
@@ -521,7 +524,7 @@ public sealed class JourneyQueries(HisDb his) : IJourneyQueries
                    o.AnesthesiaType, o.ASA AS Asa, b.SurgeryPriority AS Priority, o.Status, ot.Description AS Theatre,
                    o.PrimaryDoctorID AS SurgeonId, d.DoctorName AS Surgeon,
                    an.DoctorID AS AnaesthetistId, an.DoctorName AS Anaesthetist,
-                   {{procedures}} AS Procedures,
+                   {{procedures}} AS Procedures, {{standard}} AS StandardMinutes,
                    o.BookedOn, dbo.fn_GetMemberName(@SetupId, o.BookedBy, 0) AS BookedByName,
                    o.ConfirmedOn, dbo.fn_GetMemberName(@SetupId, o.ConfirmedBy, 0) AS ConfirmedByName,
                    o.RescheduledOn, dbo.fn_GetMemberName(@SetupId, o.RescheduledBy, 0) AS RescheduledByName,

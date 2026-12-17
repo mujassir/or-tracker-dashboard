@@ -136,7 +136,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
                 PreOpAntibiotic(antibioticT.Result, surgeryStart, core.OperationDate, _o.AntibioticWindowMinutes),
                 PreOpAntibioticEvent(antibioticT.Result, core.OperationDate)),
             StepOperationRoom(
-                StepIntraOp(core, times, typeLabel, techT.Result, intraT.Result, nurseT.Result, specT.Result, implantT.Result, postAnT.Result, admT.Result, noteT.Result),
+                StepIntraOp(core, times, typeLabel, techT.Result, intraT.Result, nurseT.Result, specT.Result, implantT.Result, postAnT.Result, admT.Result, noteT.Result,
+                    _dash.OrStandardToleranceMinutes),
                 StepRecovery(times, aldreteT.Result, roundsT.Result, medsT.Result, airwayT.Result, noteT.Result, postVitals)),
             StepWardHandover(noteT.Result, opT.Result, medsT.Result, postAnT.Result, times),
             StepVitals("postop-vitals", postVitals) with { AfterSurgery = true },
@@ -744,13 +745,18 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
     /// </summary>
     private static JourneyStep StepIntraOp(JourneyCoreRow core, OrTimes t, string? typeLabel, AnestheticTechniqueRow? tech,
         IReadOnlyList<IntraOpReadingRow> intra, NursingOpReportRow? nursing, IReadOnlyList<SpecimenRow> specimens, IReadOnlyList<ImplantRow> implants,
-        PostOpAnesthNoteRow? post, AdmissionDetailRow? adm, RecoveryNoteRow? note)
+        PostOpAnesthNoteRow? post, AdmissionDetailRow? adm, RecoveryNoteRow? note, int tolerance)
     {
         const string id = OrId;
         var (status, text) = OrFlow.IntraOp(t.RoomIn, t.AnaesthesiaStart, t.SurgeryStart, t.SurgeryEnd, t.AnaesthesiaEnd, t.RoomOut);
         var warnings = OrFlow.IntraOpWarnings(("Room time in", t.RoomIn), ("Anaesthesia start", t.AnaesthesiaStart), ("Surgery start", t.SurgeryStart),
             ("Surgery end", t.SurgeryEnd), ("Anaesthesia end", t.AnaesthesiaEnd), ("Room time out", t.RoomOut));
         static string? Mins(DateTime? a, DateTime? b) => a is { } x && b is { } y && y >= x ? $"{(int)(y - x).TotalMinutes} min" : null;
+        // Surgery time (start to end) against the procedures' standard OR time: over it by more than the tolerance is flagged.
+        var surgeryMinutes = t.SurgeryStart is { } ss && t.SurgeryEnd is { } se && se >= ss ? (int?)(int)(se - ss).TotalMinutes : null;
+        var standard = core.StandardMinutes is > 0 ? core.StandardMinutes : null;
+        var over = ProcedureStandardTime.Over(surgeryMinutes, standard, tolerance);
+        var overText = over is { } o ? $"{o} min over standard" : null;
         var destination = adm?.InIcu == true ? "Critical area (ICU)" : t.RoomOut is not null || note is not null ? "Recovery room" : null;
 
         var sections = new List<JourneySection>
@@ -766,7 +772,10 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
             new("Durations",
             [
                 F("In the OR (room in to out)", Mins(t.RoomIn, t.RoomOut)), F("Anaesthesia", Mins(t.AnaesthesiaStart, t.AnaesthesiaEnd)),
-                F("Surgery", Mins(t.SurgeryStart, t.SurgeryEnd)), F("Anaesthesia to incision", Mins(t.AnaesthesiaStart, t.SurgeryStart)),
+                F("Surgery", Mins(t.SurgeryStart, t.SurgeryEnd) is { } sm0 && overText is not null ? $"{sm0} ({overText})" : Mins(t.SurgeryStart, t.SurgeryEnd))
+                    with { Tone = overText is null ? null : "warn" },
+                F("Standard time", standard is { } st ? $"{st} min" : null),
+                F("Anaesthesia to incision", Mins(t.AnaesthesiaStart, t.SurgeryStart)),
                 F("Room in to incision", Mins(t.RoomIn, t.SurgeryStart)),
                 F("Planned", HisTime.Text(core.TimeStart) is { } plannedStart ? $"{plannedStart}–{HisTime.Text(core.TimeEnd) ?? "—"}" : null),
             ]),
@@ -790,7 +799,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var step = status switch
         {
             OrFlow.Done => Done(id, t.RoomOut ?? t.SurgeryEnd, core.Surgeon,
-                Join(text + late, Mins(t.RoomIn, t.RoomOut) is { } room ? $"{room} in the OR" : Mins(t.SurgeryStart, t.SurgeryEnd) is { } sm ? $"surgery {sm}" : null), sections),
+                Join(Join(text + late, Mins(t.RoomIn, t.RoomOut) is { } room ? $"{room} in the OR" : Mins(t.SurgeryStart, t.SurgeryEnd) is { } sm ? $"surgery {sm}" : null),
+                    overText is null ? null : $"surgery {overText}"), sections),
             OrFlow.Pending => Pending(id, t.SurgeryStart ?? t.AnaesthesiaStart ?? t.RoomIn, core.Surgeon, text, sections),
             _ => Missing(id),
         };

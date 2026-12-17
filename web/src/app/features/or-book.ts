@@ -1,5 +1,5 @@
-import { Component, computed, DestroyRef, effect, inject, signal, untracked } from '@angular/core';
-import { Router } from '@angular/router';
+import { Component, computed, DestroyRef, effect, ElementRef, inject, signal, untracked, viewChild } from '@angular/core';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
@@ -17,12 +17,14 @@ export interface OrBooking {
   sex: string | null; admissionNo: number; surgeonId: number | null; surgeon: string | null; anaesthetist: string | null;
   anaesthesia: string | null; asa: string | null; procedures: string | null; remarks: string | null;
   bookedOn: string | null; confirmedOn: string | null;
+  /** The procedures' standard OR time, the booked slot, and how far the slot passes the standard (beyond the tolerance). */
+  standardMinutes: number | null; bookedMinutes: number | null; overStandardMinutes: number | null;
 }
-export interface OrBookData { from: string; to: string; theatres: OrTheatre[]; bookings: OrBooking[]; }
+export interface OrBookData { from: string; to: string; doctor: { doctorId: number; name: string } | null; theatres: OrTheatre[]; bookings: OrBooking[]; }
 
 type Mode = 'day' | 'week';
 /** What the page showed, to come back to it. */
-interface OrBookViewState { mode: Mode; anchor: string; theatre: number | null; hideCancelled: boolean; }
+interface OrBookViewState { mode: Mode; anchor: string; picked: number[]; hideCancelled: boolean; }
 
 /** A booking laid out in a time-grid column: lane and lane count side by side where bookings overlap. */
 interface Placed { b: OrBooking; top: number; height: number; lane: number; lanes: number; }
@@ -45,16 +47,23 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
  */
 @Component({
   selector: 'v-or-book',
-  imports: [Icon],
-  host: { '(document:keydown.escape)': 'selected.set(null)' },
+  imports: [Icon, RouterLink],
+  host: { '(document:keydown.escape)': 'selected.set(null); roomMenu.set(false)', '(document:click)': 'closeRoomMenu($event)' },
   template: `
     <div class="head">
       <div>
         <h1>OR Book</h1>
-        <p class="muted">Every operating room's bookings from HIS. View only: bookings are made and changed in HIS.</p>
+        @if (mine()) {
+          @if (viewing.doctor(); as v) { <p class="muted">Bookings of <strong>{{ v.name }}</strong> in every operating room, from HIS. View only: bookings are made and changed in HIS.</p> }
+        } @else {
+          <p class="muted">Every operating room's bookings from HIS. View only: bookings are made and changed in HIS.</p>
+        }
       </div>
     </div>
 
+    @if (mine() && !viewing.doctor()) {
+      <div class="card"><p class="notice warn">Pick a doctor on the <a routerLink="/doctors">Doctors</a> page first.</p></div>
+    } @else {
     <div class="card toolbar">
       <div class="tabs" role="tablist" aria-label="Calendar view">
         <button type="button" role="tab" [class.active]="mode() === 'day'" [attr.aria-selected]="mode() === 'day'" (click)="mode.set('day')">Day</button>
@@ -69,12 +78,22 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
         <input type="date" [value]="anchor()" (change)="goTo($any($event.target).value)" /></label>
       <strong class="range">{{ rangeLabel() }}</strong>
       <span class="spacer"></span>
-      <label class="room">Room
-        <select [value]="theatre() ?? ''" (change)="setTheatre($any($event.target).value)">
-          <option value="">All ORs</option>
-          @for (t of data()?.theatres ?? []; track t.theatreId) { <option [value]="t.theatreId" [selected]="theatre() === t.theatreId">{{ t.name }}</option> }
-        </select>
-      </label>
+      <!-- Rooms: all, one or several. None ticked is all. -->
+      <div class="room" #roomPicker>
+        <span aria-hidden="true">Rooms</span>
+        <button type="button" class="btn room-btn" [attr.aria-label]="'Rooms: ' + roomLabel()" aria-haspopup="true" [attr.aria-expanded]="roomMenu()"
+                (click)="roomMenu.set(!roomMenu())">
+          <span>{{ roomLabel() }}</span><v-icon name="chevron" [size]="14" />
+        </button>
+        @if (roomMenu()) {
+          <div class="room-menu" role="group" aria-label="Rooms to show">
+            <label class="opt all"><input type="checkbox" [checked]="allRooms()" (change)="pickAll($any($event.target))" /> All ORs</label>
+            @for (t of data()?.theatres ?? []; track t.theatreId) {
+              <label class="opt"><input type="checkbox" [checked]="picked().includes(t.theatreId)" (change)="toggleRoom(t.theatreId, $any($event.target))" /> {{ t.name }}</label>
+            }
+          </div>
+        }
+      </div>
       <label class="check"><input type="checkbox" [checked]="hideCancelled()" (change)="hideCancelled.set($any($event.target).checked)" /> Hide cancelled</label>
       @if (busy()) { <span class="faint" role="status">Loading…</span> }
     </div>
@@ -89,6 +108,7 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
         <ul class="legend" aria-label="Legend">
           @for (s of statuses; track s) { <li><span class="sw" [class]="'s-' + s"></span>{{ label(s) }}</li> }
           <li><span class="sw emerg"></span>Emergency</li>
+          <li><span class="ovr in-legend"><v-icon name="clock" [size]="11" [stroke]="2.4" /></span>Booked over standard time</li>
         </ul>
       </div>
 
@@ -114,6 +134,7 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
                           <span class="t">{{ b.start ?? 'No time' }}{{ b.end ? '–' + b.end : '' }}</span>
                           <span class="p">{{ b.patientName ?? 'MRN ' + b.mrn }}</span>
                           <span class="x">{{ firstProcedure(b) }}</span>
+                          @if (b.overStandardMinutes) { <span class="ovr" [attr.title]="overText(b)"><v-icon name="clock" [size]="11" [stroke]="2.4" /></span> }
                         </button>
                       } @empty { <span class="none">—</span> }
                     </td>
@@ -150,22 +171,30 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
               <div class="lane" [class.today]="c.today" [style.height.px]="gridHeight()" [style.--hour.px]="pxPerHour">
                 @if (c.today && nowTop() !== null) { <div class="now" [style.top.px]="nowTop()" aria-hidden="true"></div> }
                 @for (p of c.placed; track p.b.reservationId) {
-                  <button type="button" class="blk" [class]="'blk s-' + p.b.status" [class.emerg]="p.b.emergency" [class.short]="p.height < 44"
+                  <button type="button" class="blk" [class]="'blk s-' + p.b.status" [class.emerg]="p.b.emergency" [class.short]="mode() !== 'day' && p.height < 44"
                     [style.top.px]="p.top" [style.height.px]="p.height"
                     [style.left]="'calc(' + (100 / p.lanes) * p.lane + '% + 2px)'" [style.width]="'calc(' + 100 / p.lanes + '% - 4px)'"
                     (click)="selected.set(p.b)" [attr.aria-label]="aria(p.b)">
-                    <span class="t">{{ p.b.start }}–{{ p.b.end ?? '?' }}@if (p.b.emergency) { <em>Emergency</em> }</span>
-                    <span class="p">{{ p.b.patientName ?? 'MRN ' + p.b.mrn }}</span>
-                    <span class="x">{{ firstProcedure(p.b) }}</span>
-                    <span class="d">{{ p.b.surgeon }}</span>
+                    @if (mode() === 'day') {
+                      <!-- Day view: the surgeon, then the procedure; the rest is in the details. -->
+                      <span class="doc" [attr.title]="p.b.surgeon">{{ p.b.surgeon ?? 'No surgeon' }}</span>
+                      <span class="x" [attr.title]="firstProcedure(p.b)">{{ firstProcedure(p.b) }}</span>
+                    } @else {
+                      <span class="t">{{ p.b.start }}–{{ p.b.end ?? '?' }}@if (p.b.emergency) { <em>Emergency</em> }</span>
+                      <span class="p">{{ p.b.patientName ?? 'MRN ' + p.b.mrn }}</span>
+                      <span class="x">{{ firstProcedure(p.b) }}</span>
+                      <span class="d">{{ p.b.surgeon }}</span>
+                    }
+                    @if (p.b.overStandardMinutes) { <span class="ovr" [attr.title]="overText(p.b)"><v-icon name="clock" [size]="11" [stroke]="2.4" /></span> }
                   </button>
                 }
               </div>
             }
           </div>
-          @if (shown().length === 0) { <p class="muted empty">No bookings in this {{ mode() }}{{ theatre() ? ' for this room' : '' }}.</p> }
+          @if (shown().length === 0) { <p class="muted empty">No bookings{{ mine() ? ' of ' + (viewing.doctor()?.name ?? 'this doctor') : '' }} in this {{ mode() }}{{ picked().length === 1 ? ' for this room' : picked().length > 1 ? ' for these rooms' : '' }}.</p> }
         </div>
       }
+    }
     }
 
     @if (selected(); as b) {
@@ -184,6 +213,11 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
           <dt>Room</dt><dd>{{ roomName(b.theatreId) }}</dd>
           <dt>Date</dt><dd>{{ fmtDate(b.date, true) }}</dd>
           <dt>Planned</dt><dd>{{ b.start ?? 'No time set' }}{{ b.end ? ' – ' + b.end : '' }}{{ duration(b) }}</dd>
+          @if (b.standardMinutes) {
+            <dt>Standard time</dt>
+            <dd [class.over-t]="b.overStandardMinutes">{{ b.standardMinutes }} min
+              @if (b.overStandardMinutes) { · <strong>booked {{ b.overStandardMinutes }} min over</strong> }</dd>
+          }
           @if (b.actualStart || b.actualEnd) { <dt>Actual surgery</dt><dd>{{ b.actualStart ?? '?' }} – {{ b.actualEnd ?? 'ongoing' }}</dd> }
           <dt>Procedures</dt><dd class="pre">{{ b.procedures ?? '—' }}</dd>
           <dt>Surgeon</dt><dd>{{ b.surgeon ?? '—' }}</dd>
@@ -194,9 +228,9 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
           <dt>Confirmed</dt><dd>{{ b.confirmedOn ? fmtDateTime(b.confirmedOn) : 'Not yet' }}</dd>
           @if (b.remarks) { <dt>Remarks</dt><dd class="pre">{{ b.remarks }}</dd> }
         </dl>
-        @if (b.surgeonId) {
+        @if (mine() || b.surgeonId) {
           <button class="btn primary" type="button" (click)="openJourney(b)">Open journey <v-icon name="arrow-right" [size]="16" /></button>
-          <p class="faint small">Opens as {{ b.surgeon ?? 'the surgeon' }}, the primary surgeon.</p>
+          @if (!mine()) { <p class="faint small">Opens as {{ b.surgeon ?? 'the surgeon' }}, the primary surgeon.</p> }
         }
       </aside>
     }
@@ -211,8 +245,13 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
     .date { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); }
     .date input { min-height: 32px; padding: 2px 6px; font-size: 13px; }
     .range { font-size: 15px; }
-    .room { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); font-weight: 550; }
-    .room select { min-height: 32px; min-width: 140px; }
+    .room { position: relative; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); font-weight: 550; }
+    .room-btn { min-height: 32px; min-width: 150px; justify-content: space-between; gap: 8px; }
+    .room-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; min-width: 200px; padding: 6px; background: var(--surface-solid);
+      border: 1px solid var(--border-strong); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); }
+    .room-menu .opt { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; color: var(--text); font-weight: 500; flex: 1; }
+    .room-menu .opt:hover { background: var(--surface-hover); }
+    .room-menu .opt.all { border-bottom: 1px solid var(--border); border-radius: 6px 6px 0 0; margin-bottom: 4px; font-weight: 650; }
     .check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
     .spacer { flex: 1; }
 
@@ -259,7 +298,16 @@ function sundayOf(d: Date): Date { return addDays(d, -d.getDay()); }
     .blk .x, .blk .d { color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .blk.short { flex-direction: row; flex-wrap: wrap; column-gap: 6px; padding-top: 2px; padding-bottom: 2px; }
     .blk.short .x, .blk.short .d { display: none; }
+    /* Day view: the surgeon on top of each booking. */
+    .blk .doc { font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .emerg { box-shadow: inset 0 0 0 1px var(--bad); }
+    /* Booked longer than the procedures' standard OR time: an amber clock in the corner. */
+    .ovr { position: absolute; top: 3px; right: 3px; display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px;
+      border-radius: 50%; background: var(--warn); color: var(--on-warn); }
+    .ovr.in-legend { position: static; width: 15px; height: 15px; }
+    .blk:has(.ovr) .doc, .blk:has(.ovr) .t, .chipb:has(.ovr) .t { padding-right: 18px; }
+    .chipb { position: relative; }
+    .drawer .over-t { color: var(--warn); }
     .empty { padding: 12px 16px; margin: 0; border-top: 1px solid var(--border); }
 
     /* Week board: rooms by days */
@@ -303,7 +351,12 @@ export class OrBookPage {
   private api = inject(Api);
   private router = inject(Router);
   private cache = inject(PageCache);
-  private viewing = inject(Viewing);
+  viewing = inject(Viewing);
+  /** The doctor's OR Book (a Doctor page, route data scope 'doctor'): the viewed doctor's bookings only. Else every booking. */
+  readonly mine = signal(inject(ActivatedRoute).snapshot.data['scope'] === 'doctor').asReadonly();
+  private doctorId = computed(() => (this.mine() ? this.viewing.doctor()?.doctorId ?? null : null));
+  /** Each OR Book keeps its own view. */
+  private viewKey = this.mine() ? 'doctor-or-book' : 'or-book';
   private static readonly FRESH_MS = 60_000;
 
   readonly statuses: BookingStatus[] = ['booked', 'confirmed', 'in-progress', 'done', 'cancelled'];
@@ -313,7 +366,16 @@ export class OrBookPage {
 
   mode = signal<Mode>('day');
   anchor = signal(iso(new Date()));
-  theatre = signal<number | null>(null);
+  /** The rooms picked; none is every room. */
+  picked = signal<number[]>([]);
+  roomMenu = signal(false);
+  private roomPicker = viewChild<ElementRef<HTMLElement>>('roomPicker');
+  roomLabel = computed(() => {
+    const p = this.picked(), all = this.data()?.theatres ?? [];
+    if (p.length === 0 || p.length >= all.length) return 'All ORs';
+    if (p.length === 1) return all.find(t => t.theatreId === p[0])?.name ?? `OR ${p[0]}`;
+    return `${p.length} ORs`;
+  });
   hideCancelled = signal(false);
   busy = signal(false);
   error = signal<string | null>(null);
@@ -341,16 +403,16 @@ export class OrBookPage {
       : `${f.getDate()} ${M(f)} – ${t.getDate()} ${M(t)} ${t.getFullYear()}`;
   });
 
-  /** Bookings in view: the room picked, cancelled ones unless hidden. */
+  /** Bookings in view: the rooms picked, cancelled ones unless hidden. */
   shown = computed(() => {
-    const d = this.data(), room = this.theatre(), hide = this.hideCancelled();
-    return (d?.bookings ?? []).filter(b => (room === null || b.theatreId === room) && !(hide && b.status === 'cancelled'));
+    const d = this.data(), p = this.picked(), hide = this.hideCancelled();
+    return (d?.bookings ?? []).filter(b => (p.length === 0 || p.includes(b.theatreId)) && !(hide && b.status === 'cancelled'));
   });
   cancelledCount = computed(() => this.shown().filter(b => b.status === 'cancelled').length);
 
   private rooms = computed(() => {
-    const all = this.data()?.theatres ?? [], room = this.theatre();
-    return room === null ? all : all.filter(t => t.theatreId === room);
+    const all = this.data()?.theatres ?? [], p = this.picked();
+    return p.length === 0 ? all : all.filter(t => p.includes(t.theatreId));
   });
 
   days = computed(() => {
@@ -363,7 +425,7 @@ export class OrBookPage {
 
   /** Week with all rooms: a board, rooms down and days across. Null for the time grid. */
   board = computed(() => {
-    if (this.mode() !== 'week' || this.theatre() !== null) return null;
+    if (this.mode() !== 'week' || (this.picked().length === 1 && !this.allRooms())) return null; // one room's week: the time grid
     const days = this.days(), list = this.shown();
     return this.rooms().map(theatre => ({
       theatre,
@@ -400,21 +462,22 @@ export class OrBookPage {
   });
 
   constructor() {
-    const v = this.cache.view<OrBookViewState>('or-book');
-    if (v) { this.mode.set(v.mode); this.anchor.set(v.anchor); this.theatre.set(v.theatre); this.hideCancelled.set(v.hideCancelled); }
+    const v = this.cache.view<OrBookViewState>(this.viewKey);
+    if (v) { this.mode.set(v.mode); this.anchor.set(v.anchor); this.picked.set(v.picked ?? []); this.hideCancelled.set(v.hideCancelled); }
     effect(() => {
-      const view: OrBookViewState = { mode: this.mode(), anchor: this.anchor(), theatre: this.theatre(), hideCancelled: this.hideCancelled() };
-      untracked(() => this.cache.keepView('or-book', view));
+      const view: OrBookViewState = { mode: this.mode(), anchor: this.anchor(), picked: this.picked(), hideCancelled: this.hideCancelled() };
+      untracked(() => this.cache.keepView(this.viewKey, view));
     });
-    effect(() => { this.range(); untracked(() => void this.load()); });
+    effect(() => { this.range(); this.doctorId(); untracked(() => void this.load()); });
     const timer = setInterval(() => this.now.set(new Date()), 60_000);
     inject(DestroyRef).onDestroy(() => clearInterval(timer));
   }
 
   async load(): Promise<void> {
     const seq = ++this.seq;
-    const params = this.range();
-    const key = `or-book|${params.from}|${params.to}`;
+    if (this.mine() && this.doctorId() === null) { this.data.set(null); this.busy.set(false); return; }
+    const params = { ...this.range(), doctorId: this.doctorId() };
+    const key = `or-book|${params.from}|${params.to}|${params.doctorId ?? 'all'}`;
     const kept = this.cache.get<OrBookData>(key, OrBookPage.FRESH_MS);
     this.error.set(null);
     if (kept) this.data.set(kept.data);
@@ -451,9 +514,25 @@ export class OrBookPage {
   step(n: number): void { this.anchor.set(iso(addDays(parseDay(this.anchor()), this.mode() === 'day' ? n : 7 * n))); }
   goToday(): void { this.anchor.set(iso(new Date())); }
   goTo(v: string): void { if (/^\d{4}-\d{2}-\d{2}$/.test(v)) this.anchor.set(v); }
-  setTheatre(v: string): void { this.theatre.set(v === '' ? null : Number(v)); }
-  /** From the week board: that room's week as a time grid. */
-  openRoom(id: number): void { this.theatre.set(id); }
+  /** Every room in view: none ticked (All ORs), or each one ticked. */
+  allRooms = computed(() => { const n = this.picked().length; return n === 0 || n >= (this.data()?.theatres.length ?? 0); });
+  /** All ORs: the room ticks cleared. Unticking it changes nothing (there is no "no room"), so its box stays ticked. */
+  pickAll(box: HTMLInputElement): void { this.picked.set([]); box.checked = true; }
+  /**
+   * Ticks or unticks a room, building the selection one by one: ticking every room keeps them all ticked (and is all);
+   * unticking the last one is All ORs. The box is set to the outcome afterwards, as the click changes it before Angular does.
+   */
+  toggleRoom(id: number, box: HTMLInputElement): void {
+    const p = this.picked(), all = (this.data()?.theatres ?? []).map(t => t.theatreId);
+    const next = p.includes(id) ? p.filter(x => x !== id) : [...p, id];
+    this.picked.set(all.filter(x => next.includes(x)));
+    box.checked = this.picked().includes(id);
+  }
+  closeRoomMenu(e: MouseEvent): void {
+    if (this.roomMenu() && !this.roomPicker()?.nativeElement.contains(e.target as Node)) this.roomMenu.set(false);
+  }
+  /** That room alone (from the week board: its week as a time grid). */
+  openRoom(id: number): void { this.picked.set([id]); this.roomMenu.set(false); }
 
   label(s: BookingStatus): string { return STATUS_LABEL[s]; }
   chipClass(s: BookingStatus): string { return s === 'done' ? 'good' : s === 'in-progress' ? 'warn' : s === 'cancelled' ? '' : 'info'; }
@@ -467,15 +546,21 @@ export class OrBookPage {
   duration(b: OrBooking): string {
     return b.startMinute !== null && b.endMinute !== null ? ` (${fmtMinutes(b.endMinute - b.startMinute)})` : '';
   }
+  overText(b: OrBooking): string {
+    return `Booked ${b.bookedMinutes} min, standard ${b.standardMinutes} min: ${b.overStandardMinutes} min over`;
+  }
   aria(b: OrBooking): string {
     return `${this.label(b.status)}${b.emergency ? ', emergency' : ''}: ${b.start ?? 'no time'}${b.end ? ' to ' + b.end : ''}, `
-      + `${b.patientName ?? 'MRN ' + b.mrn}, ${this.firstProcedure(b)}, ${this.roomName(b.theatreId)}`;
+      + `${b.patientName ?? 'MRN ' + b.mrn}, ${this.firstProcedure(b)}, ${b.surgeon ?? 'no surgeon'}, ${this.roomName(b.theatreId)}`
+      + (b.overStandardMinutes ? `, booked ${b.overStandardMinutes} minutes over standard time` : '');
   }
 
-  /** The journey is a doctor's view: it opens as the booking's primary surgeon. */
+  /** The journey is a doctor's view: from the doctor's OR Book, as that doctor; from the admin's, as the booking's primary surgeon. */
   openJourney(b: OrBooking): void {
-    if (!b.surgeonId) return;
-    this.viewing.set({ doctorId: b.surgeonId, name: b.surgeon ?? `Doctor ${b.surgeonId}` });
+    if (!this.mine()) {
+      if (!b.surgeonId) return;
+      this.viewing.set({ doctorId: b.surgeonId, name: b.surgeon ?? `Doctor ${b.surgeonId}` });
+    }
     this.selected.set(null);
     void this.router.navigate(['/journey'], { queryParams: { reservation: b.reservationId, patient: b.patientId, admission: b.admissionNo } });
   }

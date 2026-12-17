@@ -32,6 +32,8 @@ public sealed class OrBookingRow
     public string? Asa { get; init; }
     public bool Emergency { get; init; }
     public string? Procedures { get; init; }
+    /// <summary>The procedures' standard OR time, minutes (<see cref="ProcedureStandardTime"/>); null when HIS has none.</summary>
+    public int? StandardMinutes { get; init; }
     public string? Remarks { get; init; }
     public DateTime? BookedOn { get; init; }
     public DateTime? ConfirmedOn { get; init; }
@@ -40,7 +42,8 @@ public sealed class OrBookingRow
 public interface IOrBookQueries
 {
     Task<IReadOnlyList<TheatreRow>> TheatresAsync(DateTime from, DateTime to, CancellationToken ct);
-    Task<IReadOnlyList<OrBookingRow>> BookingsAsync(DateTime from, DateTime to, CancellationToken ct);
+    /// <summary>The reservations in the period; with a doctor, only that doctor's (<see cref="MyPatients"/>).</summary>
+    Task<IReadOnlyList<OrBookingRow>> BookingsAsync(DateTime from, DateTime to, int? doctorId, CancellationToken ct);
 }
 
 /// <summary>
@@ -66,10 +69,15 @@ public sealed class OrBookQueries(HisDb his) : IOrBookQueries
         return his.QueryAsync<TheatreRow>(sql, new { his.SetupId, his.ProjectId, From = from, To = to }, ct);
     }
 
-    public Task<IReadOnlyList<OrBookingRow>> BookingsAsync(DateTime from, DateTime to, CancellationToken ct)
+    public Task<IReadOnlyList<OrBookingRow>> BookingsAsync(DateTime from, DateTime to, int? doctorId, CancellationToken ct)
     {
         var procedures = SurgicalProcedures.Lines(his.Options, "o.OTReservationID");
+        var standard = ProcedureStandardTime.Minutes(his.Options, "o.OTReservationID", "o.PrimaryDoctorID");
+        // A doctor's book: their reservations only, by the rule every doctor screen uses.
+        var mine = doctorId is null ? "" : MyPatients.Cte("o.OperationDate >= @From AND o.OperationDate < @To");
+        var onlyMine = doctorId is null ? "" : "AND o.OTReservationID IN (SELECT OTReservationID FROM mine)";
         var sql = $$"""
+            {{mine}}
             SELECT TOP 3000
                    o.OTReservationID AS ReservationId, o.OTID AS TheatreId, o.OperationDate, o.TimeStart, o.TimeEnd,
                    o.ActualSugeryStartTime AS ActualStart, o.ActualSurgeryEndTime AS ActualEnd, o.Status, o.ReservationStatus,
@@ -79,7 +87,7 @@ public sealed class OrBookQueries(HisDb his) : IOrBookQueries
                    o.PrimaryDoctorID AS SurgeonId, d.DoctorName AS Surgeon, an.DoctorName AS Anaesthetist,
                    o.AnesthesiaType, o.ASA AS Asa,
                    CAST(CASE WHEN b.SurgeryPriority = 1 THEN 1 ELSE 0 END AS bit) AS Emergency,
-                   {{procedures}} AS Procedures,
+                   {{procedures}} AS Procedures, {{standard}} AS StandardMinutes,
                    NULLIF(LTRIM(RTRIM(o.Remarks)), '') AS Remarks, o.BookedOn, o.ConfirmedOn
             FROM dbo.INP_OTReservation o WITH (NOLOCK)
             LEFT JOIN dbo.HIS_Patient p WITH (NOLOCK)
@@ -99,8 +107,9 @@ public sealed class OrBookQueries(HisDb his) : IOrBookQueries
             WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId
               AND o.OperationDate >= @From AND o.OperationDate < @To
               AND ISNULL(o.OTID, 0) NOT IN (0, 999) AND ISNULL(o.Status, 0) <> 5
+              {{onlyMine}}
             ORDER BY o.OperationDate, o.OTID, o.TimeStart, o.OTReservationID;
             """;
-        return his.QueryAsync<OrBookingRow>(sql, new { his.SetupId, his.ProjectId, From = from, To = to }, ct);
+        return his.QueryAsync<OrBookingRow>(sql, new { his.SetupId, his.ProjectId, From = from, To = to, DoctorId = doctorId ?? 0 }, ct);
     }
 }

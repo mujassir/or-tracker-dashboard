@@ -151,6 +151,11 @@ PROCEDURES = [
 PROCEDURE_CATEGORIES = {"02": "Laboratory", "03": "Radiology", "05": "Procedures", "07": "Surgical Operations"}
 # Items booked with a surgery that are not surgical procedures: the app leaves them out of the procedure lists.
 OTHER_PROCEDURES = [("050101", "General anaesthesia", "05"), ("030901", "Intra-operative X-ray", "03")]
+# Standard (needed) OR time of each surgical procedure, minutes (HIS_Procedure.ProcedureTime), and a speciality's own time for a
+# procedure (HIS_DoctorSpecialityProcedureMapping.ProcedureNeededTime): orthopaedics does a knee replacement in 120, not 150.
+PROCEDURE_MINUTES = {"030101": 90, "030102": 60, "030103": 60, "030201": 150, "030202": 60, "030301": 60, "030302": 120,
+                     "030401": 45, "030402": 60, "030501": 60, "030502": 60}
+SPECIALITY_PROCEDURE_MINUTES = [(2, "030201", 120)]
 RAD_PROCEDURES = [("031001", "Chest X-ray (PA view)"), ("031002", "Ultrasound abdomen"), ("031003", "ECG-gated CT chest")]   # pre-op radiology
 INSURERS = [(301, "Gulf Health Insurance"), (302, "Medicare Plus Co-op"), (303, "Unity Care Assurance")]   # made up
 APPROVAL_STATUSES = [(7, "In process"), (67, "Submitted"), (59, "Further details requested"), (9, "Approved"), (8, "Partially approved"),
@@ -254,7 +259,10 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
         add("HIS_ProcedureCategory", CategoryID=cat, CategoryDescription=name, CategoryDescriptionN=name, Alias=name[:30])
     for pid, name, spec in PROCEDURES:
         add("HIS_Procedure", ProcedureID=pid, ProcedureName=name, ProcedureNameN=name, CategoryID="07", GroupID=spec, SubGroupID=1,
-            Price=5000, IsInpatient=1)
+            Price=5000, IsInpatient=1, IsSurgeryProcedure=1, ProcedureTime=PROCEDURE_MINUTES[pid])
+    for spec, pid, minutes in SPECIALITY_PROCEDURE_MINUTES:
+        add("HIS_DoctorSpecialityProcedureMapping", TransactionType=1, SpecialityID=spec, ProcedureID=pid, IsActive=1,
+            CreatedBy=STAFF_USER[0], CreatedOn=day(-200, 9), ProcedureNeededTime=minutes)
     for pid, name, cat in OTHER_PROCEDURES:
         add("HIS_Procedure", ProcedureID=pid, ProcedureName=name, ProcedureNameN=name, CategoryID=cat, GroupID=0, SubGroupID=1,
             Price=500, IsInpatient=1)

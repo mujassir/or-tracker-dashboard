@@ -22,6 +22,7 @@ export const routes: Routes = [
       { path: 'missed', component: MissedPage, title: 'Missed opportunities · OR Tracker' },
       { path: 'missed-doctors', component: MissedDoctorsPage, title: 'Missed Summary · OR Tracker' },
       { path: 'or-book', component: OrBookPage, title: 'OR Book · OR Tracker' },
+      { path: 'doctor-or-book', component: OrBookPage, data: { scope: 'doctor' }, title: 'OR Book · OR Tracker' },
     ],
   },
   { path: '**', redirectTo: '' },

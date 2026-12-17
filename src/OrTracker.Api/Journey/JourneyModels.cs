@@ -46,4 +46,8 @@ public sealed record JourneyEvent(DateTime At, string Label, string? Who = null,
 
 public sealed record JourneySection(string Title, IReadOnlyList<JourneyField> Fields, IReadOnlyList<IReadOnlyDictionary<string, string?>>? Rows = null);
 
-public sealed record JourneyField(string Label, string? Value);
+/// <summary>A label and its value. Tone "warn": the value needs a look (such as a surgery longer than its standard OR time).</summary>
+public sealed record JourneyField(string Label, string? Value)
+{
+    public string? Tone { get; init; }
+}

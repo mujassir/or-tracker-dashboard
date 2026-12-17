@@ -265,7 +265,8 @@ export interface ComparisonRow {
   detail: string | null;
 }
 
-export interface JourneyField { label: string; value: string | null; }
+/** tone 'warn': the value needs a look (such as a surgery over its standard OR time). */
+export interface JourneyField { label: string; value: string | null; tone?: 'warn' | null; }
 export interface JourneySection {
   title: string;
   fields: JourneyField[];

@@ -17,13 +17,14 @@ const NAV: NavGroup[] = [
   {
     label: 'Admin/Director', items: [
       { path: '/doctors', label: 'Surgeries', icon: 'doctors' },
-      { path: '/missed-doctors', label: 'Missed Opportunities', icon: 'bars' },
       { path: '/or-book', label: 'OR Book', icon: 'calendar' },
+      { path: '/missed-doctors', label: 'Missed Opportunities', icon: 'bars' },
     ],
   },
   {
     label: 'Doctor', items: [
       { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
+      { path: '/doctor-or-book', label: 'OR Book', icon: 'calendar' },
       { path: '/missed', label: 'Missed opportunities', icon: 'eye-off' },
       { path: '/patients', label: 'Patients', icon: 'list' },
     ],
@@ -71,7 +72,9 @@ const NAV: NavGroup[] = [
           <button class="icon-btn quiet collapse" type="button" (click)="toggleRail()" [attr.aria-pressed]="rail()"
                   [attr.aria-label]="rail() ? 'Expand the menu' : 'Collapse the menu'" [title]="rail() ? 'Expand the menu' : 'Collapse the menu'"><v-icon name="panel-left" /></button>
           <div class="scope">
-            @if (viewing.doctor(); as d) {
+            @if (adminPage()) {
+              <!-- Admin/Director pages cover every doctor: no "viewing as". -->
+            } @else if (viewing.doctor(); as d) {
               <span class="viewing" role="status"><v-icon name="eye" [size]="16" /> Viewing as <strong>{{ d.name }}</strong></span>
             } @else {
               <span class="faint">No doctor selected. Pick one on the <a routerLink="/doctors">Doctors</a> page.</span>
@@ -84,7 +87,7 @@ const NAV: NavGroup[] = [
                 @if (periodError(); as e) { <span class="bad err" role="alert">{{ e }}</span> }
               </div>
             }
-            @if (viewing.doctor()) {
+            @if (viewing.doctor() && !adminPage()) {
               <a class="btn" routerLink="/doctors">Switch doctor</a>
               <button class="btn ghost" type="button" (click)="viewing.clear()">Stop viewing</button>
             }
@@ -216,6 +219,11 @@ export class Shell {
   /** The period applies to the Doctors, Dashboard and Patients screens; a journey is one patient's whole story. */
   private url = toSignal(this.router.events.pipe(filter(e => e instanceof NavigationEnd), map(() => this.router.url)), { initialValue: this.router.url });
   showPeriod = computed(() => /^\/(doctors|dashboard|patients)(\/|\?|$)/.test(this.url()));
+  /** An Admin/Director page (every doctor, not the one viewed): the menu's first group. */
+  adminPage = computed(() => {
+    const path = this.url().split(/[?#]/)[0];
+    return NAV[0].items.some(i => path === i.path || path.startsWith(i.path + '/'));
+  });
   periodError = signal<string | null>(null);
   private clearError = effect(() => { this.url(); untracked(() => this.periodError.set(null)); });
 

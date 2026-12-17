@@ -221,9 +221,10 @@ public static class Endpoints
         });
 
         // OR book: every operating room and its reservations in a period (default: this week, Sunday to Saturday), for the
-        // read-only calendar. Admin/Director; every view is logged, as it shows patient names.
-        app_.MapGet("/or-book", async (string? from, string? to, ClaimsPrincipal user, OrTracker.Api.OrBook.OrBookService book,
-            ILoggerFactory logs, CancellationToken ct) =>
+        // read-only calendar. Admin/Director: every booking. With doctorId (a doctor's page): that doctor's bookings only, by the
+        // rule of every doctor screen (MyPatients). Every view is logged, as it shows patient names.
+        app_.MapGet("/or-book", async (string? from, string? to, int? doctorId, ClaimsPrincipal user, IDashboardQueries doctors,
+            OrTracker.Api.OrBook.OrBookService book, ILoggerFactory logs, CancellationToken ct) =>
         {
             var today = DateOnly.FromDateTime(DateTime.Today);
             var sunday = today.AddDays(-(int)today.DayOfWeek);
@@ -232,9 +233,15 @@ public static class Endpoints
             if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
             if (t.DayNumber - f.DayNumber >= OrTracker.Api.OrBook.OrBookService.MaxDays)
                 throw AppError.Invalid($"Pick a period of {OrTracker.Api.OrBook.OrBookService.MaxDays} days at most.");
-            logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT OR book viewed: user {User}, period {From} to {To}",
-                user.Identity?.Name, f, t);
-            return await book.BuildAsync(f, t, DateTime.Now, ct);
+            if (doctorId is <= 0) throw AppError.Invalid("Pick a doctor first.");
+            var doctor = doctorId is { } id ? await doctors.FindDoctorAsync(id, ct) ?? throw AppError.NotFound("No such doctor in HIS.") : null;
+            var audit = logs.CreateLogger("OrTracker.Audit");
+            if (doctor is null)
+                audit.LogInformation("AUDIT OR book viewed: user {User}, period {From} to {To}", user.Identity?.Name, f, t);
+            else
+                audit.LogInformation("AUDIT OR book viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), period {From} to {To}",
+                    user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, f, t);
+            return await book.BuildAsync(f, t, DateTime.Now, ct, doctor);
         });
 
         app_.MapGet("/missed", async (int? doctorId, int? days, bool? prefetch, ClaimsPrincipal user, IDashboardQueries doctors,

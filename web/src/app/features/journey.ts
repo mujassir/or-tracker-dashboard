@@ -249,7 +249,7 @@ const VIEW_KEY = 'ortracker.journeyView';
           @if (sec.fields.length) {
             <dl class="kv small">
               @for (f of sec.fields; track f.label) {
-                @if (f.value) { <dt>{{ f.label }}</dt><dd>{{ f.value }}</dd> }
+                @if (f.value) { <dt [class.warn-f]="f.tone === 'warn'">{{ f.label }}</dt><dd [class.warn-f]="f.tone === 'warn'">@if (f.tone === 'warn') { <span class="warn-dot" aria-hidden="true"></span> }{{ f.value }}</dd> }
               }
             </dl>
           }
@@ -354,6 +354,9 @@ const VIEW_KEY = 'ortracker.journeyView';
     dl.facts > div.wide { grid-column: 1 / -1; }
     dl.facts dt { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--text-3); margin-bottom: 2px; }
     dl.facts dd { margin: 0; font-size: 13.5px; overflow-wrap: anywhere; }
+    /* A value that needs a look (such as a surgery over its standard OR time): amber, with a dot. */
+    dl.kv .warn-f { color: var(--warn); font-weight: 650; }
+    .warn-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-right: 6px; vertical-align: 1px; }
     .sec-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
     .sec-head h2 { margin: 0; }
     .graph .sec-head { margin-bottom: 4px; }

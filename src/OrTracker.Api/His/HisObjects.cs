@@ -13,6 +13,7 @@ public static class HisObjects
         "fn_HIS_GetClinicName",
         "fn_HIS_GetCompanyName",
         "fn_HIS_GetDoctorName",
+        "fn_HIS_GetProcedureSpecialityNeedTime", // a procedure's standard OR time (the speciality's, else the procedure's)
         "fn_HIS_GetPatientName",
     ];
 
