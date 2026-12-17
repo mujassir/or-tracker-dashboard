@@ -18,8 +18,8 @@ namespace OrTracker.Api.Auth;
 public static class SignInEndpoints
 {
     public sealed record LoginBody(string? UserName, string? Password);
-    /// <summary>DoctorId: for a doctor, the HIS doctor whose data they see (theirs).</summary>
-    public sealed record Me(string UserName, string DisplayName, string Role, string Source, int? DoctorId = null);
+    /// <summary>DoctorId: the user's own HIS doctor. Profile: the Profile page is open to them (an admin, and Auth:ProfilePage on).</summary>
+    public sealed record Me(string UserName, string DisplayName, string Role, string Source, int? DoctorId = null, bool Profile = false);
 
     /// <summary>What the browser reports of a sign-in at VIDA (no password, code or token). Not trusted: only logged and shown.</summary>
     public sealed record BrowserAttempt(string? UserName, string? Outcome, VidaTrace? Trace);
@@ -29,9 +29,9 @@ public static class SignInEndpoints
     public static void MapSignIn(this RouteGroupBuilder auth)
     {
         // Who is signed in; for a VIDA token that was refused, why (the sign-in page shows it).
-        auth.MapGet("/status", async (HttpContext http) =>
+        auth.MapGet("/status", async (HttpContext http, IOptions<AuthOptions> settings) =>
         {
-            if (http.User.Identity?.IsAuthenticated == true) return new { User = (Me?)MeOf(http.User), TokenError = (string?)null };
+            if (http.User.Identity?.IsAuthenticated == true) return new { User = (Me?)MeOf(http.User, settings), TokenError = (string?)null };
             string? error = null;
             if (VidaTokenAuth.HasBearer(http.Request)) error = (await http.AuthenticateAsync(VidaTokenAuth.SchemeName)).Failure?.Message;
             return new { User = (Me?)null, TokenError = error };
@@ -62,7 +62,7 @@ public static class SignInEndpoints
         });
 
         // The backup admin and test users from settings. HIS users do not sign in here: their browser signs in at VIDA.
-        auth.MapPost("/login", async (LoginBody body, HttpContext http, AdminLogin admin, SignInLog signIns, ILoggerFactory logs) =>
+        auth.MapPost("/login", async (LoginBody body, HttpContext http, AdminLogin admin, IOptions<AuthOptions> settings, SignInLog signIns, ILoggerFactory logs) =>
         {
             var userName = (body.UserName ?? "").Trim();
             var account = admin.Find(userName, body.Password);
@@ -84,13 +84,14 @@ public static class SignInEndpoints
             if (account.DoctorId is { } doctorId) claims.Add(new(DoctorScope.DoctorClaim, doctorId.ToString(CultureInfo.InvariantCulture)));
             await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
                 new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
-            return new Me(account.UserName, account.DisplayName, account.Role, "settings", account.DoctorId);
+            return new Me(account.UserName, account.DisplayName, account.Role, "settings", account.DoctorId,
+                account.Role == AppRoles.Admin && settings.Value.ProfilePage);
         });
 
         // After VIDA signed the user in: the browser calls this with the new token. The token is checked like on every request; a
         // refused one answers 401 with the reason (X-Auth-Error). Both are logged and kept in the recent sign-ins, as the server's own
         // record of the sign-in.
-        auth.MapPost("/session", async (HttpContext http, SignInLog signIns, UserProfiles profiles, HisDb his, ILoggerFactory logs, CancellationToken ct) =>
+        auth.MapPost("/session", async (HttpContext http, SignInLog signIns, HisDb his, IOptions<AuthOptions> settings, ILoggerFactory logs) =>
         {
             var result = VidaTokenAuth.HasBearer(http.Request) ? await http.AuthenticateAsync(VidaTokenAuth.SchemeName) : AuthenticateResult.NoResult();
             var attempt = new SignInAttempt
@@ -127,7 +128,7 @@ public static class SignInEndpoints
             var user = result.Principal!;
             int? memberId = int.TryParse(user.FindFirstValue(UserProfiles.MemberClaim), out var m) ? m : null;
             Record(http, signIns, logs, attempt with { MemberId = memberId, MemberLookup = memberId is null ? null : "the VIDA token's id" });
-            return Results.Ok(MeOf(user));
+            return Results.Ok(MeOf(user, settings));
         });
 
         // What the browser saw at VIDA, for the log and the recent sign-ins: refusals, OTP steps, VIDA not reachable from the browser
@@ -162,10 +163,12 @@ public static class SignInEndpoints
             await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme); // a VIDA token is dropped by the browser
             return Results.NoContent();
         });
-        auth.MapGet("/me", (ClaimsPrincipal user) => MeOf(user)).RequireAuthorization();
+        auth.MapGet("/me", (ClaimsPrincipal user, IOptions<AuthOptions> settings) => MeOf(user, settings)).RequireAuthorization();
 
         // The signed-in user's profile, with what is needed to investigate sign-in and HIS problems on the server. Admins only.
-        auth.MapGet("/profile", (HttpContext http, UserProfiles profiles, CancellationToken ct) => profiles.BuildAsync(http, ct)).RequireAuthorization(AdminOnly);
+        auth.MapGet("/profile", (HttpContext http, UserProfiles profiles, IOptions<AuthOptions> settings, CancellationToken ct) =>
+            settings.Value.ProfilePage ? profiles.BuildAsync(http, ct) : throw AppError.NotFound("The Profile page is turned off (Auth:ProfilePage)."))
+            .RequireAuthorization(AdminOnly);
     }
 
     /// <summary>Signed in as an admin: a doctor gets 403.</summary>
@@ -189,7 +192,7 @@ public static class SignInEndpoints
         return a.Length > 200 ? a[..200] : a;
     }
 
-    private static Me MeOf(ClaimsPrincipal u) =>
+    private static Me MeOf(ClaimsPrincipal u, IOptions<AuthOptions> settings) =>
         new(u.Identity!.Name!, u.FindFirstValue("display") ?? "", u.FindFirstValue(ClaimTypes.Role) ?? "", u.FindFirstValue(UserProfiles.SourceClaim) ?? "settings",
-            DoctorScope.DoctorOf(u));
+            DoctorScope.DoctorOf(u), u.IsInRole(AppRoles.Admin) && settings.Value.ProfilePage);
 }

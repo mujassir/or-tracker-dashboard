@@ -11,7 +11,8 @@ import { Viewing } from './viewing';
  * role: 'admin' or 'doctor'. doctorId: the user's own HIS doctor. A doctor sees only that doctor's data; an admin who is also a
  * doctor sees it by default and can pick any other doctor.
  */
-export interface Me { userName: string; displayName: string; role: string; source: 'vida' | 'settings'; doctorId?: number | null; }
+/** profile: the Profile page is open to them (an admin, with Auth:ProfilePage on). */
+export interface Me { userName: string; displayName: string; role: string; source: 'vida' | 'settings'; doctorId?: number | null; profile?: boolean; }
 
 /** A doctor (not an admin): sees the Doctor pages with their own data only. */
 export const isDoctor = (u: Me | null | undefined): boolean => u?.role === 'doctor';
@@ -187,6 +188,14 @@ export const adminGuard: CanActivateFn = async () => {
   const router = inject(Router);
   const s = await auth.status().catch(() => null);
   return isDoctor(s?.user) ? router.createUrlTree(['/dashboard']) : true;
+};
+
+/** The Profile page: admins only, and only when the server's Auth:ProfilePage is on. */
+export const profileGuard: CanActivateFn = async () => {
+  const auth = inject(Auth);
+  const router = inject(Router);
+  const s = await auth.status().catch(() => null);
+  return s?.user?.profile ? true : router.createUrlTree(['/']);
 };
 
 export const authGuard: CanActivateFn = async (_route, state) => {

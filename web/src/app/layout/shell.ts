@@ -58,8 +58,8 @@ const NAV: NavGroup[] = [
           }
         </div>
         <div class="me">
-          @if (doctor()) {
-            <!-- The Profile page is for admins: a doctor sees who is signed in, without a link. -->
+          @if (!auth.user()?.profile) {
+            <!-- The Profile page is for admins (and can be turned off): otherwise who is signed in, without a link. -->
             <div class="profile" [attr.title]="rail() ? auth.user()?.displayName : null">
               <span class="avatar" aria-hidden="true">{{ initials() }}</span>
               <span class="who"><strong>{{ auth.user()?.displayName }}</strong><small>{{ auth.user()?.userName }}</small></span>
@@ -83,8 +83,8 @@ const NAV: NavGroup[] = [
           <button class="icon-btn quiet collapse" type="button" (click)="toggleRail()" [attr.aria-pressed]="rail()"
                   [attr.aria-label]="rail() ? 'Expand the menu' : 'Collapse the menu'" [title]="rail() ? 'Expand the menu' : 'Collapse the menu'"><v-icon name="panel-left" /></button>
           <div class="scope">
-            @if (adminPage()) {
-              <!-- Admin/Director pages cover every doctor: no "viewing as". -->
+            @if (noDoctorBar()) {
+              <!-- Admin/Director pages cover every doctor, and Profile is about the user: no "viewing as". -->
             } @else if (doctor()) {
               <!-- A doctor sees their own data: nothing to switch. -->
             } @else if (viewing.doctor(); as d) {
@@ -104,7 +104,7 @@ const NAV: NavGroup[] = [
                 @if (periodError(); as e) { <span class="bad err" role="alert">{{ e }}</span> }
               </div>
             }
-            @if (viewing.doctor() && !adminPage() && !doctor()) {
+            @if (viewing.doctor() && !noDoctorBar() && !doctor()) {
               <a class="btn" routerLink="/doctors">Switch doctor</a>
               @if (auth.user()?.doctorId) {
                 @if (!self()) { <button class="btn ghost" type="button" (click)="auth.viewSelf()">Back to my data</button> }
@@ -252,6 +252,8 @@ export class Shell {
     const path = this.url().split(/[?#]/)[0];
     return NAV[0].items.some(i => path === i.path || path.startsWith(i.path + '/'));
   });
+  /** Pages without the doctor bar (viewing as, switch, stop): the Admin/Director pages and Profile. */
+  noDoctorBar = computed(() => this.adminPage() || /^\/profile(\/|\?|#|$)/.test(this.url()));
   periodError = signal<string | null>(null);
   private clearError = effect(() => { this.url(); untracked(() => this.periodError.set(null)); });
 

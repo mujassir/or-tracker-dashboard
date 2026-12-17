@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { adminGuard, authGuard } from './core/auth';
+import { adminGuard, authGuard, profileGuard } from './core/auth';
 import { DoctorsPage } from './features/doctors';
 import { DashboardPage } from './features/dashboard';
 import { JourneyPage } from './features/journey';
@@ -24,7 +24,7 @@ export const routes: Routes = [
       { path: 'missed', component: MissedPage, title: 'Missed opportunities · OR Tracker' },
       { path: 'missed-doctors', component: MissedDoctorsPage, canActivate: [adminGuard], title: 'Missed Summary · OR Tracker' },
       { path: 'or-book', component: OrBookPage, canActivate: [adminGuard], title: 'OR Book · OR Tracker' },
-      { path: 'profile', component: ProfilePage, canActivate: [adminGuard], title: 'Profile · OR Tracker' },
+      { path: 'profile', component: ProfilePage, canActivate: [profileGuard], title: 'Profile · OR Tracker' },
       { path: 'doctor-or-book', component: OrBookPage, data: { scope: 'doctor' }, title: 'OR Book · OR Tracker' },
     ],
   },

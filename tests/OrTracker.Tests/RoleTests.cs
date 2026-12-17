@@ -138,6 +138,7 @@ public sealed class RoleTests(RoleTests.App app) : IClassFixture<RoleTests.App>
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         Assert.Equal(role, (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("role").GetString());
         Assert.Equal(role, (await c.GetFromJsonAsync<JsonElement>("/api/auth/me")).GetProperty("role").GetString());
+        Assert.Equal(role == "admin", (await c.GetFromJsonAsync<JsonElement>("/api/auth/me")).GetProperty("profile").GetBoolean()); // admins only
     }
 
     [Theory]
@@ -241,5 +242,38 @@ public sealed class RoleTests(RoleTests.App app) : IClassFixture<RoleTests.App>
         foreach (var url in new[] { "/api/dashboard?doctorId=1101", "/api/doctors", "/api/missed/doctors" })
             Assert.NotEqual(HttpStatusCode.Forbidden, (await c.GetAsync(url)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await c.GetAsync("/api/dashboard")).StatusCode); // not pinned: the page sends the doctor
+    }
+}
+
+/// <summary>Auth:ProfilePage turns the admin's Profile page on (default) or off.</summary>
+public sealed class ProfilePageTests
+{
+    private sealed class App(bool? on) : WebApplicationFactory<Program>
+    {
+        private readonly string _data = Path.Combine(Path.GetTempPath(), "ortracker-tests-" + Guid.NewGuid().ToString("N"));
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseSetting("DataFolder", _data).UseSetting("LogFolder", Path.Combine(_data, "logs")).UseSetting("Vida:ServerUrl", "");
+            if (on is { } v) builder.UseSetting("Auth:ProfilePage", v ? "true" : "false");
+        }
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            try { Directory.Delete(_data, true); } catch (IOException) { }
+        }
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task The_profile_page_follows_the_setting(bool? setting, bool open)
+    {
+        using var app = new App(setting);
+        var c = app.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        var me = await (await c.PostAsJsonAsync("/api/auth/login", new { userName = "admin", password = "123" })).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(open, me.GetProperty("profile").GetBoolean());
+        Assert.Equal(open, (await c.GetFromJsonAsync<JsonElement>("/api/auth/status")).GetProperty("user").GetProperty("profile").GetBoolean());
+        Assert.Equal(open ? HttpStatusCode.OK : HttpStatusCode.NotFound, (await c.GetAsync("/api/auth/profile")).StatusCode);
     }
 }

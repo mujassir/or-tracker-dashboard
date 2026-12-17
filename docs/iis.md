@@ -100,7 +100,8 @@ in again. A refused token answers 401 with the reason in the `X-Auth-Error` head
   logs an `AUDIT sign-in <outcome>` line marked "reported by the browser". These reports are not trusted for anything else. The
   API's own lines: `AUDIT sign-in signed-in … via vida` when it accepts a new token, `VIDA token refused: … <reason>` on each
   refusal. Passwords, codes and tokens are never sent to the API or logged.
-- **Profile** (admins only; click your name at the bottom of the menu): the user's HIS record and roles, the token's claims and
+- **Profile** (admins only; click your name at the bottom of the menu; `Auth:ProfilePage: false` turns it off for everyone, and its
+  API then answers 404): the user's HIS record and roles, the token's claims and
   expiry, how the token is checked, this browser's last VIDA call, **Check VIDA from this browser** (reachability and CORS),
   SENTRY reads, and the last 100 sign-in attempts.
 - **No role.** A user VIDA accepts but with no role in `AdminRoles` or `DoctorRoles` is told their role is not set up for

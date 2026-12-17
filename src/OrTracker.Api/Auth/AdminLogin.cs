@@ -13,6 +13,8 @@ public sealed class AuthOptions
     public string Password { get; set; } = "123";
     public string DisplayName { get; set; } = "Administrator";
     public List<SettingsUser> Users { get; set; } = [];
+    /// <summary>The Profile page (admins only): its menu link, page and API. Off: hidden from everyone, the API answers 404.</summary>
+    public bool ProfilePage { get; set; } = true;
 }
 
 public sealed class SettingsUser
