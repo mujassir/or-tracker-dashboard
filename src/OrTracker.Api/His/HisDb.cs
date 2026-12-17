@@ -15,7 +15,13 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
     private readonly HisOptions _o = options.Value;
     private string ConnectionString => config.GetConnectionString("His") ?? "";
 
-    public string SetupId => _o.SetupId;
+    /// <summary>
+    /// The setup id as a query parameter: char(6), the type of every HIS SetupID column. Sent as a plain .NET string it is nvarchar,
+    /// and on a database with a SQL collation (SQL_Latin1_General_CP1_CI_AS, common in HIS) SQL Server converts each row's SetupID to
+    /// compare it, so no index on (SetupID, ProjectID, …) can seek: every lookup scans its table, and a week of the OR book took over
+    /// 30 s on a hospital's data.
+    /// </summary>
+    public DbString SetupId => new() { Value = _o.SetupId, IsAnsi = true, IsFixedLength = true, Length = Math.Max(6, _o.SetupId.Length) };
     public short ProjectId => _o.ProjectId;
     public bool IsConfigured => !string.IsNullOrWhiteSpace(ConnectionString) && !string.IsNullOrWhiteSpace(_o.SetupId) && _o.ProjectId > 0;
 
@@ -132,6 +138,7 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
     {
         null => "null",
         string s => s,
+        DbString s => s.Value,
         DateTime d => d.TimeOfDay == TimeSpan.Zero ? d.ToString("yyyy-MM-dd") : d.ToString("yyyy-MM-dd HH:mm:ss"),
         System.Collections.IEnumerable e => $"[{string.Join(",", e.Cast<object?>().Take(20))}{(e.Cast<object?>().Count() > 20 ? ",…" : "")}]",
         _ => v.ToString() ?? "",
