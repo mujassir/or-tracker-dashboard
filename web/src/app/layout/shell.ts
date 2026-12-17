@@ -18,6 +18,7 @@ const NAV: NavGroup[] = [
     label: 'Admin/Director', items: [
       { path: '/doctors', label: 'Surgeries', icon: 'doctors' },
       { path: '/missed-doctors', label: 'Missed Opportunities', icon: 'bars' },
+      { path: '/or-book', label: 'OR Book', icon: 'calendar' },
     ],
   },
   {

@@ -5,6 +5,7 @@ import { DashboardPage } from './features/dashboard';
 import { JourneyPage } from './features/journey';
 import { MissedPage } from './features/missed';
 import { MissedDoctorsPage } from './features/missed-doctors';
+import { OrBookPage } from './features/or-book';
 import { PatientsPage } from './features/patients';
 import { Login } from './layout/login';
 import { Shell } from './layout/shell';
@@ -20,6 +21,7 @@ export const routes: Routes = [
       { path: 'journey', component: JourneyPage, title: 'Journey · OR Tracker' },
       { path: 'missed', component: MissedPage, title: 'Missed opportunities · OR Tracker' },
       { path: 'missed-doctors', component: MissedDoctorsPage, title: 'Missed Summary · OR Tracker' },
+      { path: 'or-book', component: OrBookPage, title: 'OR Book · OR Tracker' },
     ],
   },
   { path: '**', redirectTo: '' },

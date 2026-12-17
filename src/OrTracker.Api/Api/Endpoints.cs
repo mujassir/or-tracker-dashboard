@@ -220,6 +220,23 @@ public static class Endpoints
             return await missed.ByDoctorAsync(days, ct);
         });
 
+        // OR book: every operating room and its reservations in a period (default: this week, Sunday to Saturday), for the
+        // read-only calendar. Admin/Director; every view is logged, as it shows patient names.
+        app_.MapGet("/or-book", async (string? from, string? to, ClaimsPrincipal user, OrTracker.Api.OrBook.OrBookService book,
+            ILoggerFactory logs, CancellationToken ct) =>
+        {
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var sunday = today.AddDays(-(int)today.DayOfWeek);
+            var f = ParseDate(from, "from") ?? sunday;
+            var t = ParseDate(to, "to") ?? f.AddDays(6);
+            if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
+            if (t.DayNumber - f.DayNumber >= OrTracker.Api.OrBook.OrBookService.MaxDays)
+                throw AppError.Invalid($"Pick a period of {OrTracker.Api.OrBook.OrBookService.MaxDays} days at most.");
+            logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT OR book viewed: user {User}, period {From} to {To}",
+                user.Identity?.Name, f, t);
+            return await book.BuildAsync(f, t, DateTime.Now, ct);
+        });
+
         app_.MapGet("/missed", async (int? doctorId, int? days, bool? prefetch, ClaimsPrincipal user, IDashboardQueries doctors,
             OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs, CancellationToken ct) =>
         {
