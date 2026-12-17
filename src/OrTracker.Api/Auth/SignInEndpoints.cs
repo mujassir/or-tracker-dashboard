@@ -2,114 +2,141 @@ using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
+using OrTracker.Api.His;
 
 namespace OrTracker.Api.Auth;
 
 /// <summary>
-/// Sign-in, sign-out and the profile. Two sign-ins: the backup admin from settings ("Auth"), then a HIS user checked by VIDA ("Vida"),
-/// with VIDA's one-time code (OTP) step when it asks for one. For now every HIS user who signs in is an admin; the roles they would
-/// have are shown on their profile, not enforced. Every attempt is logged (audit) and kept in the recent sign-ins.
+/// Sign-in. HIS users sign in at VIDA from the browser (with its one-time code step when VIDA asks for one), then send VIDA's token
+/// with every request (VidaTokenAuth). This API gives the browser VIDA's login settings (/config), records what the browser saw
+/// (/attempt) and confirms the token (/session). The backup admin from settings ("Auth") signs in here with a cookie (/login).
+/// For now every HIS user is an admin; the roles they would have are shown on their profile, not enforced.
 /// </summary>
 public static class SignInEndpoints
 {
-    /// <summary>Otp and ChallengeId: the second step, after an answer with otpRequired. The password comes again for "resubmit" mode.</summary>
-    public sealed record LoginBody(string? UserName, string? Password, string? Otp = null, string? ChallengeId = null);
+    public sealed record LoginBody(string? UserName, string? Password);
     public sealed record Me(string UserName, string DisplayName, string Role, string Source);
-    /// <summary>VIDA wants a one-time code: the browser asks for it and posts it back with this id.</summary>
-    public sealed record OtpNeeded(bool OtpRequired, string ChallengeId, string? Message, int ExpiresInSeconds, int AttemptsLeft);
+
+    /// <summary>What the browser reports of a sign-in at VIDA (no password, code or token). Not trusted: only logged and shown.</summary>
+    public sealed record BrowserAttempt(string? UserName, string? Outcome, VidaTrace? Trace);
+
+    private static readonly string[] BrowserOutcomes = ["otp-required", "otp-wrong", "vida-refused", "vida-unreachable", "token-missing", "signed-in-at-vida"];
 
     public static void MapSignIn(this RouteGroupBuilder auth)
     {
-        auth.MapGet("/status", (HttpContext http) => new { User = http.User.Identity?.IsAuthenticated == true ? MeOf(http.User) : null });
-
-        auth.MapPost("/login", async (LoginBody body, HttpContext http, AdminLogin admin, VidaLogin vida, UserProfiles profiles,
-            OtpChallenges challenges, SignInLog signIns, ILoggerFactory logs, CancellationToken ct) =>
+        // Who is signed in; for a VIDA token that was refused, why (the sign-in page shows it).
+        auth.MapGet("/status", async (HttpContext http) =>
         {
-            var audit = logs.CreateLogger("OrTracker.Audit");
-            var userName = (body.UserName ?? "").Trim();
-            var ip = http.Connection.RemoteIpAddress?.ToString();
-            var agent = http.Request.Headers.UserAgent.ToString();
-            SignInAttempt Attempt(string via, string outcome, VidaTrace? trace = null, MemberLookup? member = null) => new()
-            {
-                UserName = userName, Via = via, Outcome = outcome, Trace = trace, MemberId = member?.MemberId, MemberLookup = member?.How,
-                RemoteIp = ip, UserAgent = agent.Length > 200 ? agent[..200] : agent,
-            };
-            void Record(SignInAttempt a)
-            {
-                signIns.Add(a);
-                var level = a.Outcome == "signed-in" || a.Outcome == "otp-required" ? LogLevel.Information : LogLevel.Warning;
-                audit.Log(level, "AUDIT sign-in {Outcome}: user {User} via {Via}, member {MemberId} ({MemberLookup}), from {RemoteIp}, VIDA HTTP {Status} in {Elapsed} ms, message {Message}, error {Error}",
-                    a.Outcome, a.UserName, a.Via, a.MemberId, a.MemberLookup ?? "-", a.RemoteIp, a.Trace?.Status, a.Trace?.ElapsedMs, a.Trace?.Message ?? "-", a.Trace?.Error ?? "-");
-            }
+            if (http.User.Identity?.IsAuthenticated == true) return new { User = (Me?)MeOf(http.User), TokenError = (string?)null };
+            string? error = null;
+            if (VidaTokenAuth.HasBearer(http.Request)) error = (await http.AuthenticateAsync(VidaTokenAuth.SchemeName)).Failure?.Message;
+            return new { User = (Me?)null, TokenError = error };
+        });
 
-            // Step 2: the one-time code.
-            if (!string.IsNullOrWhiteSpace(body.Otp))
+        // VIDA's login settings for the browser: where to sign in, the request's fields, the hospital, the one-time code step, and
+        // whether this server can accept VIDA tokens at all. Nothing secret.
+        auth.MapGet("/config", (IOptions<VidaOptions> options, IOptions<HisOptions> his, VidaLogin vida) =>
+        {
+            var o = options.Value;
+            return new
             {
-                var c = challenges.Find(body.ChallengeId, userName);
-                if (c is null)
+                Vida = new
                 {
-                    Record(Attempt("otp", "otp-expired"));
-                    throw new AppError(401, "The code has expired. Sign in again to get a new one.", "OTP_EXPIRED");
-                }
-                c.Attempts++;
-                var v = await vida.VerifyOtpAsync(userName, body.Password, body.Otp.Trim(), c.Carry, ct);
-                if (v.Unreachable)
-                {
-                    Record(Attempt("otp", "vida-unreachable", v.Trace));
-                    throw AppError.ServiceUnavailable("VIDA_UNAVAILABLE", "The HIS sign-in service (VIDA) could not be reached. Try again in a moment.");
-                }
-                if (!v.Ok)
-                {
-                    var left = challenges.MaxAttempts - c.Attempts;
-                    Record(Attempt("otp", "otp-wrong", v.Trace));
-                    if (left <= 0)
+                    Enabled = o.IsConfigured,
+                    LoginUrl = o.IsConfigured ? vida.LoginUrl : null,
+                    o.UserNameField, o.PasswordField, o.UserNameAsNumber,
+                    o.SetupIdField, his.Value.SetupId, o.ProjectIdField, his.Value.ProjectId,
+                    o.ExtraFields, o.TokenField, o.TimeoutSeconds,
+                    TokenCheck = o.Token.Mode,
+                    Otp = new
                     {
-                        challenges.End(c.Id);
-                        throw new AppError(401, "Too many wrong codes. Sign in again to get a new one.", "OTP_EXPIRED");
-                    }
-                    throw new AppError(401, $"The code is not correct ({left} attempt{(left == 1 ? "" : "s")} left).", "OTP_INVALID");
-                }
-                challenges.End(c.Id);
-                return Results.Ok(await SignedIn(http, userName, v, profiles, Record, Attempt, ct));
-            }
+                        o.Otp.Enabled, o.Otp.Mode, VerifyUrl = o.IsConfigured ? vida.VerifyUrl : null, o.Otp.OtpField,
+                        o.Otp.RequiredFlags, o.Otp.CarryFields,
+                    },
+                },
+            };
+        });
 
-            // Step 1: the backup login from settings, then VIDA.
-            if (admin.Check(userName, body.Password))
+        // The backup admin from settings. HIS users do not sign in here: their browser signs in at VIDA.
+        auth.MapPost("/login", async (LoginBody body, HttpContext http, AdminLogin admin, SignInLog signIns, ILoggerFactory logs) =>
+        {
+            var userName = (body.UserName ?? "").Trim();
+            var ok = admin.Check(userName, body.Password);
+            Record(http, signIns, logs, new SignInAttempt
             {
-                Record(Attempt("settings", "signed-in"));
-                return Results.Ok(await SignIn(http, admin.UserName, admin.DisplayName, "settings", null, null));
-            }
-            if (!vida.IsConfigured || userName.Length == 0 || string.IsNullOrEmpty(body.Password))
+                UserName = userName, Via = "settings", Outcome = ok ? "signed-in" : "wrong-password",
+                RemoteIp = http.Connection.RemoteIpAddress?.ToString(), UserAgent = Agent(http),
+            });
+            if (!ok) throw AppError.Unauthorized("User name or password is incorrect.");
+            var claims = new List<Claim>
             {
-                Record(Attempt("settings", vida.IsConfigured ? "wrong-password" : "vida-off"));
-                throw AppError.Unauthorized("User name or password is incorrect.");
-            }
+                new(ClaimTypes.Name, admin.UserName),
+                new("display", admin.DisplayName),
+                new(ClaimTypes.Role, AdminLogin.Role),
+                new(UserProfiles.SourceClaim, "settings"),
+                new("issued", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
+            };
+            await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
+                new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
+            return new Me(admin.UserName, admin.DisplayName, AdminLogin.Role, "settings");
+        });
 
-            var r = await vida.CheckAsync(userName, body.Password, ct);
-            if (r.Unreachable)
+        // After VIDA signed the user in: the browser calls this with the new token. The token is checked like on every request; a
+        // refused one answers 401 with the reason (X-Auth-Error). Both are logged and kept in the recent sign-ins, as the server's own
+        // record of the sign-in.
+        auth.MapPost("/session", async (HttpContext http, SignInLog signIns, UserProfiles profiles, ILoggerFactory logs, CancellationToken ct) =>
+        {
+            var result = VidaTokenAuth.HasBearer(http.Request) ? await http.AuthenticateAsync(VidaTokenAuth.SchemeName) : AuthenticateResult.NoResult();
+            var attempt = new SignInAttempt
             {
-                Record(Attempt("vida", "vida-unreachable", r.Trace));
-                throw AppError.ServiceUnavailable("VIDA_UNAVAILABLE", "The HIS sign-in service (VIDA) could not be reached. Try again in a moment.");
-            }
-            if (r.OtpRequired)
+                UserName = result.Principal?.Identity?.Name ?? "?", Via = "vida",
+                Outcome = result.Succeeded ? "signed-in" : "token-refused",
+                RemoteIp = http.Connection.RemoteIpAddress?.ToString(), UserAgent = Agent(http),
+                Trace = result.Succeeded ? null : new VidaTrace { Step = "token check", Error = result.Failure?.Message ?? "No VIDA token was sent." },
+            };
+            if (!result.Succeeded)
             {
-                var c = challenges.Start(userName, r.Carry);
-                Record(Attempt("vida", "otp-required", r.Trace));
-                return Results.Ok(new OtpNeeded(true, c.Id, r.Trace.Message, (int)(c.Expires - DateTime.UtcNow).TotalSeconds, challenges.MaxAttempts));
+                Record(http, signIns, logs, attempt);
+                return Results.Challenge(authenticationSchemes: [VidaTokenAuth.SchemeName]); // 401, the reason in X-Auth-Error
             }
-            if (!r.Ok)
+            var user = result.Principal!;
+            int? memberId = int.TryParse(user.FindFirstValue(UserProfiles.MemberClaim), out var m) ? m : null;
+            Record(http, signIns, logs, attempt with { MemberId = memberId, MemberLookup = memberId is null ? null : "the VIDA token's id" });
+            return Results.Ok(MeOf(user));
+        });
+
+        // What the browser saw at VIDA, for the log and the recent sign-ins: refusals, OTP steps, VIDA not reachable from the browser
+        // (CORS, mixed content). Anyone can call it, so it is size-checked and limited per address, and marked "browser" everywhere.
+        auth.MapPost("/attempt", (BrowserAttempt body, HttpContext http, SignInLog signIns, IMemoryCache cache, ILoggerFactory logs) =>
+        {
+            var ip = http.Connection.RemoteIpAddress?.ToString() ?? "?";
+            var count = cache.GetOrCreate($"attempts:{ip}", e => { e.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(1); return new int[1]; })!;
+            if (Interlocked.Increment(ref count[0]) > 30) return Results.StatusCode(429);
+            static string? Cut(string? s, int max) => s is null ? null : s.Length > max ? s[..max] + "…" : s;
+            var t = body.Trace;
+            Record(http, signIns, logs, new SignInAttempt
             {
-                Record(Attempt("vida", "wrong-password", r.Trace));
-                throw AppError.Unauthorized("User name or password is incorrect.");
-            }
-            return Results.Ok(await SignedIn(http, userName, r, profiles, Record, Attempt, ct));
+                UserName = Cut(body.UserName?.Trim(), 64) ?? "?",
+                Via = "browser",
+                Outcome = BrowserOutcomes.Contains(body.Outcome) ? body.Outcome! : "other",
+                RemoteIp = ip, UserAgent = Agent(http),
+                Trace = t is null ? null : new VidaTrace
+                {
+                    Step = Cut(t.Step, 40) ?? "", Url = Cut(t.Url, 300) ?? "", Sent = t.Sent.Take(20).Select(x => Cut(x, 200)!).ToList(),
+                    Status = t.Status, Reason = Cut(t.Reason, 100), ContentType = Cut(t.ContentType, 100), Bytes = t.Bytes, ElapsedMs = t.ElapsedMs,
+                    AnswerFields = t.AnswerFields.Take(60).Select(x => Cut(x, 100)!).ToList(), Message = Cut(t.Message, 500), Error = Cut(t.Error, 500),
+                },
+            });
+            return Results.NoContent();
         });
 
         auth.MapPost("/logout", async (HttpContext http, ILoggerFactory logs) =>
         {
             if (http.User.Identity?.IsAuthenticated == true)
                 logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT sign-out: user {User}", http.User.Identity.Name);
-            await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme); // a VIDA token is dropped by the browser
             return Results.NoContent();
         });
         auth.MapGet("/me", (ClaimsPrincipal user) => MeOf(user)).RequireAuthorization();
@@ -120,30 +147,21 @@ public static class SignInEndpoints
         auth.MapGet("/vida-check", (VidaLogin vida, CancellationToken ct) => vida.ProbeAsync(ct)).RequireAuthorization();
     }
 
-    /// <summary>VIDA accepted the user: find their SENTRY member, sign them in, and record it.</summary>
-    private static async Task<Me> SignedIn(HttpContext http, string userName, VidaResult r, UserProfiles profiles,
-        Action<SignInAttempt> record, Func<string, string, VidaTrace?, MemberLookup?, SignInAttempt> attempt, CancellationToken ct)
+    private static void Record(HttpContext http, SignInLog signIns, ILoggerFactory logs, SignInAttempt a)
     {
-        var member = await profiles.TryFindMemberAsync(userName, r, ct);
-        record(attempt(r.Trace.Step == "OTP check" ? "otp" : "vida", "signed-in", r.Trace, member));
-        return await SignIn(http, userName, r.DisplayName ?? userName, "vida", member.MemberId, VidaSnapshot.Of(r, member.How));
+        signIns.Add(a);
+        var level = a.Outcome is "signed-in" or "otp-required" or "signed-in-at-vida" ? LogLevel.Information : LogLevel.Warning;
+        logs.CreateLogger("OrTracker.Audit").Log(level,
+            "AUDIT sign-in {Outcome}: user {User} via {Via}{Reported}, member {MemberId}, from {RemoteIp}; VIDA {Step} {Url} HTTP {Status} in {Elapsed} ms, message {Message}, error {Error}, sent {Sent}, answer fields {Fields}",
+            a.Outcome, a.UserName, a.Via, a.Via == "browser" ? " (reported by the browser)" : "", a.MemberId, a.RemoteIp,
+            a.Trace?.Step ?? "-", a.Trace?.Url ?? "-", a.Trace?.Status, a.Trace?.ElapsedMs, a.Trace?.Message ?? "-", a.Trace?.Error ?? "-",
+            a.Trace is null ? "-" : string.Join(", ", a.Trace.Sent), a.Trace is null ? "-" : string.Join(",", a.Trace.AnswerFields));
     }
 
-    private static async Task<Me> SignIn(HttpContext http, string userName, string displayName, string source, int? memberId, VidaSnapshot? vida)
+    private static string Agent(HttpContext http)
     {
-        var claims = new List<Claim>
-        {
-            new(ClaimTypes.Name, userName),
-            new("display", displayName),
-            new(ClaimTypes.Role, AdminLogin.Role),
-            new(UserProfiles.SourceClaim, source),
-            new("issued", DateTime.UtcNow.ToString("O")),
-        };
-        if (memberId is not null) claims.Add(new(UserProfiles.MemberClaim, memberId.Value.ToString(CultureInfo.InvariantCulture)));
-        if (vida is not null) claims.Add(new(VidaSnapshot.Claim, vida.ToJson()));
-        await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
-            new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
-        return new Me(userName, displayName, AdminLogin.Role, source);
+        var a = http.Request.Headers.UserAgent.ToString();
+        return a.Length > 200 ? a[..200] : a;
     }
 
     private static Me MeOf(ClaimsPrincipal u) =>

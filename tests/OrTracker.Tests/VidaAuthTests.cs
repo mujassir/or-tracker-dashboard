@@ -1,51 +1,56 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using OrTracker.Api.Auth;
 
 namespace OrTracker.Tests;
 
-/// <summary>Sign-in of HIS users through VIDA (a fake VIDA here), beside the backup login from settings. HIS is not configured.</summary>
+/// <summary>
+/// HIS users sign in at VIDA from the browser and send VIDA's token to the API, which checks it (here: by VIDA's signing key). The
+/// backup login from settings keeps its cookie. HIS is not configured.
+/// </summary>
 public sealed class VidaAuthTests : IClassFixture<VidaAuthTests.App>
 {
-    /// <summary>A stand-in for the VIDA API: answers with whatever the test sets, and keeps the last request.</summary>
+    public const string Key = "test-signing-key-of-vida-0123456789-abcdefghij";
+
+    /// <summary>A stand-in for VIDA's token check endpoint (ValidateUrl).</summary>
     public sealed class FakeVida : HttpMessageHandler
     {
-        public Func<HttpResponseMessage> Answer { get; set; } = () => new HttpResponseMessage(HttpStatusCode.OK);
-        /// <summary>When set, answers by path and body instead of Answer (for the two steps of a one-time code sign-in).</summary>
-        public Func<string, JsonElement, HttpResponseMessage>? Route { get; set; }
-        public Uri? LastUrl { get; private set; }
-        public JsonElement? LastBody { get; private set; }
+        public Func<HttpRequestMessage, HttpResponseMessage> Answer { get; set; } = _ => new HttpResponseMessage(HttpStatusCode.OK);
         public int Calls { get; private set; }
+        public Uri? LastUrl { get; private set; }
 
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
             LastUrl = request.RequestUri;
-            LastBody = request.Content is null ? null : JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct)).RootElement.Clone();
-            return Route is { } r ? r(request.RequestUri!.AbsolutePath, LastBody ?? default) : Answer();
+            return Task.FromResult(Answer(request));
         }
-
-        public static Func<HttpResponseMessage> Json(object body, HttpStatusCode status = HttpStatusCode.OK) =>
-            () => new HttpResponseMessage(status) { Content = JsonContent.Create(body) };
     }
 
-    public sealed class App : WebApplicationFactory<Program>
+    /// <summary>The app with VIDA set up; Token settings from the subclass (by default VIDA's signing key).</summary>
+    public class App : WebApplicationFactory<Program>
     {
         public FakeVida Vida { get; } = new();
         private readonly string _data = Path.Combine(Path.GetTempPath(), "ortracker-tests-" + Guid.NewGuid().ToString("N"));
 
-        protected override void ConfigureWebHost(IWebHostBuilder builder) => builder
+        protected virtual IWebHostBuilder Token(IWebHostBuilder b) => b.UseSetting("Vida:Token:SigningKey", Key);
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder) => Token(builder
             .UseSetting("DataFolder", _data).UseSetting("LogFolder", Path.Combine(_data, "logs"))
             .UseSetting("Vida:ServerUrl", "https://vida.test/api")
+            .UseSetting("Vida:Token:AcceptUnsignedTokens", "false")
             .UseSetting("His:SetupId", "010266").UseSetting("His:ProjectId", "15")
             .UseSetting("Vida:AdminRoles:0", "OR Admin")
-            .UseSetting("Vida:DoctorRoles:0", "42")
-            .ConfigureTestServices(s => s.AddHttpClient<VidaLogin>().ConfigurePrimaryHttpMessageHandler(() => Vida));
+            .ConfigureTestServices(s => s.AddHttpClient<VidaLogin>().ConfigurePrimaryHttpMessageHandler(() => Vida)));
 
         protected override void Dispose(bool disposing)
         {
@@ -54,206 +59,165 @@ public sealed class VidaAuthTests : IClassFixture<VidaAuthTests.App>
         }
     }
 
+    /// <summary>No signing key, no ValidateUrl: tokens accepted by expiry alone (what the HIS env runs with until VIDA has a check).</summary>
+    public sealed class ExpiryOnlyApp : App
+    {
+        protected override IWebHostBuilder Token(IWebHostBuilder b) => b.UseSetting("Vida:Token:AcceptUnsignedTokens", "true");
+    }
+
+    /// <summary>Nothing set: every token refused.</summary>
+    public sealed class OffApp : App
+    {
+        protected override IWebHostBuilder Token(IWebHostBuilder b) => b;
+    }
+
+    /// <summary>Tokens checked by asking VIDA.</summary>
+    public sealed class AskVidaApp : App
+    {
+        protected override IWebHostBuilder Token(IWebHostBuilder b) => b.UseSetting("Vida:Token:ValidateUrl", "accounts/validate");
+    }
+
     private readonly App _app;
     public VidaAuthTests(App app) => _app = app;
 
-    private HttpClient Client() => _app.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+    /// <summary>A token like VIDA's: its claims, for this hospital, issued now, a week long, signed with key (or Key).</summary>
+    public static string Token(string? key = Key, string id = "2804", string group = "010266", string facility = "15",
+        DateTime? issued = null, DateTime? expires = null)
+    {
+        var at = issued ?? DateTime.UtcNow;
+        var d = new SecurityTokenDescriptor
+        {
+            Claims = new Dictionary<string, object>
+            {
+                ["sub"] = id, ["id"] = id, ["email"] = "test.user@example.test", ["Name"] = "TEST USER", ["EmployeeId"] = "1485",
+                ["FacilityGroupId"] = group, ["FacilityId"] = facility, ["DoctorId"] = "0", ["SESSIONID"] = "s-123",
+            },
+            IssuedAt = at, NotBefore = at, Expires = expires ?? at.AddDays(7),
+            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key ?? Key)), SecurityAlgorithms.HmacSha256),
+        };
+        return new JsonWebTokenHandler().CreateToken(d);
+    }
+
+    public static HttpClient WithToken(WebApplicationFactory<Program> app, string token)
+    {
+        var c = app.CreateClient();
+        c.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return c;
+    }
 
     [Fact]
-    public async Task A_HIS_user_VIDA_accepts_signs_in_as_admin()
+    public async Task The_config_gives_the_browser_VIDAs_login_and_no_secret()
     {
-        _app.Vida.Route = null;
-        _app.Vida.Answer = FakeVida.Json(new { isSuccess = true, data = new { memberId = 2804, memberName = "Dr. Sara Malik", accessToken = "abc.def.ghi" } });
-        var c = Client();
-        var res = await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass" });
+        var c = _app.CreateClient();
+        var v = (await c.GetFromJsonAsync<JsonElement>("/api/auth/config")).GetProperty("vida");
+        Assert.True(v.GetProperty("enabled").GetBoolean());
+        Assert.Equal("https://vida.test/api/accounts/authenticate", v.GetProperty("loginUrl").GetString());
+        Assert.Equal("userId", v.GetProperty("userNameField").GetString());
+        Assert.True(v.GetProperty("userNameAsNumber").GetBoolean());
+        Assert.Equal("facilityGroupId", v.GetProperty("setupIdField").GetString());
+        Assert.Equal("010266", v.GetProperty("setupId").GetString());
+        Assert.Equal("facilityId", v.GetProperty("projectIdField").GetString());
+        Assert.Equal(15, v.GetProperty("projectId").GetInt32());
+        Assert.Equal("access_token", v.GetProperty("tokenField").GetString());
+        Assert.Equal("signature", v.GetProperty("tokenCheck").GetString());
+        Assert.DoesNotContain(Key, v.GetRawText());
+    }
 
+    [Fact]
+    public async Task A_VIDA_token_signs_the_user_in_as_admin_on_every_request()
+    {
+        var c = WithToken(_app, Token());
+        var res = await c.PostAsync("/api/auth/session", null);
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         var me = await res.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("Dr. Sara Malik", me.GetProperty("displayName").GetString());
+        Assert.Equal("2804", me.GetProperty("userName").GetString());
+        Assert.Equal("TEST USER", me.GetProperty("displayName").GetString());
         Assert.Equal("admin", me.GetProperty("role").GetString());
         Assert.Equal("vida", me.GetProperty("source").GetString());
-        // The request VIDA got: the configured path and field names.
-        Assert.Equal("https://vida.test/api/accounts/authenticate", _app.Vida.LastUrl!.ToString());
-        Assert.Equal(2804, _app.Vida.LastBody!.Value.GetProperty("userId").GetInt64()); // a number, as VIDA wants
-        Assert.Equal("his-pass", _app.Vida.LastBody!.Value.GetProperty("password").GetString());
-        // The hospital, from the His section: setupId a string (it can start with 0), projectId a number.
-        Assert.Equal("010266", _app.Vida.LastBody!.Value.GetProperty("facilityGroupId").GetString());
-        Assert.Equal(15, _app.Vida.LastBody!.Value.GetProperty("facilityId").GetInt32());
+
+        // No cookie: the token alone, on each request.
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/auth/me")).StatusCode);
+        var status = await c.GetFromJsonAsync<JsonElement>("/api/auth/status");
+        Assert.Equal("2804", status.GetProperty("user").GetProperty("userName").GetString());
     }
 
     [Fact]
-    public async Task The_profile_shows_the_VIDA_answer_without_tokens_and_matches_roles()
+    public async Task The_profile_shows_the_token_claims_but_never_the_token()
     {
-        _app.Vida.Route = null;
-        _app.Vida.Answer = FakeVida.Json(new { isSuccess = true, data = new { memberId = 2804, memberName = "Dr. Sara Malik", email = "s@x.test", token = "secret-jwt", roles = new[] { "OR Admin", "42" } } });
-        var c = Client();
-        await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass" });
-        var p = await c.GetFromJsonAsync<JsonElement>("/api/auth/profile");
-
-        Assert.Equal(2804, p.GetProperty("memberId").GetInt32());
-        var vida = p.GetProperty("vida").EnumerateArray().Select(f => f.GetProperty("name").GetString()).ToList();
-        Assert.Contains("data.email", vida);
-        Assert.DoesNotContain("data.token", vida);
-        Assert.DoesNotContain("secret-jwt", p.GetRawText());
-        Assert.Equal("admin", p.GetProperty("access").GetProperty("wouldBe").GetString());
-        Assert.False(p.GetProperty("access").GetProperty("enforced").GetBoolean());
-        var matches = p.GetProperty("roles").EnumerateArray().SelectMany(r => r.GetProperty("matches").EnumerateArray().Select(m => m.GetString())).ToList();
-        Assert.Contains("admin", matches);
-        Assert.Contains("doctor", matches);
-        // HIS is not set up here: the profile says so instead of failing.
-        Assert.NotEmpty(p.GetProperty("errors").EnumerateArray());
-    }
-
-    [Theory]
-    [InlineData(HttpStatusCode.Unauthorized, """{"message":"Invalid user"}""")]
-    [InlineData(HttpStatusCode.BadRequest, "")]
-    [InlineData(HttpStatusCode.OK, """{"isSuccess":false,"message":"Invalid user name or password"}""")]
-    [InlineData(HttpStatusCode.OK, """{"Data":{"IsAuthenticated":false}}""")]
-    public async Task VIDA_refusing_is_a_wrong_password(HttpStatusCode status, string body)
-    {
-        _app.Vida.Route = null;
-        _app.Vida.Answer = () => new HttpResponseMessage(status) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
-        var res = await Client().PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "wrong" });
-        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
-    }
-
-    [Fact]
-    public async Task VIDA_down_says_so()
-    {
-        _app.Vida.Route = null;
-        _app.Vida.Answer = () => throw new HttpRequestException("No such host is known.",
-            new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound));
-        var c = Client();
-        var res = await c.PostAsJsonAsync("/api/auth/login", new { userName = "down-user", password = "his-pass" });
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
-        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("VIDA_UNAVAILABLE", body.GetProperty("error").GetProperty("code").GetString());
-
-        // The backup admin sees why in the recent sign-ins: DNS.
-        await c.PostAsJsonAsync("/api/auth/login", new { userName = "admin", password = "123" });
-        var p = await c.GetFromJsonAsync<JsonElement>("/api/auth/profile");
-        var attempt = p.GetProperty("recentSignIns").EnumerateArray().First(a => a.GetProperty("userName").GetString() == "down-user");
-        Assert.Equal("vida-unreachable", attempt.GetProperty("outcome").GetString());
-        Assert.StartsWith("DNS", attempt.GetProperty("trace").GetProperty("error").GetString());
-        Assert.Contains(p.GetProperty("diagnostics").EnumerateArray(), d => d.GetProperty("title").GetString() == "VIDA settings");
-    }
-
-    [Fact]
-    public async Task The_backup_login_from_settings_does_not_ask_VIDA()
-    {
-        var before = _app.Vida.Calls;
-        var c = Client();
-        var res = await c.PostAsJsonAsync("/api/auth/login", new { userName = "admin", password = "123" });
+        var token = Token();
+        var c = WithToken(_app, token);
+        var res = await c.GetAsync("/api/auth/profile");
+        var text = await res.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        Assert.Equal(before, _app.Vida.Calls);
-        var p = await c.GetFromJsonAsync<JsonElement>("/api/auth/profile");
-        Assert.Equal("settings", p.GetProperty("source").GetString());
+        var p = JsonDocument.Parse(text).RootElement;
+        Assert.Equal(2804, p.GetProperty("memberId").GetInt32());
+        Assert.Equal("signature", p.GetProperty("tokenCheck").GetString());
+        Assert.False(string.IsNullOrEmpty(p.GetProperty("tokenExpires").GetString()));
+        var claims = p.GetProperty("vida").EnumerateArray().ToDictionary(f => f.GetProperty("name").GetString()!, f => f.GetProperty("value").GetString());
+        Assert.Equal("test.user@example.test", claims["jwt.email"]);
+        Assert.Equal("010266", claims["jwt.FacilityGroupId"]);
+        Assert.DoesNotContain("jwt.SESSIONID", claims.Keys); // a session id is a secret
+        Assert.DoesNotContain(token, text);
+        Assert.DoesNotContain(token.Split('.')[2], text);
+        Assert.DoesNotContain(Key, text);
     }
 
-    /// <summary>VIDA asks for a one-time code: step 1 answers otpRequired, step 2 sends the code with the step-1 token to VerifyOtp.</summary>
-    private void OtpVida(string goodCode = "123456") => _app.Vida.Route = (path, body) => path switch
+    public static TheoryData<string, string, string> Refused() => new()
     {
-        "/api/accounts/authenticate" => FakeVida.Json(new { isSuccess = false, isOtpRequired = true, message = "OTP sent to 05******12", data = new { otpToken = new string('t', 500) } })(),
-        "/api/Authentication/VerifyOtp" when body.GetProperty("otp").GetString() == goodCode && body.GetProperty("otpToken").GetString() == new string('t', 500)
-            => FakeVida.Json(new { isSuccess = true, data = new { memberId = 2804, memberName = "Dr. Sara Malik" } })(),
-        _ => FakeVida.Json(new { isSuccess = false, message = "Invalid OTP" })(),
+        { "wrong key", Token(key: "another-key-that-is-long-enough-0123456789-xyz"), "signature" },
+        { "expired", Token(issued: DateTime.UtcNow.AddDays(-8), expires: DateTime.UtcNow.AddDays(-1)), "expired" },
+        { "other hospital", Token(group: "010999"), "not this hospital" },
+        { "other project", Token(facility: "16"), "not this hospital" },
+        { "too old a session", Token(issued: DateTime.UtcNow.AddHours(-9)), "more than 8 hours" },
+        { "not a JWT", "abc.def", "not a JWT" },
     };
 
-    [Fact]
-    public async Task A_one_time_code_step_signs_in_with_the_right_code()
+    [Theory]
+    [MemberData(nameof(Refused))]
+    public async Task A_bad_token_is_refused_with_its_reason(string why, string token, string reason)
     {
-        OtpVida();
-        var c = Client();
-        var step1 = await (await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass" })).Content.ReadFromJsonAsync<JsonElement>();
-        Assert.True(step1.GetProperty("otpRequired").GetBoolean());
-        Assert.Equal("OTP sent to 05******12", step1.GetProperty("message").GetString());
-        Assert.False(step1.TryGetProperty("otpToken", out _)); // the token stays on the server
-        Assert.Equal(HttpStatusCode.Unauthorized, (await c.GetAsync("/api/auth/me")).StatusCode);
+        _ = why;
+        var c = WithToken(_app, token);
+        var res = await c.GetAsync("/api/auth/me");
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        Assert.Contains(reason, res.Headers.GetValues("X-Auth-Error").Single());
+        var status = await c.GetFromJsonAsync<JsonElement>("/api/auth/status");
+        Assert.Equal(JsonValueKind.Null, status.GetProperty("user").ValueKind);
+        Assert.Contains(reason, status.GetProperty("tokenError").GetString());
+        var session = await c.PostAsync("/api/auth/session", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, session.StatusCode);
+        Assert.Contains(reason, session.Headers.GetValues("X-Auth-Error").Single());
+    }
 
-        var id = step1.GetProperty("challengeId").GetString();
-        var wrong = await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass", otp = "000000", challengeId = id });
-        Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
-        Assert.Equal("OTP_INVALID", (await wrong.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("code").GetString());
-
-        var ok = await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass", otp = "123456", challengeId = id });
-        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
-        Assert.Equal("Dr. Sara Malik", (await ok.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("displayName").GetString());
-        // The code is sent to VerifyOtp with the user name and the hospital, never the password.
-        Assert.False(_app.Vida.LastBody!.Value.TryGetProperty("password", out _));
-        Assert.Equal(2804, _app.Vida.LastBody!.Value.GetProperty("userId").GetInt64());
-        Assert.Equal(15, _app.Vida.LastBody!.Value.GetProperty("facilityId").GetInt32());
-
-        // Used: the same challenge cannot sign in again.
-        var reuse = await Client().PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass", otp = "123456", challengeId = id });
-        Assert.Equal("OTP_EXPIRED", (await reuse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("code").GetString());
-
+    [Fact]
+    public async Task The_backup_login_from_settings_keeps_its_cookie()
+    {
+        var c = _app.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        var res = await c.PostAsJsonAsync("/api/auth/login", new { userName = "admin", password = "123" });
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         var p = await c.GetFromJsonAsync<JsonElement>("/api/auth/profile");
-        Assert.Equal("OTP check", p.GetProperty("signInTrace").GetProperty("step").GetString());
-        Assert.Contains("otp=(6 characters)", p.GetProperty("signInTrace").GetProperty("sent").EnumerateArray().Select(x => x.GetString()));
-        Assert.DoesNotContain("tttttttttt", p.GetRawText());
+        Assert.Equal("settings", p.GetProperty("source").GetString());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _app.CreateClient().GetAsync("/api/auth/me")).StatusCode);
     }
 
     [Fact]
-    public async Task Another_users_challenge_or_too_many_codes_ends_the_sign_in()
+    public async Task What_the_browser_saw_at_VIDA_is_in_the_recent_sign_ins()
     {
-        OtpVida();
-        var c = Client();
-        var step1 = await (await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass" })).Content.ReadFromJsonAsync<JsonElement>();
-        var id = step1.GetProperty("challengeId").GetString();
+        var anon = _app.CreateClient();
+        var res = await anon.PostAsJsonAsync("/api/auth/attempt", new
+        {
+            userName = "2805", outcome = "otp-wrong",
+            trace = new { step = "OTP check", url = "https://vida.test/api/Authentication/VerifyOtp", sent = new[] { "otp=(6 characters)" }, status = 200, message = "Invalid OTP" },
+        });
+        Assert.Equal(HttpStatusCode.NoContent, res.StatusCode);
+        await anon.PostAsJsonAsync("/api/auth/attempt", new { userName = "2805", outcome = "something made up" });
 
-        var other = await c.PostAsJsonAsync("/api/auth/login", new { userName = "9999", password = "x", otp = "123456", challengeId = id });
-        Assert.Equal("OTP_EXPIRED", (await other.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("code").GetString());
-
-        string? code = null;
-        for (var i = 0; i < 5; i++)
-            code = (await (await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass", otp = "000000", challengeId = id }))
-                .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("code").GetString();
-        Assert.Equal("OTP_EXPIRED", code);
-        var late = await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass", otp = "123456", challengeId = id });
-        Assert.Equal(HttpStatusCode.Unauthorized, late.StatusCode);
-    }
-
-    /// <summary>A made-up token in VIDA's shape (claims as VIDA sends them; not a real user, not signed).</summary>
-    private static string FakeJwt(object claims)
-    {
-        static string B64(object o) => Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(o)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        return $"{B64(new { alg = "HS256", typ = "JWT" })}.{B64(claims)}.c2lnbmF0dXJlLW5vdC1jaGVja2Vk";
-    }
-
-    [Fact]
-    public async Task VIDAs_real_answer_shape_signs_in_with_the_token_claims()
-    {
-        _app.Vida.Route = null;
-        var token = FakeJwt(new { sub = "2804", email = "test.user@example.test", id = "2804", Name = "TEST USER", EmployeeId = "1485",
-            FacilityGroupId = "010266", FacilityId = "15", DoctorId = "1485", SESSIONID = "99999999", ClinicId = "1", exp = 1798379503 });
-        _app.Vida.Answer = FakeVida.Json(new { success = true, access_token = token, refresh_token = "opaque-refresh-value", expiry_date = "2026-12-27T16:51:43+03:00" });
-        var c = Client();
-        var me = await (await c.PostAsJsonAsync("/api/auth/login", new { userName = "2804", password = "his-pass" })).Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("TEST USER", me.GetProperty("displayName").GetString());
-
-        var p = await c.GetFromJsonAsync<JsonElement>("/api/auth/profile");
-        Assert.Equal(2804, p.GetProperty("memberId").GetInt32());
-        Assert.Equal("VIDA's answer (jwt.id)", p.GetProperty("memberLookup").GetString());
-        var vida = p.GetProperty("vida").EnumerateArray().ToDictionary(f => f.GetProperty("name").GetString()!, f => f.GetProperty("value").GetString());
-        Assert.Equal("1485", vida["jwt.DoctorId"]);
-        Assert.Equal("2026-12-27T16:51:43+03:00", vida["expiry_date"]);
-        Assert.StartsWith("1798379503 (", vida["jwt.exp"]);
-        Assert.False(vida.ContainsKey("jwt.SESSIONID"));
-        Assert.DoesNotContain("opaque-refresh-value", p.GetRawText());
-        Assert.DoesNotContain(token.Split('.')[1], p.GetRawText());
-        Assert.DoesNotContain("99999999", p.GetRawText());
-    }
-
-    [Fact]
-    public void A_role_object_is_one_role_with_its_id_and_name()
-    {
-        var r = VidaLogin.Parse(JsonDocument.Parse("""
-            {"result":{"MemberID":"77","MemberName":"Nurse A","Roles":[{"RoleID":3,"RoleName":"Surgeon"},{"RoleID":9}],"role":"Viewer"}}
-            """).RootElement);
-        Assert.True(r.Ok);
-        Assert.Equal(77, r.MemberId);
-        Assert.Equal("Nurse A", r.DisplayName);
-        Assert.Equal([new VidaRole("3", "Surgeon"), new VidaRole("9", null), new VidaRole(null, "Viewer")], r.Roles);
+        var p = await WithToken(_app, Token()).GetFromJsonAsync<JsonElement>("/api/auth/profile");
+        var recent = p.GetProperty("recentSignIns").EnumerateArray().ToList();
+        var wrong = recent.First(a => a.GetProperty("outcome").GetString() == "otp-wrong");
+        Assert.Equal("browser", wrong.GetProperty("via").GetString());
+        Assert.Equal("Invalid OTP", wrong.GetProperty("trace").GetProperty("message").GetString());
+        Assert.Contains(recent, a => a.GetProperty("outcome").GetString() == "other");
     }
 
     [Theory]
@@ -271,4 +235,63 @@ public sealed class VidaAuthTests : IClassFixture<VidaAuthTests.App>
     [InlineData("ConsultantID", false)]
     [InlineData("OrganizationalRole", false)]
     public void Secrets_are_recognised_by_name(string name, bool secret) => Assert.Equal(secret, VidaLogin.IsSecret(name));
+}
+
+/// <summary>Until VIDA has a token check: tokens accepted by their expiry (and hospital), whoever signed them.</summary>
+public sealed class VidaExpiryOnlyTests(VidaAuthTests.ExpiryOnlyApp app) : IClassFixture<VidaAuthTests.ExpiryOnlyApp>
+{
+    [Fact]
+    public async Task Any_unexpired_token_for_this_hospital_is_accepted()
+    {
+        var c = VidaAuthTests.WithToken(app, VidaAuthTests.Token(key: "whatever-key-vida-uses-we-do-not-know-it-012345"));
+        Assert.Equal(HttpStatusCode.OK, (await c.PostAsync("/api/auth/session", null)).StatusCode);
+        Assert.Equal("expiry only", (await c.GetFromJsonAsync<JsonElement>("/api/auth/config")).GetProperty("vida").GetProperty("tokenCheck").GetString());
+    }
+
+    [Fact]
+    public async Task An_expired_token_or_another_hospital_is_still_refused()
+    {
+        var expired = VidaAuthTests.WithToken(app, VidaAuthTests.Token(issued: DateTime.UtcNow.AddDays(-8), expires: DateTime.UtcNow.AddDays(-1)));
+        var res = await expired.GetAsync("/api/auth/me");
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        Assert.Contains("expired", res.Headers.GetValues("X-Auth-Error").Single());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await VidaAuthTests.WithToken(app, VidaAuthTests.Token(group: "010999")).GetAsync("/api/auth/me")).StatusCode);
+    }
+}
+
+public sealed class VidaTokensOffTests(VidaAuthTests.OffApp app) : IClassFixture<VidaAuthTests.OffApp>
+{
+    [Fact]
+    public async Task With_no_way_to_check_tokens_every_token_is_refused()
+    {
+        var res = await VidaAuthTests.WithToken(app, VidaAuthTests.Token()).GetAsync("/api/auth/me");
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        Assert.Contains("cannot check VIDA tokens", res.Headers.GetValues("X-Auth-Error").Single());
+    }
+}
+
+public sealed class VidaAskTests(VidaAuthTests.AskVidaApp app) : IClassFixture<VidaAuthTests.AskVidaApp>
+{
+    [Fact]
+    public async Task VIDA_is_asked_once_per_token_and_its_no_is_a_refusal()
+    {
+        app.Vida.Answer = r => new HttpResponseMessage(r.Headers.Authorization?.Scheme == "Bearer" ? HttpStatusCode.OK : HttpStatusCode.BadRequest);
+        var good = VidaAuthTests.Token(key: "unknown-to-us-but-vida-knows-it-0123456789-abc");
+        var c = VidaAuthTests.WithToken(app, good);
+        var before = app.Vida.Calls;
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(before + 1, app.Vida.Calls); // the answer is reused
+        Assert.Equal("https://vida.test/api/accounts/validate", app.Vida.LastUrl!.ToString());
+
+        app.Vida.Answer = _ => new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        var res = await VidaAuthTests.WithToken(app, VidaAuthTests.Token(id: "2805")).GetAsync("/api/auth/me");
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        Assert.Contains("VIDA did not accept", res.Headers.GetValues("X-Auth-Error").Single());
+
+        app.Vida.Answer = _ => new HttpResponseMessage(HttpStatusCode.BadGateway);
+        res = await VidaAuthTests.WithToken(app, VidaAuthTests.Token(id: "2806")).GetAsync("/api/auth/me");
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        Assert.Contains("could not check", res.Headers.GetValues("X-Auth-Error").Single());
+    }
 }

@@ -1,6 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using Microsoft.Extensions.Options;
 
 namespace OrTracker.Api.Auth;
 
@@ -9,9 +7,11 @@ public sealed record SignInAttempt
 {
     public DateTime Time { get; init; } = DateTime.Now;
     public required string UserName { get; init; }
-    /// <summary>"settings" (the backup login), "vida" or "otp" (the one-time code step).</summary>
+    /// <summary>"settings" (the backup login), "vida" (a VIDA token this server accepted) or "browser" (reported by the browser).</summary>
     public required string Via { get; init; }
-    /// <summary>signed-in, wrong-password, otp-required, otp-wrong, otp-expired, vida-unreachable, vida-off.</summary>
+    /// <summary>
+    /// signed-in, wrong-password, token-refused; reported by the browser: otp-required, otp-wrong, vida-refused, vida-unreachable.
+    /// </summary>
     public required string Outcome { get; init; }
     public int? MemberId { get; init; }
     public string? MemberLookup { get; init; }
@@ -37,51 +37,4 @@ public sealed class SignInLog
 
     /// <summary>The newest first.</summary>
     public IReadOnlyList<SignInAttempt> Recent(int count = 50) => _items.Reverse().Take(count).ToList();
-}
-
-/// <summary>A sign-in waiting for its one-time code: who, what VIDA's first answer gave to send back, and how many codes were tried.</summary>
-public sealed class OtpChallenge
-{
-    public required string Id { get; init; }
-    public required string UserName { get; init; }
-    public required IReadOnlyDictionary<string, string> Carry { get; init; }
-    public DateTime Expires { get; init; }
-    public int Attempts { get; set; }
-}
-
-/// <summary>
-/// Sign-ins waiting for a one-time code, kept on the server (the carried fields may be tokens: they never go to the browser).
-/// The browser only gets a random id. Each expires after Vida:Otp:ExpiryMinutes and allows Vida:Otp:MaxAttempts codes.
-/// </summary>
-public sealed class OtpChallenges(IOptions<VidaOptions> options)
-{
-    private readonly VidaOtpOptions _o = options.Value.Otp;
-    private readonly ConcurrentDictionary<string, OtpChallenge> _items = new();
-
-    public int MaxAttempts => Math.Max(1, _o.MaxAttempts);
-
-    public OtpChallenge Start(string userName, IReadOnlyDictionary<string, string> carry)
-    {
-        foreach (var old in _items.Where(i => i.Value.Expires < DateTime.UtcNow || i.Value.UserName.Equals(userName, StringComparison.OrdinalIgnoreCase)))
-            _items.TryRemove(old.Key, out _);
-        var c = new OtpChallenge
-        {
-            Id = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)),
-            UserName = userName,
-            Carry = carry,
-            Expires = DateTime.UtcNow.AddMinutes(Math.Clamp(_o.ExpiryMinutes, 1, 30)),
-        };
-        _items[c.Id] = c;
-        return c;
-    }
-
-    /// <summary>The waiting sign-in of this id and user, or null when there is none (expired, used, or another user's).</summary>
-    public OtpChallenge? Find(string? id, string userName)
-    {
-        if (string.IsNullOrEmpty(id) || !_items.TryGetValue(id, out var c)) return null;
-        if (c.Expires < DateTime.UtcNow) { _items.TryRemove(id, out _); return null; }
-        return c.UserName.Equals(userName, StringComparison.OrdinalIgnoreCase) ? c : null;
-    }
-
-    public void End(string id) => _items.TryRemove(id, out _);
 }

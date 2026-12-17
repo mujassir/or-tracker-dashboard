@@ -2,6 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
+import { VidaClient } from '../core/vida';
 import { Icon } from '../shared/icon';
 
 interface Field { name: string; value: string; }
@@ -14,7 +15,8 @@ export interface Profile {
   access: { wouldBe: 'admin' | 'doctor' | 'none'; enforced: boolean; adminRoles: string[]; doctorRoles: string[] };
   errors: string[];
   memberLookup: string | null;
-  signInTrace: VidaTrace | null;
+  tokenExpires: string | null;
+  tokenCheck: string | null;
   diagnostics: { title: string; fields: Field[] }[];
   sentryParts: { part: string; elapsedMs: number; rows: number; error: string | null }[];
   sentryColumns: Record<string, string[]>;
@@ -23,7 +25,7 @@ export interface Profile {
 }
 interface VidaTrace {
   step: string; url: string; sent: string[]; status: number | null; reason: string | null; contentType: string | null;
-  bytes: number; elapsedMs: number; answerFields: string[]; message: string | null; error: string | null;
+  bytes: number; elapsedMs: number; answerFields: string[]; message: string | null; error: string | null; at?: string;
 }
 interface SignInAttempt {
   time: string; userName: string; via: string; outcome: string; memberId: number | null; memberLookup: string | null;
@@ -68,6 +70,7 @@ interface VidaProbe {
           <dd>@if (p.source === 'vida') { <span class="chip info">HIS (VIDA)</span> } @else { <span class="chip warn">Backup login (settings)</span> }</dd>
           <dt>Role in OR Tracker</dt><dd class="cap">{{ p.appRole || '—' }}</dd>
           <dt>Signed in at</dt><dd>{{ when(p.signedInAt) }}</dd>
+          @if (p.tokenExpires) { <dt>VIDA token expires</dt><dd>{{ p.tokenExpires }}</dd> }
           @if (p.source === 'vida') {
             <dt>HIS member id</dt><dd>{{ p.memberId ?? 'Not found' }}</dd>
             <dt>Hospital</dt><dd>Setup {{ p.setupId || '—' }}, project {{ p.projectId || '—' }}</dd>
@@ -127,13 +130,13 @@ interface VidaProbe {
           </section>
 
           <section class="card">
-            <h2>VIDA sign-in answer</h2>
-            <p class="faint small">What the VIDA API answered when you signed in. Tokens and passwords are never kept.</p>
+            <h2>VIDA token</h2>
+            <p class="faint small">The claims of the VIDA token this browser sends, as the server read them. The token itself is never shown.</p>
             @if (p.vida.length) {
               <dl class="kv fields">
                 @for (f of p.vida; track $index) { <dt>{{ f.name }}</dt><dd>{{ f.value || '—' }}</dd> }
               </dl>
-            } @else { <p class="faint small">VIDA answered with no details.</p> }
+            } @else { <p class="faint small">The token has no claims to show.</p> }
           </section>
         </div>
       }
@@ -161,18 +164,21 @@ interface VidaProbe {
         @if (probeError()) { <p class="notice bad">{{ probeError() }}</p> }
       </section>
 
-      @if (p.source === 'vida') {
-        <section class="card">
-          <h2>This sign-in</h2>
-          <dl class="kv fields">
-            <dt>Member found by</dt><dd>{{ p.memberLookup || '—' }}</dd>
-          </dl>
-          @if (p.signInTrace; as t) {
-            <dl class="trace">@for (f of traceFields(t); track f.name) { <dt>{{ f.name }}</dt><dd [class.bad]="f.bad">{{ f.value || '—' }}</dd> }</dl>
-          }
-          @else { <p class="faint small">No trace kept for this sign-in (signed in before this version: sign in again).</p> }
-        </section>
-      }
+      <section class="card">
+        <div class="row between">
+          <h2>Sign-in from this browser</h2>
+          <button type="button" class="btn sm" (click)="checkFromBrowser()" [disabled]="browserChecking()">{{ browserChecking() ? 'Checking…' : 'Check VIDA from this browser' }}</button>
+        </div>
+        <p class="faint small">HIS users sign in at VIDA directly from the browser. The last call this browser made to VIDA (no password, code or token).</p>
+        <dl class="kv fields">
+          @if (p.source === 'vida') { <dt>Member found by</dt><dd>{{ p.memberLookup || '—' }}</dd> }
+          <dt>Token check on the server</dt><dd [class.bad]="p.tokenCheck === 'expiry only' || p.tokenCheck === 'off'">{{ p.tokenCheck || '—' }}</dd>
+        </dl>
+        @if (browserTrace; as t) {
+          <dl class="trace">@for (f of traceFields(t); track f.name) { <dt>{{ f.name }}</dt><dd [class.bad]="f.bad">{{ f.value || '—' }}</dd> }</dl>
+        } @else { <p class="faint small">This browser has not called VIDA yet.</p> }
+        @if (browserCheck(); as b) { <p class="notice" [class.bad]="!b.ok" [class.good]="b.ok">{{ b.text }}</p> }
+      </section>
 
       <div class="grid two">
         @for (d of p.diagnostics; track d.title) {
@@ -262,6 +268,11 @@ interface VidaProbe {
 })
 export class ProfilePage {
   private api = inject(Api);
+  private vida = inject(VidaClient);
+  /** The last call this browser made to VIDA (kept in local storage by the sign-in). */
+  readonly browserTrace: VidaTrace | null = this.vida.lastTrace();
+  readonly browserCheck = signal<{ ok: boolean; text: string } | null>(null);
+  readonly browserChecking = signal(false);
   readonly p = signal<Profile | null>(null);
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
@@ -288,9 +299,34 @@ export class ProfilePage {
     finally { this.checking.set(false); }
   }
 
+  /**
+   * Can this browser call VIDA's login? A POST with no user and no password (so no account is touched): any answer means VIDA is
+   * reachable and allows this site (CORS); a failure is the network, CORS, the certificate, or HTTPS calling HTTP.
+   */
+  async checkFromBrowser(): Promise<void> {
+    this.browserChecking.set(true); this.browserCheck.set(null);
+    try {
+      const c = await this.vida.config();
+      const url = c.loginUrl;
+      if (!c.enabled || !url) { this.browserCheck.set({ ok: false, text: 'VIDA is not set up on the server (Vida:ServerUrl).' }); return; }
+      if (location.protocol === 'https:' && url.startsWith('http:')) {
+        this.browserCheck.set({ ok: false, text: `Blocked: this site is HTTPS and VIDA's login is HTTP (${url}). The browser does not allow it (mixed content).` });
+        return;
+      }
+      const started = performance.now();
+      try {
+        const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', mode: 'cors', credentials: 'omit', cache: 'no-store' });
+        this.browserCheck.set({ ok: true, text: `VIDA answered HTTP ${res.status} in ${Math.round(performance.now() - started)} ms at ${url}: reachable from this browser, and it allows ${location.origin} (CORS).` });
+      } catch (e) {
+        this.browserCheck.set({ ok: false, text: `This browser could not call ${url}: the network, VIDA not allowing ${location.origin} (CORS), or its certificate. The browser's console says which. (${e instanceof Error ? e.message : String(e)})` });
+      }
+    } catch (e) { this.browserCheck.set({ ok: false, text: toApiError(e).message }); }
+    finally { this.browserChecking.set(false); }
+  }
+
   /** Everything on the page as JSON, to paste into a ticket or a chat. */
   async copy(): Promise<void> {
-    const text = JSON.stringify({ copiedAt: new Date().toISOString(), page: location.href, profile: this.p(), vidaCheck: this.probe() }, null, 2);
+    const text = JSON.stringify({ copiedAt: new Date().toISOString(), page: location.href, profile: this.p(), vidaCheck: this.probe(), browserTrace: this.browserTrace, browserCheck: this.browserCheck(), userAgent: navigator.userAgent }, null, 2);
     try { await navigator.clipboard.writeText(text); }
     catch {
       const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
@@ -302,7 +338,7 @@ export class ProfilePage {
 
   traceFields(t: VidaTrace): { name: string; value: string; bad?: boolean }[] {
     return [
-      { name: 'Step', value: t.step },
+      { name: 'Step', value: t.step + (t.at ? ` · ${new Date(t.at).toLocaleString()}` : '') },
       { name: 'POST', value: t.url },
       { name: 'Sent', value: t.sent.join(', ') },
       { name: 'HTTP', value: t.status ? `${t.status} ${t.reason ?? ''}` : '', bad: !t.status },

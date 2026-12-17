@@ -5,43 +5,6 @@ using OrTracker.Api.His;
 
 namespace OrTracker.Api.Auth;
 
-/// <summary>
-/// What the sign-in cookie keeps of a VIDA sign-in: the answer's fields (secrets already left out), roles, the call's trace and how the
-/// SENTRY member was found. Shown on the profile, so a sign-in can be investigated after the fact.
-/// </summary>
-public sealed record VidaSnapshot(List<string[]> Fields, List<VidaRole> Roles)
-{
-    public const string Claim = "vida";
-    /// <summary>The most characters of fields kept in the cookie; more are left out (the profile says so).</summary>
-    private const int MaxChars = 3000;
-
-    public VidaTrace? Trace { get; init; }
-    public string? MemberLookup { get; init; }
-
-    public static VidaSnapshot Of(VidaResult r, string? memberLookup)
-    {
-        var kept = new List<string[]>();
-        var size = 0;
-        foreach (var f in r.Fields)
-        {
-            size += f.Key.Length + f.Value.Length;
-            if (size > MaxChars) { kept.Add(["…", $"{r.Fields.Count - kept.Count} more field(s) not kept"]); break; }
-            kept.Add([f.Key, f.Value]);
-        }
-        // The answer's field names are already in Fields: not kept twice.
-        return new VidaSnapshot(kept, r.Roles.ToList()) { Trace = r.Trace with { AnswerFields = [] }, MemberLookup = memberLookup };
-    }
-
-    public string ToJson() => JsonSerializer.Serialize(this);
-
-    public static VidaSnapshot? From(ClaimsPrincipal user)
-    {
-        var json = user.FindFirstValue(Claim);
-        if (string.IsNullOrEmpty(json)) return null;
-        try { return JsonSerializer.Deserialize<VidaSnapshot>(json); } catch (JsonException) { return null; }
-    }
-}
-
 /// <summary>A titled list of name/value pairs on the profile's diagnostics.</summary>
 public sealed record DiagSection(string Title, IReadOnlyList<Field> Fields);
 
@@ -53,7 +16,7 @@ public sealed record Profile
 {
     public required string UserName { get; init; }
     public required string DisplayName { get; init; }
-    /// <summary>"vida" (a HIS user) or "settings" (the backup login from appsettings.json).</summary>
+    /// <summary>"vida" (a HIS user, by a VIDA token) or "settings" (the backup login from appsettings.json).</summary>
     public required string Source { get; init; }
     public required string AppRole { get; init; }
     public string? SignedInAt { get; init; }
@@ -70,8 +33,10 @@ public sealed record Profile
     // ── For investigating problems on the server ──
     /// <summary>How the SENTRY member was matched to the user name (at sign-in, or now).</summary>
     public string? MemberLookup { get; init; }
-    /// <summary>The VIDA call that signed this session in.</summary>
-    public VidaTrace? SignInTrace { get; init; }
+    /// <summary>When the VIDA token expires (VIDA's own expiry; the app also ends the session after Vida:Token:MaxSessionHours).</summary>
+    public string? TokenExpires { get; init; }
+    /// <summary>How this server checks VIDA tokens: "signature", "VIDA check", "expiry only" (unsafe) or "off".</summary>
+    public string? TokenCheck { get; init; }
     /// <summary>App, request, session, HIS connection and VIDA settings, as name/value pairs.</summary>
     public IReadOnlyList<DiagSection> Diagnostics { get; init; } = [];
     public IReadOnlyList<HisUserPart> SentryParts { get; init; } = [];
@@ -92,20 +57,19 @@ public sealed class UserProfiles(HisUsers users, HisDb his, IOptions<VidaOptions
     public const string SourceClaim = "source", MemberClaim = "memberId";
     private readonly VidaOptions _o = vida.Value;
 
-    /// <summary>The SENTRY member of a user VIDA accepted, and how it was found. Never throws: sign-in goes on without it.</summary>
-    public async Task<MemberLookup> TryFindMemberAsync(string userName, VidaResult? fromVida, CancellationToken ct)
+    /// <summary>The SENTRY member of a user name, and how it was found. Never throws.</summary>
+    public async Task<MemberLookup> TryFindMemberAsync(string userName, CancellationToken ct)
     {
-        if (fromVida?.MemberId is > 0) return new(fromVida.MemberId, $"VIDA's answer ({fromVida.MemberIdField})");
         if (!his.IsConfigured) return new(null, "HIS is not set up (ConnectionStrings:His, His:SetupId, His:ProjectId)");
         try
         {
             var found = await users.FindMemberIdAsync(userName, ct);
-            log.LogInformation("Sign-in of {User}: SENTRY member {MemberId}: {How}", userName, found.MemberId, found.How);
+            log.LogInformation("Profile of {User}: SENTRY member {MemberId}: {How}", userName, found.MemberId, found.How);
             return found;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            log.LogWarning(e, "Sign-in of {User}: the SENTRY user could not be looked up", userName);
+            log.LogWarning(e, "Profile of {User}: the SENTRY user could not be looked up", userName);
             return new(null, $"the SENTRY lookup failed: {(e is AppError ? e.Message : e.GetType().Name + ": " + e.Message)}");
         }
     }
@@ -117,9 +81,8 @@ public sealed class UserProfiles(HisUsers users, HisDb his, IOptions<VidaOptions
         var name = user.Identity?.Name ?? "";
         var source = user.FindFirstValue(SourceClaim) ?? "settings";
         var errors = new List<string>();
-        var snapshot = VidaSnapshot.From(user);
         int? memberId = int.TryParse(user.FindFirstValue(MemberClaim), out var m) ? m : null;
-        var lookup = snapshot?.MemberLookup;
+        var lookup = memberId is null ? null : $"the VIDA token's id ({memberId})";
 
         HisUser? hisUser = null;
         if (source == "vida")
@@ -129,7 +92,7 @@ public sealed class UserProfiles(HisUsers users, HisDb his, IOptions<VidaOptions
             {
                 if (memberId is null)
                 {
-                    var found = await TryFindMemberAsync(name, null, ct);
+                    var found = await TryFindMemberAsync(name, ct);
                     memberId = found.MemberId;
                     lookup = $"now: {found.How}";
                 }
@@ -149,9 +112,6 @@ public sealed class UserProfiles(HisUsers users, HisDb his, IOptions<VidaOptions
             roles.Add(new ProfileRole(r.Scope, r.ProjectId, r.RoleId, r.RoleName, here,
                 here ? Matches(r.RoleId.ToString(), r.RoleName) : []));
         }
-        foreach (var r in snapshot?.Roles ?? [])
-            roles.Add(new ProfileRole("vida", null, int.TryParse(r.Id, out var id) ? id : null, r.Name, true, Matches(r.Id, r.Name)));
-
         var all = roles.SelectMany(r => r.Matches).ToHashSet();
         return new Profile
         {
@@ -163,14 +123,16 @@ public sealed class UserProfiles(HisUsers users, HisDb his, IOptions<VidaOptions
             MemberId = memberId,
             SetupId = his.Options.SetupId,
             ProjectId = his.ProjectId,
-            Vida = snapshot?.Fields.Where(f => f.Length == 2).Select(f => new Field(f[0], f[1])).ToList() ?? [],
+            // The token's claims, as the API read them (secrets left out); the token itself is never shown.
+            Vida = user.Claims.Where(c => c.Type.StartsWith(VidaTokenAuth.ClaimPrefix, StringComparison.Ordinal)).Select(c => new Field(c.Type, c.Value)).ToList(),
             Member = hisUser?.Member.Select(f => new Field(f.Key, f.Value)).ToList() ?? [],
             Roles = roles,
             Doctor = hisUser?.Doctor,
             Access = new ProfileAccess(all.Contains("admin") ? "admin" : all.Contains("doctor") ? "doctor" : "none", false, _o.AdminRoles, _o.DoctorRoles),
             Errors = errors,
             MemberLookup = lookup,
-            SignInTrace = snapshot?.Trace,
+            TokenExpires = DateTime.TryParse(user.FindFirstValue("expires"), null, System.Globalization.DateTimeStyles.RoundtripKind, out var ex) ? ex.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : null,
+            TokenCheck = _o.Token.Mode,
             Diagnostics = await DiagnosticsAsync(http, user, ct),
             SentryParts = hisUser?.Parts ?? [],
             SentryColumns = hisUser?.Columns ?? new Dictionary<string, string[]>(),
@@ -217,8 +179,11 @@ public sealed class UserProfiles(HisUsers users, HisDb his, IOptions<VidaOptions
             F("X-Forwarded-Proto", req.Headers["X-Forwarded-Proto"].ToString()),
             F("Browser", req.Headers.UserAgent.ToString()),
             F("Signed in at", issued),
-            F("Session ends at", issued?.AddHours(8)),
-            F("Session rule", "ends after 60 idle minutes, or 8 hours after sign-in"),
+            F("Session ends at", user.FindFirstValue(SourceClaim) == "vida" && _o.Token.MaxSessionHours > 0 ? issued?.AddHours(_o.Token.MaxSessionHours) : issued?.AddHours(8)),
+            F("Session rule", user.FindFirstValue(SourceClaim) == "vida"
+                ? $"VIDA token in the Authorization header: ends when the token expires, or {_o.Token.MaxSessionHours} hours after the VIDA sign-in"
+                : "sign-in cookie: ends after 60 idle minutes, or 8 hours after sign-in"),
+            F("Sent a VIDA token", VidaTokenAuth.HasBearer(req)),
         ]);
 
         var c = await his.CheckAsync(ct);
@@ -245,17 +210,28 @@ public sealed class UserProfiles(HisUsers users, HisDb his, IOptions<VidaOptions
             F("Configured", _o.IsConfigured),
             F("Server URL", _o.ServerUrl),
             F("Login URL", _o.IsConfigured ? vidaLogin.LoginUrl : ""),
-            F("Login fields", $"{_o.UserNameField}, {_o.PasswordField}, {_o.SetupIdField} (= {o.SetupId}), {_o.ProjectIdField} (= {o.ProjectId})"),
+            F("Login fields", $"{_o.UserNameField}{(_o.UserNameAsNumber ? " (number)" : "")}, {_o.PasswordField}, {_o.SetupIdField} (= {o.SetupId}), {_o.ProjectIdField} (= {o.ProjectId})"),
+            F("Signed in from", "the browser, directly at VIDA (the browser must reach the login URL: CORS, and HTTPS if this site is HTTPS)"),
             F("Extra fields", extra.Count == 0 ? "none" : string.Join(", ", extra)),
             F("Time-out", $"{_o.TimeoutSeconds} s"),
             F("Accept untrusted certificate", _o.AllowUntrustedCertificate),
-            F("Log answer values", _o.LogAnswerValues),
+            F("Token check", _o.Token.Mode switch
+            {
+                "expiry only" => "EXPIRY ONLY: signatures are not checked, a made-up token is accepted (Vida:Token:AcceptUnsignedTokens)",
+                "off" => "off: VIDA tokens are refused (no Vida:Token:SigningKey or ValidateUrl)",
+                "VIDA check" => $"by VIDA at {vidaLogin.ValidateUrl}",
+                var m => m,
+            }),
+            F("Signing key set", !string.IsNullOrWhiteSpace(_o.Token.SigningKey)),
+            F("Token issuer / audience", $"{(_o.Token.Issuer.Length > 0 ? _o.Token.Issuer : "not checked")} / {(_o.Token.Audience.Length > 0 ? _o.Token.Audience : "not checked")}"),
+            F("Session limit", $"{_o.Token.MaxSessionHours} h after VIDA sign-in"),
+            F("Hospital check", _o.Token.CheckHospital ? $"token must be for {o.SetupId}/{o.ProjectId}" : "off"),
+            F("Token field", _o.TokenField),
             F("OTP step", _o.Otp.Enabled ? $"on, mode {_o.Otp.Mode}" : "off"),
             F("OTP URL", _o.Otp.Mode.Equals("resubmit", StringComparison.OrdinalIgnoreCase) ? $"{vidaLogin.LoginUrl} (resubmit)" : _o.IsConfigured ? vidaLogin.VerifyUrl : ""),
             F("OTP field", _o.Otp.OtpField),
             F("OTP wanted when true", _o.Otp.RequiredFlags),
             F("OTP sends back", _o.Otp.CarryFields),
-            F("OTP expiry / attempts", $"{_o.Otp.ExpiryMinutes} min / {_o.Otp.MaxAttempts}"),
             F("Admin roles", _o.AdminRoles.Length == 0 ? "none set" : string.Join(", ", _o.AdminRoles)),
             F("Doctor roles", _o.DoctorRoles.Length == 0 ? "none set" : string.Join(", ", _o.DoctorRoles)),
         ]);

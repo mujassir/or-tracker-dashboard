@@ -2,14 +2,21 @@ import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
 import { catchError, firstValueFrom, throwError } from 'rxjs';
-import { Api } from './api';
+import { API, Api } from './api';
+import { VidaClient } from './vida';
 
-/** source: 'vida' for a HIS user, 'settings' for the backup login. */
+/** source: 'vida' for a HIS user (signed in at VIDA), 'settings' for the backup login. */
 export interface Me { userName: string; displayName: string; role: string; source: 'vida' | 'settings'; }
-export interface AuthStatus { user: Me | null; }
-/** VIDA wants a one-time code before it signs the user in: ask for it, and post it back with challengeId. */
-export interface OtpNeeded { otpRequired: true; challengeId: string; message: string | null; expiresInSeconds: number; attemptsLeft: number; }
+/** tokenError: why this browser's VIDA token was refused (expired, session too old, another hospital). */
+export interface AuthStatus { user: Me | null; tokenError?: string | null; }
+/** VIDA wants a one-time code before it signs the user in. carry: what VIDA's first answer gave to send back with the code. */
+export interface OtpNeeded { otpRequired: true; message: string | null; carry: Record<string, string>; }
 export interface ApiError { code: string; message: string; status: number; }
+
+/** A sign-in that did not work, with a code the sign-in page can act on. */
+export class SignInError extends Error {
+  constructor(readonly code: string, message: string) { super(message); }
+}
 
 export function toApiError(e: unknown): ApiError {
   if (e instanceof HttpErrorResponse) {
@@ -18,43 +25,95 @@ export function toApiError(e: unknown): ApiError {
     const ref = err?.ref ?? e.headers?.get('X-Ref') ?? null;
     const withRef = (m: string) => (ref && !m.includes(ref) ? `${m} (Reference ${ref})` : m);
     if (err) return { code: err.code, message: err.code === 'SERVER_ERROR' || e.status >= 500 ? withRef(err.message || 'Request failed.') : err.message || 'Request failed.', status: e.status };
+    // A refused VIDA token says why in X-Auth-Error.
+    const why = e.headers?.get('X-Auth-Error');
+    if (why) return { code: 'TOKEN_REFUSED', message: why, status: e.status };
     return { code: 'NETWORK', message: e.status === 0 ? 'The app is not reachable.' : withRef(`Request failed (${e.status}).`), status: e.status };
   }
-  return { code: 'UNKNOWN', message: String(e), status: 0 };
+  if (e instanceof SignInError) return { code: e.code, message: e.message, status: 0 };
+  return { code: 'UNKNOWN', message: e instanceof Error ? e.message : String(e), status: 0 };
 }
 
-/** Who is signed in. The session itself is an HttpOnly cookie; this only mirrors it for the UI. */
+const TOKEN_KEY = 'ortracker.vidaToken';
+
+/**
+ * Who is signed in. A HIS user signs in at VIDA from this browser; VIDA's token is kept here (local storage, shared by the tabs)
+ * and sent to the API with every request, which checks it. The backup login from settings uses an HttpOnly cookie instead.
+ */
 @Injectable({ providedIn: 'root' })
 export class Auth {
   private api = inject(Api);
   private router = inject(Router);
+  private vida = inject(VidaClient);
   readonly user = signal<Me | null>(null);
   private checked: Promise<AuthStatus> | null = null;
 
-  /** Ask the server once per page load who is signed in. */
+  /** VIDA's token for this browser, or null. */
+  get token(): string | null { return localStorage.getItem(TOKEN_KEY); }
+
+  /** Ask the server once per page load who is signed in (by the VIDA token, or the cookie). */
   status(force = false): Promise<AuthStatus> {
     if (!this.checked || force) {
-      this.checked = firstValueFrom(this.api.get<AuthStatus>('auth/status')).then(s => { this.user.set(s.user); return s; });
+      this.checked = firstValueFrom(this.api.get<AuthStatus>('auth/status')).then(s => {
+        if (!s.user && this.token) localStorage.removeItem(TOKEN_KEY); // a token the server no longer accepts
+        this.user.set(s.user);
+        return s;
+      });
       this.checked.catch(() => { this.checked = null; });
     }
     return this.checked;
   }
 
   /**
-   * Signs in. Resolves null when signed in, or with the one-time code step when VIDA asks for one: then call again with the code and
-   * its challengeId (and the password, which "resubmit" mode needs; it is never stored).
+   * Signs in. A HIS user id (a number) signs in at VIDA; another name is the backup login from settings. Resolves null when signed
+   * in, or with the one-time code step when VIDA asks for one: then call verifyOtp. Throws a SignInError with what went wrong.
    */
-  async login(userName: string, password: string, otp?: { code: string; challengeId: string }): Promise<OtpNeeded | null> {
-    const body = otp ? { userName, password, otp: otp.code, challengeId: otp.challengeId } : { userName, password };
-    const res = await firstValueFrom(this.api.post<Me | OtpNeeded>('auth/login', body));
-    if ('otpRequired' in res && res.otpRequired) return res;
-    const me = res as Me;
+  async login(userName: string, password: string): Promise<OtpNeeded | null> {
+    const c = await this.vida.config().catch(() => null);
+    if (!c?.enabled || !/^\d+$/.test(userName)) {
+      const me = await firstValueFrom(this.api.post<Me>('auth/login', { userName, password }));
+      this.signedIn(me);
+      return null;
+    }
+    return this.afterVida(userName, await this.vida.login(userName, password), false);
+  }
+
+  async verifyOtp(userName: string, password: string, code: string, step: OtpNeeded): Promise<OtpNeeded | null> {
+    return this.afterVida(userName, await this.vida.verifyOtp(userName, password, code, step.carry), true);
+  }
+
+  private async afterVida(userName: string, r: Awaited<ReturnType<VidaClient['login']>>, otpStep: boolean): Promise<OtpNeeded | null> {
+    switch (r.kind) {
+      case 'otp':
+        if (otpStep) throw new SignInError('OTP_INVALID', r.message || 'The code is not correct.');
+        return { otpRequired: true, message: r.message, carry: r.carry };
+      case 'unreachable':
+        throw new SignInError('VIDA_UNAVAILABLE', r.message);
+      case 'refused':
+        throw new SignInError(otpStep ? 'OTP_INVALID' : 'REFUSED', r.message || (otpStep ? 'The code is not correct.' : 'User ID or password is incorrect.'));
+      case 'token': {
+        localStorage.setItem(TOKEN_KEY, r.token);
+        try {
+          // The server checks the token now, so a refusal shows here and not on the next page.
+          const me = await firstValueFrom(this.api.post<Me>('auth/session', {}));
+          this.signedIn(me);
+          return null;
+        } catch (e) {
+          localStorage.removeItem(TOKEN_KEY);
+          const a = toApiError(e);
+          throw new SignInError('TOKEN_REFUSED', `VIDA signed you in, but this app did not accept the sign-in: ${a.message}`);
+        }
+      }
+    }
+  }
+
+  private signedIn(me: Me): void {
     this.user.set(me);
     this.checked = Promise.resolve({ user: me });
-    return null;
   }
 
   async logout(): Promise<void> {
+    localStorage.removeItem(TOKEN_KEY);
     try { await firstValueFrom(this.api.post('auth/logout', {})); } catch { /* signed out anyway */ }
     this.clear();
     await this.router.navigate(['/login']);
@@ -64,17 +123,27 @@ export class Auth {
     this.user.set(null);
     this.checked = null;
   }
+
+  /** The token was refused (expired, session too old): forget it. */
+  dropToken(): void { localStorage.removeItem(TOKEN_KEY); }
 }
 
-/** A 401 means the session ended (idle or 8 hours): back to the sign-in page. */
+/**
+ * Sends VIDA's token with every request to this app's API, and handles a 401: the session ended (cookie: idle or 8 hours; VIDA
+ * token: expired or refused). Back to the sign-in page, with the server's reason when it gave one.
+ */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const auth = inject(Auth);
   const router = inject(Router);
+  const token = auth.token;
+  if (token && req.url.startsWith(API + '/')) req = req.clone({ setHeaders: { Authorization: `Bearer ${token}` } });
   return next(req).pipe(
     catchError((e: unknown) => {
       if (e instanceof HttpErrorResponse && e.status === 401 && !req.url.includes('/auth/')) {
+        const reason = e.headers?.get('X-Auth-Error');
+        if (token) auth.dropToken();
         auth.clear();
-        void router.navigate(['/login'], { queryParams: { next: router.url } });
+        void router.navigate(['/login'], { queryParams: { next: router.url, ...(reason ? { reason } : {}) } });
       }
       return throwError(() => e);
     }),
@@ -87,6 +156,7 @@ export const authGuard: CanActivateFn = async (_route, state) => {
   try {
     const s = await auth.status();
     if (s.user) return true;
+    if (s.tokenError) return router.createUrlTree(['/login'], { queryParams: { next: state.url, reason: s.tokenError } });
   } catch { /* not reachable: the login page says so */ }
   return router.createUrlTree(['/login'], { queryParams: { next: state.url } });
 };

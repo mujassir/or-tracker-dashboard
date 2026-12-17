@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 
 namespace OrTracker.Api.Auth;
@@ -40,23 +41,59 @@ public sealed class VidaOptions
     /// <summary>Accept a certificate the server does not trust (an internal CA not installed on it). Only for testing.</summary>
     public bool AllowUntrustedCertificate { get; set; }
 
-    /// <summary>
-    /// Log VIDA's answer with its values (secrets left out) on a successful sign-in, not only its field names. Refusals are always
-    /// logged with values. On while HIS sign-in is being set up; turn off once it works, as the answer holds the user's details.
-    /// </summary>
-    public bool LogAnswerValues { get; set; } = true;
-
-    /// <summary>A user with any of these roles (SENTRY role id or name, or a role in the VIDA answer) is an admin. Not enforced yet.</summary>
+    /// <summary>A user with any of these roles (SENTRY role id or name) is an admin. Not enforced yet.</summary>
     public string[] AdminRoles { get; set; } = [];
 
     /// <summary>A user with any of these roles is a doctor. Not enforced yet.</summary>
     public string[] DoctorRoles { get; set; } = [];
+
+    /// <summary>The field of VIDA's login answer that holds the user's token (a JWT), sent to this API on every request.</summary>
+    public string TokenField { get; set; } = "access_token";
+
+    /// <summary>How this API checks the VIDA token the browser sends.</summary>
+    public VidaTokenOptions Token { get; set; } = new();
 
     /// <summary>The second step some VIDA environments ask for: a one-time code (OTP) sent to the user.</summary>
     public VidaOtpOptions Otp { get; set; } = new();
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(ServerUrl);
 }
+
+/// <summary>
+/// How a VIDA token is checked. The browser signs in at VIDA and sends VIDA's token with every request; the API accepts it only when
+/// it can tell it is genuine: by its signature (SigningKey, VIDA's JwtSettings:Secret, from the VIDA team), or by asking VIDA
+/// (ValidateUrl: a VIDA endpoint that answers 2xx to a valid token). With neither, every token is refused.
+/// </summary>
+public sealed class VidaTokenOptions
+{
+    /// <summary>The key VIDA signs its tokens with (HS256). A secret: set it on the server only (appsettings.Production.json or an environment variable).</summary>
+    public string SigningKey { get; set; } = "";
+    /// <summary>Checked when set: the token's iss and aud must match.</summary>
+    public string Issuer { get; set; } = "";
+    public string Audience { get; set; } = "";
+    /// <summary>A VIDA endpoint (absolute, or relative to ServerUrl) that answers 2xx to GET with a valid token. Used when there is no SigningKey.</summary>
+    public string ValidateUrl { get; set; } = "";
+    /// <summary>How long a ValidateUrl answer is reused for the same token.</summary>
+    public int CacheMinutes { get; set; } = 5;
+    /// <summary>A token issued longer ago than this is refused: the user signs in again (VIDA's own tokens last days).</summary>
+    public int MaxSessionHours { get; set; } = 8;
+    /// <summary>The token must be for this hospital: its FacilityGroupId and FacilityId claims equal His:SetupId and His:ProjectId.</summary>
+    public bool CheckHospital { get; set; } = true;
+
+    /// <summary>
+    /// UNSAFE, for now only: with no SigningKey and no ValidateUrl, accept a token by its expiry alone (and the hospital and session
+    /// checks). Its signature is NOT checked, so anyone can make a token that passes. Turn off as soon as VIDA's signing key or a
+    /// validation endpoint is available.
+    /// </summary>
+    public bool AcceptUnsignedTokens { get; set; }
+
+    /// <summary>"signature", "VIDA check", "expiry only" (unsafe) or "off" (every token refused).</summary>
+    public string Mode => !string.IsNullOrWhiteSpace(SigningKey) ? "signature" : !string.IsNullOrWhiteSpace(ValidateUrl) ? "VIDA check"
+        : AcceptUnsignedTokens ? "expiry only" : "off";
+}
+
+/// <summary>What the API made of a VIDA token: accepted or why not, and its claims (never the token itself).</summary>
+public sealed record VidaToken(bool Ok, string? Error, string? UserId, IReadOnlyList<KeyValuePair<string, string>> Claims, DateTime? IssuedAt, DateTime? Expires);
 
 /// <summary>
 /// VIDA's one-time code (OTP) step. When the login answer has one of RequiredFlags set to true, the app asks the user for the code and
@@ -76,11 +113,7 @@ public sealed class VidaOtpOptions
     /// <summary>Fields of the first answer (by name, any depth) sent back with the code under the same name.</summary>
     public string[] CarryFields { get; set; } =
         ["otpToken", "mfaToken", "tempToken", "token", "accessToken", "sessionId", "transactionId", "requestId", "referenceId", "otpReference", "otpId", "otpRequestId"];
-    public int ExpiryMinutes { get; set; } = 5;
-    public int MaxAttempts { get; set; } = 5;
 }
-
-public sealed record VidaRole(string? Id, string? Name);
 
 /// <summary>
 /// How one VIDA call went, for the log and the profile: where it went, what was sent (the password only as its length), the answer's
@@ -104,27 +137,12 @@ public sealed record VidaTrace
     public string? Error { get; init; }
 }
 
-/// <summary>What VIDA said about a sign-in. Fields are the answer's values, flattened ("data.memberName"), secrets left out.</summary>
-public sealed record VidaResult(bool Ok, IReadOnlyList<KeyValuePair<string, string>> Fields, int? MemberId, string? DisplayName,
-    string? Email, IReadOnlyList<VidaRole> Roles)
-{
-    public static VidaResult Refused => new(false, [], null, null, null, []);
-    /// <summary>VIDA could not be reached or failed (Trace.Error says why): not the user's fault.</summary>
-    public bool Unreachable { get; init; }
-    public VidaTrace Trace { get; init; } = new();
-    /// <summary>The answer field the MemberID was read from, such as "data.memberId".</summary>
-    public string? MemberIdField { get; init; }
-    /// <summary>VIDA asks for a one-time code before it signs the user in.</summary>
-    public bool OtpRequired { get; init; }
-    /// <summary>The first answer's fields to send back with the code (may hold tokens: kept on the server only, never logged).</summary>
-    public IReadOnlyDictionary<string, string> Carry { get; init; } = new Dictionary<string, string>();
-}
-
 /// <summary>A GET on the VIDA server, with no credentials: whether its name resolves, its certificate, and the HTTP status.</summary>
 public sealed record VidaProbe(string Url, bool Configured, IReadOnlyList<string> Addresses, string? DnsError, int? Status, string? Reason,
     long ElapsedMs, string? Certificate, string? CertificateProblem, string? Error, string ServerTime);
 
-public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IOptions<OrTracker.Api.His.HisOptions> his, ILogger<VidaLogin> log)
+public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IOptions<OrTracker.Api.His.HisOptions> his,
+    IMemoryCache cache, ILogger<VidaLogin> log)
 {
     private readonly VidaOptions _o = options.Value;
 
@@ -132,100 +150,114 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
     public string LoginUrl => _o.ServerUrl.TrimEnd('/') + "/" + _o.LoginPath.TrimStart('/');
 
     public string VerifyUrl => _o.ServerUrl.TrimEnd('/') + "/" + _o.Otp.VerifyPath.TrimStart('/');
+    public string? ValidateUrl => string.IsNullOrWhiteSpace(_o.Token.ValidateUrl) ? null
+        : Uri.TryCreate(_o.Token.ValidateUrl, UriKind.Absolute, out var u) ? u.ToString() : _o.ServerUrl.TrimEnd('/') + "/" + _o.Token.ValidateUrl.TrimStart('/');
 
     /// <summary>
-    /// Asks VIDA whether the user name and password are right. Refused (Ok false) for a wrong password; OtpRequired when VIDA wants a
-    /// one-time code next; Unreachable when VIDA cannot be reached or fails. Every call is logged with its trace; the password is never
-    /// logged, only its length.
+    /// Checks a VIDA token the browser sent: genuine (signature or VIDA's answer), not expired, for this hospital, and issued within
+    /// Token:MaxSessionHours. Never throws; the reason is in Error. Nothing of the token but its claims is returned or logged.
     /// </summary>
-    public Task<VidaResult> CheckAsync(string userName, string password, CancellationToken ct) =>
-        SendAsync("sign-in", LoginUrl, Body(_o, his.Value, userName, password), userName, ct);
-
-    /// <summary>
-    /// Sends the one-time code: to the verify endpoint with the user name and the first answer's carried fields, or (Mode "resubmit")
-    /// to the login again with the password. Same answers as CheckAsync; OtpRequired again means the code was not accepted.
-    /// </summary>
-    public Task<VidaResult> VerifyOtpAsync(string userName, string? password, string otp, IReadOnlyDictionary<string, string> carry, CancellationToken ct)
+    public async Task<VidaToken> ValidateTokenAsync(string token, CancellationToken ct)
     {
-        Dictionary<string, object> body;
-        string url;
-        if (_o.Otp.Mode.Equals("resubmit", StringComparison.OrdinalIgnoreCase))
+        var t = _o.Token;
+        var handler = new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler { MapInboundClaims = false };
+        Microsoft.IdentityModel.JsonWebTokens.JsonWebToken jwt;
+        try { jwt = handler.ReadJsonWebToken(token); }
+        catch (Exception e) when (e is ArgumentException or Microsoft.IdentityModel.Tokens.SecurityTokenException or FormatException or JsonException)
         {
-            body = Body(_o, his.Value, userName, password ?? "");
-            url = LoginUrl;
+            return new(false, "The token is not a JWT.", null, [], null, null);
         }
-        else
+        var claims = JwtClaims(token) ?? [];
+        string? Claim(string name) => claims.FirstOrDefault(c => c.Key.Equals("jwt." + name, StringComparison.OrdinalIgnoreCase)).Value;
+        var userId = Claim("id") ?? Claim("sub");
+        DateTime? issued = jwt.IssuedAt == DateTime.MinValue ? null : jwt.IssuedAt;
+        DateTime? expires = jwt.ValidTo == DateTime.MinValue ? null : jwt.ValidTo;
+        VidaToken Refuse(string why) => new(false, why, userId, claims, issued, expires);
+
+        switch (t.Mode)
         {
-            body = Body(_o, his.Value, userName, null);
-            url = VerifyUrl;
+            case "signature":
+            {
+                var p = new Microsoft.IdentityModel.Tokens.TokenValidationParameters
+                {
+                    IssuerSigningKey = new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(t.SigningKey)),
+                    ValidateIssuerSigningKey = true,
+                    ValidAlgorithms = ["HS256", "HS384", "HS512"],
+                    ValidateIssuer = !string.IsNullOrWhiteSpace(t.Issuer), ValidIssuer = t.Issuer,
+                    ValidateAudience = !string.IsNullOrWhiteSpace(t.Audience), ValidAudience = t.Audience,
+                    ValidateLifetime = true, RequireExpirationTime = true, ClockSkew = TimeSpan.FromMinutes(1),
+                };
+                var r = await handler.ValidateTokenAsync(token, p);
+                if (!r.IsValid)
+                    return Refuse(r.Exception switch
+                    {
+                        Microsoft.IdentityModel.Tokens.SecurityTokenExpiredException => $"The VIDA token expired at {expires?.ToLocalTime():yyyy-MM-dd HH:mm}.",
+                        Microsoft.IdentityModel.Tokens.SecurityTokenInvalidSignatureException or Microsoft.IdentityModel.Tokens.SecurityTokenSignatureKeyNotFoundException
+                            => "The VIDA token's signature does not match Vida:Token:SigningKey.",
+                        { } e => $"The VIDA token is not valid: {e.GetType().Name}: {e.Message}",
+                        null => "The VIDA token is not valid.",
+                    });
+                break;
+            }
+            case "VIDA check":
+            {
+                if (expires is { } exp && exp < DateTime.UtcNow.AddMinutes(-1)) return Refuse($"The VIDA token expired at {exp.ToLocalTime():yyyy-MM-dd HH:mm}.");
+                var key = "vida-token:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+                if (!cache.TryGetValue(key, out string? verdict))
+                {
+                    verdict = await AskVidaAsync(token, userId, ct);
+                    if (verdict is not null && verdict.StartsWith("transient:", StringComparison.Ordinal)) return Refuse(verdict["transient:".Length..]);
+                    cache.Set(key, verdict ?? "", TimeSpan.FromMinutes(Math.Clamp(t.CacheMinutes, 1, 60)));
+                }
+                if (!string.IsNullOrEmpty(verdict)) return Refuse(verdict);
+                break;
+            }
+            case "expiry only":
+                // Not a check of who made the token: see AcceptUnsignedTokens.
+                if (expires is null) return Refuse("The VIDA token has no expiry (exp).");
+                if (expires < DateTime.UtcNow.AddMinutes(-1)) return Refuse($"The VIDA token expired at {expires.Value.ToLocalTime():yyyy-MM-dd HH:mm}.");
+                break;
+            default:
+                return Refuse("This server cannot check VIDA tokens: set Vida:Token:SigningKey (VIDA's signing key), Vida:Token:ValidateUrl, or (unsafe) Vida:Token:AcceptUnsignedTokens.");
         }
-        foreach (var c in carry) body[c.Key] = c.Value;
-        body[_o.Otp.OtpField] = otp;
-        return SendAsync("OTP check", url, body, userName, ct);
+
+        if (string.IsNullOrEmpty(userId)) return Refuse("The VIDA token has no user id (id or sub claim).");
+        if (t.CheckHospital)
+        {
+            var h = his.Value;
+            var group = Claim("FacilityGroupId");
+            var facility = Claim("FacilityId");
+            if (!string.Equals(group?.Trim(), h.SetupId.Trim(), StringComparison.OrdinalIgnoreCase) || facility?.Trim() != h.ProjectId.ToString())
+                return Refuse($"The VIDA token is for facility {group ?? "?"}/{facility ?? "?"}, not this hospital ({h.SetupId}/{h.ProjectId}).");
+        }
+        if (issued is { } at && t.MaxSessionHours > 0 && at < DateTime.UtcNow.AddHours(-t.MaxSessionHours))
+            return Refuse($"Signed in at VIDA more than {t.MaxSessionHours} hours ago ({at.ToLocalTime():yyyy-MM-dd HH:mm}): sign in again.");
+        return new(true, null, userId, claims, issued, expires);
     }
 
-    private async Task<VidaResult> SendAsync(string step, string url, Dictionary<string, object> body, string userName, CancellationToken ct)
+    /// <summary>GET ValidateUrl with the token. Null: valid. Else why not; "transient:…" when VIDA could not answer (not cached).</summary>
+    private async Task<string?> AskVidaAsync(string token, string? userId, CancellationToken ct)
     {
-        var sent = body.Select(f => f.Key == _o.PasswordField || f.Key == _o.Otp.OtpField ? $"{f.Key}=({Convert.ToString(f.Value)?.Length ?? 0} characters)"
-            : IsSecret(f.Key) ? $"{f.Key}=(hidden)" : $"{f.Key}={JsonSerializer.Serialize(f.Value)}").ToList();
-        var trace = new VidaTrace { Step = step, Url = url, Sent = sent };
-        log.LogInformation("VIDA {Step} for {User}: POST {Url}, sending {Sent}, time-out {Timeout} s, untrusted certificates {Untrusted}",
-            step, userName, url, string.Join(", ", sent), _o.TimeoutSeconds, _o.AllowUntrustedCertificate ? "accepted" : "refused");
-
+        var url = ValidateUrl!;
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        HttpResponseMessage res;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_o.TimeoutSeconds, 1, 120)));
-            // A plain JSON body with its length (not streamed in chunks), which every server reads.
-            using var content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json");
-            res = await http.PostAsync(url, content, timeout.Token);
+            using var res = await http.SendAsync(req, timeout.Token);
+            var status = (int)res.StatusCode;
+            log.LogInformation("VIDA token check for user {User}: GET {Url}: HTTP {Status} in {Elapsed} ms", userId, url, status, watch.ElapsedMilliseconds);
+            if (res.IsSuccessStatusCode) return null;
+            if (status is 401 or 403) return $"VIDA did not accept the token (HTTP {status} from {url}).";
+            return $"transient:VIDA could not check the token (HTTP {status} from {url}).";
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or OperationCanceledException && !ct.IsCancellationRequested)
         {
             var why = Diagnose(e, _o.TimeoutSeconds);
-            log.LogError(e, "VIDA {Step} for {User}: {Url} could not be reached after {Elapsed} ms: {Reason}", step, userName, url, watch.ElapsedMilliseconds, why);
-            return VidaResult.Refused with { Unreachable = true, Trace = trace with { ElapsedMs = watch.ElapsedMilliseconds, Error = why } };
-        }
-
-        using (res)
-        {
-            var text = await res.Content.ReadAsStringAsync(ct);
-            JsonElement? json = null;
-            try { if (!string.IsNullOrWhiteSpace(text)) json = JsonDocument.Parse(text).RootElement.Clone(); }
-            catch (JsonException) { /* not JSON: judged by the status alone */ }
-            var fields = json is { } j ? Flatten(j).ToList() : [];
-            trace = trace with
-            {
-                Status = (int)res.StatusCode, Reason = res.ReasonPhrase, ContentType = res.Content.Headers.ContentType?.ToString(),
-                Bytes = text.Length, ElapsedMs = watch.ElapsedMilliseconds, AnswerFields = fields.Select(f => f.Key).ToList(),
-                Message = fields.FirstOrDefault(f => MessageNames.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase) && f.Value.Length > 0).Value,
-            };
-            // The answer without secrets, cut short: what VIDA said (its message, flags, user details) is what explains a refusal.
-            var answer = json is null ? (text.Length == 0 ? "(empty)" : $"(not JSON) {Cut(text, 500)}")
-                : Cut(string.Join(", ", fields.Select(f => IsSecret(f.Key) ? $"{f.Key}=(hidden)" : $"{f.Key}={f.Value}")), 2000);
-
-            VidaResult result;
-            if ((int)res.StatusCode >= 500)
-                result = VidaResult.Refused with { Unreachable = true, Trace = trace with { Error = $"VIDA failed: HTTP {(int)res.StatusCode} {res.ReasonPhrase}" } };
-            else if (!res.IsSuccessStatusCode || (json is null && text.Length > 0)) result = VidaResult.Refused with { Trace = trace };
-            else result = Parse(json ?? default, _o.Otp) with { Trace = trace };
-
-            if (result.OtpRequired)
-                log.LogInformation("VIDA {Step} for {User}: one-time code required, HTTP {Status} in {Elapsed} ms, message {Message}, sending back {Carry}; answer {Answer}",
-                    step, userName, trace.Status, trace.ElapsedMs, trace.Message ?? "(none)", string.Join(",", result.Carry.Keys), answer);
-            else if (result.Ok)
-                log.LogInformation("VIDA {Step} for {User}: accepted, HTTP {Status} in {Elapsed} ms, member {MemberId} (from {MemberField}), {Roles} role(s); answer {Answer}",
-                    step, userName, trace.Status, trace.ElapsedMs, result.MemberId, result.MemberIdField ?? "no field", result.Roles.Count,
-                    _o.LogAnswerValues ? answer : string.Join(",", trace.AnswerFields));
-            else if (result.Unreachable)
-                log.LogError("VIDA {Step} for {User}: VIDA failed, HTTP {Status} {Reason} in {Elapsed} ms; answer {Answer}",
-                    step, userName, trace.Status, trace.Reason, trace.ElapsedMs, answer);
-            else
-                log.LogWarning("VIDA {Step} for {User}: refused, HTTP {Status} {Reason} in {Elapsed} ms, message {Message}; answer {Answer}",
-                    step, userName, trace.Status, trace.Reason, trace.ElapsedMs, trace.Message ?? "(none)", answer);
-            return result;
+            log.LogError(e, "VIDA token check for user {User}: GET {Url} failed after {Elapsed} ms: {Reason}", userId, url, watch.ElapsedMilliseconds, why);
+            return $"transient:VIDA could not check the token: {why}";
         }
     }
 
@@ -303,67 +335,6 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
         return $"{cause ?? "Request failed"} ({string.Join(" → ", chain)})";
     }
 
-    private static readonly string[] MessageNames = ["message", "errorMessage", "error", "msg", "description", "errorDescription", "title", "detail"];
-
-    private static string Cut(string s, int max) => s.Length > max ? s[..max] + "…" : s;
-
-    /// <summary>The login request: ExtraFields, the hospital (His:SetupId, His:ProjectId), then the user name and password.</summary>
-    public static Dictionary<string, object> Body(VidaOptions o, OrTracker.Api.His.HisOptions his, string userName, string? password)
-    {
-        var body = o.ExtraFields.ToDictionary(f => f.Key, f => (object)f.Value);
-        if (!string.IsNullOrWhiteSpace(o.SetupIdField) && !string.IsNullOrWhiteSpace(his.SetupId)) body[o.SetupIdField] = his.SetupId;
-        if (!string.IsNullOrWhiteSpace(o.ProjectIdField) && his.ProjectId > 0) body[o.ProjectIdField] = his.ProjectId;
-        body[o.UserNameField] = o.UserNameAsNumber && long.TryParse(userName, System.Globalization.NumberStyles.None, null, out var number) ? number : userName;
-        if (password is not null) body[o.PasswordField] = password;
-        return body;
-    }
-
-    /// <summary>Reads a VIDA login answer: refused when it holds an explicit "not successful" flag; otherwise the user's details.</summary>
-    public static VidaResult Parse(JsonElement answer, VidaOtpOptions? otp = null)
-    {
-        var all = answer.ValueKind == JsonValueKind.Undefined ? [] : Flatten(answer).ToList();
-        // VIDA puts the user's details in its access token (a JWT): its claims are added as "jwt.<claim>". Read for the profile and
-        // the log only; the token itself is never kept, and nothing in it is trusted for access.
-        if (answer.ValueKind != JsonValueKind.Undefined)
-            foreach (var f in Flatten(answer, max: int.MaxValue))
-                if (JwtClaims(f.Value) is { } claims) { all.AddRange(claims); break; }
-        string? Find(params string[] names) => all.FirstOrDefault(f => names.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase)).Value;
-
-        // A one-time code wanted: checked first, as such an answer often also says "not successful (yet)".
-        if (otp is { Enabled: true } && all.Any(f => otp.RequiredFlags.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase)
-                                                    && f.Value.Equals("true", StringComparison.OrdinalIgnoreCase)))
-        {
-            var carry = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            // Read again uncut: a token is longer than the shown values.
-            foreach (var f in Flatten(answer, max: int.MaxValue).Where(f => f.Value.Length > 0 && otp.CarryFields.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase)))
-                carry.TryAdd(Leaf(f.Key), f.Value);
-            return VidaResult.Refused with { OtpRequired = true, Carry = carry };
-        }
-
-        foreach (var flag in new[] { "isSuccess", "success", "succeeded", "isAuthenticated", "authenticated", "isValid", "valid", "isValidUser" })
-            if (string.Equals(Find(flag), "false", StringComparison.OrdinalIgnoreCase)) return VidaResult.Refused;
-
-        var fields = all.Where(f => !IsSecret(f.Key)).ToList();
-        var memberField = all.FirstOrDefault(f => new[] { "memberId", "userId" }.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase) && int.TryParse(f.Value, out _));
-        // VIDA's token: "id" (and "sub") is the MemberID.
-        if (memberField.Key is null)
-            memberField = all.Where(f => f.Key is "jwt.id" or "jwt.sub" && int.TryParse(f.Value, out _)).OrderBy(f => f.Key == "jwt.id" ? 0 : 1).FirstOrDefault();
-        int? memberId = memberField.Key is null ? null : int.Parse(memberField.Value);
-        // One role per object ("roles[0].roleId" and "roles[0].roleName" together), or per plain value ("roles[0]": "Surgeon").
-        var roles = all.Where(f => IsRoleKey(f.Key) && f.Value.Length > 0)
-            .GroupBy(f => Leaf(f.Key).Equals("roles", StringComparison.OrdinalIgnoreCase) ? f.Key : f.Key[..Math.Max(0, f.Key.LastIndexOf('.'))])
-            .Select(g =>
-            {
-                var id = g.FirstOrDefault(f => Leaf(f.Key).Equals("roleId", StringComparison.OrdinalIgnoreCase)).Value;
-                var name = g.FirstOrDefault(f => !Leaf(f.Key).Equals("roleId", StringComparison.OrdinalIgnoreCase)).Value;
-                if (name is not null && id is null && int.TryParse(name, out _)) (id, name) = (name, null); // a plain "42" is an id
-                return new VidaRole(id, name);
-            })
-            .Distinct().ToList();
-        return new VidaResult(true, fields, memberId,
-            Find("displayName", "memberName", "fullName", "name", "employeeName"), Find("email", "emailAddress"), roles) { MemberIdField = memberField.Key };
-    }
-
     /// <summary>
     /// The claims of a JWT ("header.payload.signature", base64url) as "jwt.<claim>", with exp/nbf/iat also as a local time.
     /// Null when the value is not a JWT. The signature is not checked: the claims are only shown, never trusted.
@@ -421,16 +392,6 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
         var name = path[(path.LastIndexOf('.') + 1)..];
         var b = name.IndexOf('[');
         return b >= 0 ? name[..b] : name;
-    }
-
-    /// <summary>A role name or id in the answer: under a "roles" list, or a field called role/roleName/roleId.</summary>
-    private static bool IsRoleKey(string path)
-    {
-        var leaf = Leaf(path);
-        if (leaf.Equals("role", StringComparison.OrdinalIgnoreCase) || leaf.Equals("roleName", StringComparison.OrdinalIgnoreCase)
-            || leaf.Equals("roleId", StringComparison.OrdinalIgnoreCase)) return true;
-        // A plain list of strings: "roles[0]".
-        return System.Text.RegularExpressions.Regex.IsMatch(path, @"(^|\.)roles\[\d+\]$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     /// <summary>Words that make a name secret when they are a whole word of it ("PIN", "apiKey"), and inside a word ("accessToken").</summary>

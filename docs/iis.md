@@ -48,8 +48,10 @@ Create `appsettings.Production.json` in the site folder (it is never in the pack
 
 ## Sign-in with HIS users (VIDA)
 
-HIS users sign in with their own HIS user name and password, which the app sends to the VIDA authentication API (`Vida` section).
-The settings login (`Auth`) is checked first and stays as a backup. For now every HIS user who signs in is an **admin**.
+HIS users sign in with their HIS user ID and password **at VIDA, from the browser**: the sign-in page posts to VIDA's login API,
+gets VIDA's token, keeps it in the browser and sends it to this app's API with every request (`Authorization: Bearer …`). The API
+checks the token on each request. The settings login (`Auth`, a user name that is not a number) stays as a backup and uses a
+cookie. For now every HIS user who signs in is an **admin**.
 
 ```json
 "Vida": {
@@ -58,38 +60,50 @@ The settings login (`Auth`) is checked first and stays as a backup. For now ever
   "UserNameField": "userId", "UserNameAsNumber": true, "PasswordField": "password",
   "SetupIdField": "facilityGroupId", "ProjectIdField": "facilityId",
   "ExtraFields": { },
+  "TokenField": "access_token",
+  "Token": { "SigningKey": "", "ValidateUrl": "", "AcceptUnsignedTokens": true, "MaxSessionHours": 8, "CheckHospital": true },
   "AdminRoles": [ ], "DoctorRoles": [ ]
 }
 ```
 
 The login request is `{"userId": 2804, "password": "…", "facilityGroupId": "010266", "facilityId": 15}`: the user is the HIS
-MemberID (sent as a number), the hospital comes from `His:SetupId` and `His:ProjectId`. VIDA answers `success`, an `access_token`
-(a JWT whose claims hold the user's id, name, email, employee and doctor ids), `refresh_token` and `expiry_date`. The app reads
-the token's claims for the profile and log (as `jwt.*`) and the MemberID from its `id`; it never keeps or logs the tokens.
+MemberID (sent as a number), the hospital comes from `His:SetupId` and `His:ProjectId`. VIDA answers `success` and an
+`access_token`, a JWT whose claims hold the user's id, name, email, employee and doctor ids, and the hospital.
 
-- An empty `SetupIdField` / `ProjectIdField` leaves that one out.
-- `LoginPath`, the field names and `ExtraFields` (more fields sent with every login, as strings) follow the VIDA API's
-  login request; change them here if VIDA expects another shape. VIDA refuses with a non-2xx status or an answer flag such as
-  `"isSuccess": false`. Each attempt logs the HTTP status and the answer's field names (never values or the password).
-- The server must trust VIDA's HTTPS certificate. `AllowUntrustedCertificate: true` skips the check: for testing only.
+**What VIDA must allow.** The browser calls VIDA itself, so:
+- VIDA must allow this site's address in its CORS settings (`Access-Control-Allow-Origin` for the app's URL, `Content-Type` header,
+  `POST` and `OPTIONS`). Without it the sign-in page says the browser could not reach VIDA.
+- If the app is served over HTTPS, VIDA's login URL must be HTTPS too: a browser blocks an HTTPS page from calling HTTP.
+- Users' machines must reach VIDA's address (not only the server).
+
+**How the API checks the token** (`Vida:Token`), the first that is set:
+1. `SigningKey`: VIDA's JWT signing key (HS256), from the VIDA team. The signature, expiry, and (when set) `Issuer`/`Audience` are
+   checked. A secret: put it only in the server's `appsettings.Production.json`.
+2. `ValidateUrl`: a VIDA endpoint (absolute or relative to `ServerUrl`) the API calls with the token; 2xx means valid. Answers are
+   reused for `CacheMinutes`.
+3. `AcceptUnsignedTokens: true`: **expiry only, for now, because VIDA has no validation endpoint yet.** The token's signature is
+   not checked, so someone who knows the claims could make a token that is accepted. The app logs a SECURITY warning at start and
+   the profile shows it. Switch to 1 or 2 as soon as possible.
+4. None: every VIDA token is refused; only the settings login works.
+
+In every mode the token must not be expired, must be for this hospital (`FacilityGroupId`/`FacilityId` equal `His:SetupId`/
+`His:ProjectId`, unless `CheckHospital: false`), and must have been issued within `MaxSessionHours` (8). After that the user signs
+in again. A refused token answers 401 with the reason in the `X-Auth-Error` header, which the sign-in page shows.
+
+- **One-time code (OTP).** When VIDA's login answer has a flag such as `isOtpRequired: true` (`Vida:Otp:RequiredFlags`), the
+  sign-in page asks for the code and posts it to `Vida:Otp:VerifyPath` (`Mode: "verify"`) with the user, the hospital,
+  `Vida:Otp:OtpField` and the first answer's reference fields (`Vida:Otp:CarryFields`). With `Mode: "resubmit"` it posts the login
+  again with the password and the code. All from the browser. The path and field names are guesses until VIDA's OTP API is known.
+- **Logs.** The browser reports every VIDA outcome (refused, OTP asked or wrong, VIDA not reachable, signed in) to the API, which
+  logs an `AUDIT sign-in <outcome>` line marked "reported by the browser". These reports are not trusted for anything else. The
+  API's own lines: `AUDIT sign-in signed-in … via vida` when it accepts a new token, `VIDA token refused: … <reason>` on each
+  refusal. Passwords, codes and tokens are never sent to the API or logged.
+- **Profile → Diagnostics** (click your name at the bottom of the menu): the token's claims and expiry, how the token is checked,
+  this browser's last VIDA call, **Check VIDA from this browser** (reachability and CORS), **Check VIDA connection** (from the
+  server), the HIS connection and missing grants, SENTRY reads, and the last 100 sign-in attempts. **Copy diagnostics** copies it
+  all as JSON.
 - Roles are read from SENTRY (`SEC_MemberRoleRelation`, `SEC_ProjectMemberRole`, `SEC_Role`), so the SQL login needs SELECT on
-  them (listed in `/api/health` under `missingPermissions` until granted).
-- **One-time code (OTP).** When VIDA's login answer has a flag such as `isOtpRequired: true` (`Vida:Otp:RequiredFlags`, any depth),
-  the sign-in page asks for the code. The app sends it to `Vida:Otp:VerifyPath` (`Mode: "verify"`) with the user name, the hospital,
-  `Vida:Otp:OtpField` and the first answer's reference fields (`Vida:Otp:CarryFields`, such as `otpToken`; kept on the server, never
-  in the browser). With `Mode: "resubmit"` the login is posted again with the password and the code instead. A code expires after
-  `ExpiryMinutes` (5) and allows `MaxAttempts` (5) tries; "Send a new code" repeats the first step. Values added to `RequiredFlags`
-  or `CarryFields` in settings are added to the built-in names.
-- **Logs.** Every VIDA call logs the URL, what was sent (the password and code only as their length, tokens hidden), the HTTP
-  status, time, VIDA's message and answer; failures log the cause (DNS, refused connection, TLS certificate, time-out). Every
-  attempt also logs an `AUDIT sign-in <outcome>` line. `Vida:LogAnswerValues` (on) logs a successful answer's values (the user's
-  details), not just its field names: turn it off once sign-in works.
-- **Profile → Diagnostics** (click your name at the bottom of the menu): the last sign-in's VIDA call, how the SENTRY member was
-  found, the HIS connection and missing grants, the VIDA settings, SENTRY read times and visible columns, the last 100 sign-in
-  attempts on the server (with outcome and VIDA's message or error), and **Check VIDA connection** (DNS, certificate, HTTP from
-  the server). **Copy diagnostics** copies it all as JSON. When VIDA is down, sign in with the settings login to see it.
-- `AdminRoles` / `DoctorRoles`: SENTRY role ids or names (or roles in VIDA's answer). The **Profile** page (click your name at the
-  bottom of the menu) shows the user's VIDA answer, SENTRY record, roles, and which list they match. Not enforced yet.
+  them. `AdminRoles` / `DoctorRoles` (SENTRY role ids or names) are matched on the profile. Not enforced yet.
 
 ## Deploy or update
 

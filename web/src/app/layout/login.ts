@@ -18,18 +18,19 @@ import { Auth, OtpNeeded, toApiError } from '../core/auth';
           <input name="otp" [(ngModel)]="code" autocomplete="one-time-code" inputmode="numeric" maxlength="12" required autofocus />
         </label>
         @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
-        <button class="btn primary" type="submit" [disabled]="busy() || !code.trim()">{{ busy() ? 'Checking…' : 'Verify and sign in' }}</button>
+        <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Checking…' : 'Verify and sign in' }}</button>
         <div class="row links">
           <button type="button" class="link" (click)="resend()" [disabled]="busy()">Send a new code</button>
           <span class="spacer"></span>
           <button type="button" class="link" (click)="back()" [disabled]="busy()">Use another account</button>
         </div>
-        <p class="faint small">Signing in as {{ userName }} · the code expires in {{ minutes(o.expiresInSeconds) }}.</p>
+        <p class="faint small">Signing in as {{ userName }}.</p>
       </form>
     } @else {
       <form class="card box" (submit)="submit($event)">
         <h1>Sign in</h1>
         <p class="muted lead">Sign in with your HIS user ID and password.</p>
+        @if (reason()) { <p class="notice warn" role="status">You were signed out: {{ reason() }}</p> }
         <label>User ID <input name="u" [(ngModel)]="userName" autocomplete="username" required /></label>
         <label>Password <input name="p" type="password" [(ngModel)]="password" autocomplete="current-password" required /></label>
         @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
@@ -73,10 +74,12 @@ export class Login {
   error = signal<string | null>(null);
   /** VIDA's one-time code step, when it asked for one. */
   otp = signal<OtpNeeded | null>(null);
+  /** Why the last session ended, when the server said (a refused VIDA token). */
+  reason = signal<string | null>(this.route.snapshot.queryParamMap.get('reason'));
 
   async submit(e: Event): Promise<void> {
     e.preventDefault();
-    this.busy.set(true); this.error.set(null);
+    this.busy.set(true); this.error.set(null); this.reason.set(null);
     try {
       const step = await this.auth.login(this.userName.trim(), this.password);
       if (step) { this.code = ''; this.otp.set(step); return; }
@@ -89,15 +92,16 @@ export class Login {
     e.preventDefault();
     const o = this.otp();
     if (!o) return;
+    if (!this.code.trim()) { this.error.set('Enter the code you received.'); return; }
     this.busy.set(true); this.error.set(null);
     try {
-      const again = await this.auth.login(this.userName.trim(), this.password, { code: this.code.trim(), challengeId: o.challengeId });
+      const again = await this.auth.verifyOtp(this.userName.trim(), this.password, this.code.trim(), o);
       if (again) { this.otp.set(again); this.error.set('VIDA asked for a new code.'); this.code = ''; return; }
       await this.done();
     } catch (err) {
       const a = toApiError(err);
       this.code = '';
-      if (a.code === 'OTP_EXPIRED') { this.back(); }
+      if (a.code !== 'OTP_INVALID') { this.back(); }
       this.error.set(a.message);
     } finally { this.busy.set(false); }
   }
@@ -115,7 +119,6 @@ export class Login {
 
   back(): void { this.otp.set(null); this.password = ''; this.code = ''; this.error.set(null); }
 
-  minutes(s: number): string { const m = Math.max(1, Math.round(s / 60)); return `${m} minute${m === 1 ? '' : 's'}`; }
 
   private async done(): Promise<void> {
     this.password = ''; this.code = ''; this.otp.set(null);

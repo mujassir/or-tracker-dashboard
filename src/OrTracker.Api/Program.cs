@@ -41,7 +41,6 @@ builder.Services.AddHttpClient<VidaLogin>().ConfigurePrimaryHttpMessageHandler(s
     return handler;
 });
 builder.Services.AddSingleton<SignInLog>();      // the last sign-in attempts, for the profile
-builder.Services.AddSingleton<OtpChallenges>();  // sign-ins waiting for VIDA's one-time code
 builder.Services.AddScoped<HisUsers>();
 builder.Services.AddScoped<UserProfiles>();
 builder.Services.AddSingleton<HisDb>();
@@ -67,7 +66,13 @@ builder.Services.AddScoped<OrTracker.Api.OrBook.OrBookService>();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase);
 
 // Sign-in: a cookie that ends after 60 idle minutes or 8 hours after sign-in. The API answers 401/403, never a redirect.
-builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o =>
+// Two ways in: a VIDA token in "Authorization: Bearer" (HIS users sign in at VIDA from the browser), or the cookie of the backup
+// login from settings. A request with a bearer token is judged by the token alone.
+builder.Services.AddAuthentication("app")
+.AddPolicyScheme("app", "VIDA token or sign-in cookie", o => o.ForwardDefaultSelector = ctx =>
+    VidaTokenAuth.HasBearer(ctx.Request) ? VidaTokenAuth.SchemeName : CookieAuthenticationDefaults.AuthenticationScheme)
+.AddScheme<AuthenticationSchemeOptions, VidaTokenAuth>(VidaTokenAuth.SchemeName, null)
+.AddCookie(o =>
 {
     o.Cookie.Name = "ortracker.auth";
     o.Cookie.HttpOnly = true;
@@ -93,6 +98,16 @@ var app = builder.Build();
 var startLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OrTracker");
 startLog.LogInformation("OR Tracker {Version} starting ({Environment}); logs in {LogFolder}",
     typeof(Program).Assembly.GetName().Version, app.Environment.EnvironmentName, logFolder);
+{
+    // How HIS users' VIDA tokens are checked: said once at start, loudly when it is not safe.
+    var vidaToken = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<VidaOptions>>().Value.Token;
+    if (vidaToken.Mode == "expiry only")
+        startLog.LogWarning("SECURITY: VIDA tokens are accepted by their expiry alone (Vida:Token:AcceptUnsignedTokens): their signature is NOT checked, so a made-up token is accepted. Set Vida:Token:SigningKey or Vida:Token:ValidateUrl and turn this off.");
+    else if (vidaToken.Mode == "off")
+        startLog.LogWarning("VIDA tokens are refused: no Vida:Token:SigningKey or Vida:Token:ValidateUrl is set. Only the settings login works.");
+    else
+        startLog.LogInformation("VIDA tokens are checked by {Mode}", vidaToken.Mode);
+}
 AppDomain.CurrentDomain.UnhandledException += (_, e) => startLog.LogCritical(e.ExceptionObject as Exception, "Unhandled exception; the app is stopping");
 TaskScheduler.UnobservedTaskException += (_, e) => { startLog.LogError(e.Exception, "Unobserved task exception"); e.SetObserved(); };
 
