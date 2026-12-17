@@ -10,22 +10,27 @@ namespace OrTracker.Api.Auth;
 /// </summary>
 public sealed class VidaOptions
 {
-    /// <summary>The VIDA API's base address, such as https://vidawebaccess.hmg.local:8036/api. Empty: VIDA sign-in is off.</summary>
+    /// <summary>The VIDA API's base address, such as http://10.201.205.60:8060/api. Empty: VIDA sign-in is off.</summary>
     public string ServerUrl { get; set; } = "";
 
     /// <summary>The login endpoint, relative to ServerUrl. POSTed as JSON.</summary>
-    public string LoginPath { get; set; } = "Authentication/Authenticate";
-
-    /// <summary>The JSON field names of the user name and password in the login request.</summary>
-    public string UserNameField { get; set; } = "userName";
-    public string PasswordField { get; set; } = "password";
+    public string LoginPath { get; set; } = "accounts/authenticate";
 
     /// <summary>
-    /// The JSON field names the hospital is sent in with every login, from the "His" section: SetupID (a string, such as "010266")
-    /// and ProjectID (a number, such as 15). Empty: that one is not sent.
+    /// The JSON field names of the user and password in the login request. VIDA's user is the MemberID: "userId": 2804.
     /// </summary>
-    public string SetupIdField { get; set; } = "setupId";
-    public string ProjectIdField { get; set; } = "projectId";
+    public string UserNameField { get; set; } = "userId";
+    public string PasswordField { get; set; } = "password";
+
+    /// <summary>Send a user name that is a whole number as a JSON number (VIDA's userId is the MemberID). Others go as text.</summary>
+    public bool UserNameAsNumber { get; set; } = true;
+
+    /// <summary>
+    /// The JSON field names the hospital is sent in with every login, from the "His" section: SetupID as text ("facilityGroupId":
+    /// "010266") and ProjectID as a number ("facilityId": 15). Empty: that one is not sent.
+    /// </summary>
+    public string SetupIdField { get; set; } = "facilityGroupId";
+    public string ProjectIdField { get; set; } = "facilityId";
 
     /// <summary>More fields sent with every login. Values are sent as strings.</summary>
     public Dictionary<string, string> ExtraFields { get; set; } = [];
@@ -308,7 +313,7 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
         var body = o.ExtraFields.ToDictionary(f => f.Key, f => (object)f.Value);
         if (!string.IsNullOrWhiteSpace(o.SetupIdField) && !string.IsNullOrWhiteSpace(his.SetupId)) body[o.SetupIdField] = his.SetupId;
         if (!string.IsNullOrWhiteSpace(o.ProjectIdField) && his.ProjectId > 0) body[o.ProjectIdField] = his.ProjectId;
-        body[o.UserNameField] = userName;
+        body[o.UserNameField] = o.UserNameAsNumber && long.TryParse(userName, System.Globalization.NumberStyles.None, null, out var number) ? number : userName;
         if (password is not null) body[o.PasswordField] = password;
         return body;
     }
@@ -317,6 +322,11 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
     public static VidaResult Parse(JsonElement answer, VidaOtpOptions? otp = null)
     {
         var all = answer.ValueKind == JsonValueKind.Undefined ? [] : Flatten(answer).ToList();
+        // VIDA puts the user's details in its access token (a JWT): its claims are added as "jwt.<claim>". Read for the profile and
+        // the log only; the token itself is never kept, and nothing in it is trusted for access.
+        if (answer.ValueKind != JsonValueKind.Undefined)
+            foreach (var f in Flatten(answer, max: int.MaxValue))
+                if (JwtClaims(f.Value) is { } claims) { all.AddRange(claims); break; }
         string? Find(params string[] names) => all.FirstOrDefault(f => names.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase)).Value;
 
         // A one-time code wanted: checked first, as such an answer often also says "not successful (yet)".
@@ -335,6 +345,9 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
 
         var fields = all.Where(f => !IsSecret(f.Key)).ToList();
         var memberField = all.FirstOrDefault(f => new[] { "memberId", "userId" }.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase) && int.TryParse(f.Value, out _));
+        // VIDA's token: "id" (and "sub") is the MemberID.
+        if (memberField.Key is null)
+            memberField = all.Where(f => f.Key is "jwt.id" or "jwt.sub" && int.TryParse(f.Value, out _)).OrderBy(f => f.Key == "jwt.id" ? 0 : 1).FirstOrDefault();
         int? memberId = memberField.Key is null ? null : int.Parse(memberField.Value);
         // One role per object ("roles[0].roleId" and "roles[0].roleName" together), or per plain value ("roles[0]": "Surgeon").
         var roles = all.Where(f => IsRoleKey(f.Key) && f.Value.Length > 0)
@@ -349,6 +362,32 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
             .Distinct().ToList();
         return new VidaResult(true, fields, memberId,
             Find("displayName", "memberName", "fullName", "name", "employeeName"), Find("email", "emailAddress"), roles) { MemberIdField = memberField.Key };
+    }
+
+    /// <summary>
+    /// The claims of a JWT ("header.payload.signature", base64url) as "jwt.<claim>", with exp/nbf/iat also as a local time.
+    /// Null when the value is not a JWT. The signature is not checked: the claims are only shown, never trusted.
+    /// </summary>
+    public static List<KeyValuePair<string, string>>? JwtClaims(string value)
+    {
+        var parts = value.Split('.');
+        if (parts.Length != 3 || parts[0].Length < 10 || parts[1].Length < 10) return null;
+        static JsonElement? Decode(string b64)
+        {
+            try
+            {
+                var s = b64.Replace('-', '+').Replace('_', '/');
+                s = s.PadRight(s.Length + (4 - s.Length % 4) % 4, '=');
+                var doc = JsonDocument.Parse(Convert.FromBase64String(s));
+                return doc.RootElement.ValueKind == JsonValueKind.Object ? doc.RootElement.Clone() : null;
+            }
+            catch (Exception e) when (e is FormatException or JsonException or ArgumentException) { return null; }
+        }
+        if (Decode(parts[0]) is not { } header || !header.TryGetProperty("alg", out _) || Decode(parts[1]) is not { } payload) return null;
+        return Flatten(payload, "jwt", 1).Select(c =>
+            Leaf(c.Key) is "exp" or "nbf" or "iat" && long.TryParse(c.Value, out var t)
+                ? new KeyValuePair<string, string>(c.Key, $"{t} ({DateTimeOffset.FromUnixTimeSeconds(t).LocalDateTime:yyyy-MM-dd HH:mm:ss})")
+                : c).ToList();
     }
 
     /// <summary>Every value in the answer as "a.b[0].c" = value. Nested at most 6 levels; long values are cut.</summary>
@@ -398,7 +437,7 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
     private static readonly string[] SecretWords = ["token", "password", "passwd", "pwd", "secret", "salt", "hash", "pin", "finger", "key"];
     /// <summary>Names that hold a one-time code itself (a flag such as "isOtpRequired" is not secret and is shown).</summary>
     private static readonly string[] CodeNames = ["otp", "otpCode", "otpValue", "verificationCode", "oneTimeCode", "mfaCode"];
-    private static readonly string[] SecretParts = ["token", "password", "passwd", "secret", "hash", "finger"];
+    private static readonly string[] SecretParts = ["token", "password", "passwd", "secret", "hash", "finger", "session"];
 
     /// <summary>A value never kept or shown: tokens, passwords, PINs, keys.</summary>
     public static bool IsSecret(string name)

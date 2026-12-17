@@ -53,17 +53,21 @@ The settings login (`Auth`) is checked first and stays as a backup. For now ever
 
 ```json
 "Vida": {
-  "ServerUrl": "https://vidawebaccess.hmg.local:8036/api",
-  "LoginPath": "Authentication/Authenticate",
-  "UserNameField": "userName", "PasswordField": "password",
-  "SetupIdField": "setupId", "ProjectIdField": "projectId",
+  "ServerUrl": "http://10.201.205.60:8060/api",
+  "LoginPath": "accounts/authenticate",
+  "UserNameField": "userId", "UserNameAsNumber": true, "PasswordField": "password",
+  "SetupIdField": "facilityGroupId", "ProjectIdField": "facilityId",
   "ExtraFields": { },
   "AdminRoles": [ ], "DoctorRoles": [ ]
 }
 ```
 
-- Every login sends the hospital from the `His` section: `{"setupId": "010266", "projectId": 15, "userName": "…", "password": "…"}`.
-  An empty `SetupIdField` / `ProjectIdField` leaves that one out.
+The login request is `{"userId": 2804, "password": "…", "facilityGroupId": "010266", "facilityId": 15}`: the user is the HIS
+MemberID (sent as a number), the hospital comes from `His:SetupId` and `His:ProjectId`. VIDA answers `success`, an `access_token`
+(a JWT whose claims hold the user's id, name, email, employee and doctor ids), `refresh_token` and `expiry_date`. The app reads
+the token's claims for the profile and log (as `jwt.*`) and the MemberID from its `id`; it never keeps or logs the tokens.
+
+- An empty `SetupIdField` / `ProjectIdField` leaves that one out.
 - `LoginPath`, the field names and `ExtraFields` (more fields sent with every login, as strings) follow the VIDA API's
   login request; change them here if VIDA expects another shape. VIDA refuses with a non-2xx status or an answer flag such as
   `"isSuccess": false`. Each attempt logs the HTTP status and the answer's field names (never values or the password).

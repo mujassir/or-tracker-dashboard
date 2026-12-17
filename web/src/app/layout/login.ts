@@ -29,8 +29,8 @@ import { Auth, OtpNeeded, toApiError } from '../core/auth';
     } @else {
       <form class="card box" (submit)="submit($event)">
         <h1>Sign in</h1>
-        <p class="muted lead">Sign in with your HIS user name and password.</p>
-        <label>User name <input name="u" [(ngModel)]="userName" autocomplete="username" required /></label>
+        <p class="muted lead">Sign in with your HIS user ID and password.</p>
+        <label>User ID <input name="u" [(ngModel)]="userName" autocomplete="username" required /></label>
         <label>Password <input name="p" type="password" [(ngModel)]="password" autocomplete="current-password" required /></label>
         @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
         <button class="btn primary" type="submit" [disabled]="busy()">{{ busy() ? 'Signing in…' : 'Sign in' }}</button>
