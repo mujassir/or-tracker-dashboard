@@ -53,6 +53,8 @@ services:
       ConnectionStrings__His: ${HIS_CONNECTION:-Server=his-db,1433;Database=HISGENX;User Id=or_tracker_ro;Password=ReadOnly!Passw0rd;TrustServerCertificate=True;ApplicationIntent=ReadOnly}
       His__SetupId: ${HIS_SETUP_ID:-DEV001}
       His__ProjectId: ${HIS_PROJECT_ID:-15}
+      # Where the app (not the browser) signs HIS users in: the fake VIDA below by default (dev data users, password "ok"; see dev/fake-vida).
+      Vida__ServerUrl: ${VIDA_SERVER_URL:-http://fake-vida:8061/api}
       # Admin sign-in password: set ADMIN_PASSWORD in .env (not in git). Without it, the dev default from appsettings.json applies.
       Auth__Password: ${ADMIN_PASSWORD:-123}
       # Daily log files (ortracker-yyyy-MM-dd.log) in ./data/logs on this machine.
@@ -62,8 +64,23 @@ services:
       Dashboard__AnesthesiaTypes__2: Spinal
       Journey__AnesthesiaTypes__1: General
       Journey__AnesthesiaTypes__2: Spinal
+      # Dev data (made up): pre-op checklist item 1 is the patient ID check; consent form 3 is the general consent.
+      # Against a real HIS, set the ids the HIS team confirms (see README, "SME OR flow").
+      Journey__IdVerificationItemIds__0: "1"
+      Journey__GeneralConsentIds__0: "3"
     volumes:
       - ./data:/data
+    restart: unless-stopped
+
+  # A stand-in for the VIDA login API, for signing in as dev HIS users (dev/fake-vida/fake_vida.py). Local testing only.
+  fake-vida:
+    image: python:3.12-alpine
+    container_name: or-tracker-fake-vida
+    command: ["python", "-I", "/app/fake_vida.py", "8061"]
+    volumes:
+      - ./dev/fake-vida:/app:ro
+    ports:
+      - "8061:8061"
     restart: unless-stopped
 
 volumes:

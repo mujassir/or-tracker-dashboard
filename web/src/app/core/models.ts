@@ -13,7 +13,8 @@ export interface DoctorRow {
   upcomingOperations: number;
 }
 
-export interface DoctorList { from: string; to: string; doctors: DoctorRow[]; }
+/** One page of doctors; total is how many match the search in all. */
+export interface DoctorList { from: string; to: string; doctors: DoctorRow[]; total: number; page: number; pageSize: number; }
 
 // ── The doctor dashboard (issue #1). Times are local date-times as HIS gives them, without a time zone. ──
 
@@ -113,17 +114,15 @@ export interface OrTimeGroup {
 
 export interface OrTimeSection { overall: OrTimeGroup; bySurgeon: OrTimeGroup[]; byProcedure: OrTimeGroup[]; }
 
-export interface Dashboard {
+export interface AttentionSection { items: AttentionItem[]; critical: number; high: number; normal: number; }
+
+/** The dashboard header; each section has its own request (dashboard/attention, /recovery, /surgeries, /disruptions, /or-time). */
+export interface DashboardHeader {
   doctor: { doctorId: number; name: string };
   from: string;
   to: string;
   generatedAt: string;
   settings: DashboardSettings;
-  attention: { items: AttentionItem[]; critical: number; high: number; normal: number };
-  recovery: RecoveryPatient[];
-  surgeries: SurgeryCard[];
-  disruptions: DisruptionSection;
-  orTime: OrTimeSection;
 }
 
 // ── Patient list (issue #3) ──
@@ -137,6 +136,8 @@ export interface StageMarker {
   when: string | null;
   who: string | null;
   detail: string | null;
+  /** Something that stops the patient going ahead as planned (unfit, rejected by the insurer). */
+  warning?: string | null;
 }
 
 export interface PatientRow {
@@ -160,6 +161,22 @@ export interface PatientRow {
   waitHours: number | null;
   waitWarning: boolean;
   currentStage: string | null;
+  /** A cancelled reservation: only listed under the Planned tile's cancelled part. */
+  cancelled: boolean;
+  /** As the journey header shows them; filled for the rows on the page. */
+  details: PatientDetails | null;
+}
+
+export interface PatientDetails {
+  diagnosis: string | null;
+  ward: string | null;
+  bed: string | null;
+  surgeon: string | null;
+  anaesthetist: string | null;
+  asa: string | null;
+  allergies: string | null;
+  surgeryStart: string | null;
+  surgeryEnd: string | null;
 }
 
 export interface PatientList {
@@ -171,6 +188,39 @@ export interface PatientList {
   settings: { waitThresholdHours: Record<string, number> };
   theatres: string[];
   patients: PatientRow[];
+  /** All patients that match, across the pages. */
+  total: number;
+  page: number;
+  pageSize: number;
+  /** The journey funnel over every matching patient (only when asked with openFirst). */
+  milestones?: JourneyMilestone[] | null;
+  /** The order of the rows: in-progress journeys first (every row built), or surgery date (the quick first list). */
+  order?: 'open-first' | 'date' | null;
+  /** The period's cancelled surgeries (the counts-only answer; not in total). */
+  cancelled?: number | null;
+}
+
+/** One tile of the dashboard's journey funnel: of the period's patients, how many reached the milestone, wait at it, are held up at it. */
+export interface JourneyMilestone {
+  id: string;
+  label: string;
+  /** The OR flow step to filter the list by; null for Planned (everyone). */
+  stage: string | null;
+  reached: number;
+  waiting: number;
+  held: number;
+  total: number;
+  hint: string;
+  /** On the Planned tile: the patients split by where their surgery stands. */
+  phases?: JourneyPhase[] | null;
+}
+
+/** A part of the Planned tile; its id filters the list (upcoming, overdue, ongoing, completed). */
+export interface JourneyPhase {
+  id: string;
+  label: string;
+  count: number;
+  hint: string;
 }
 
 // ── Detailed journey (issue #4) ──
@@ -215,11 +265,23 @@ export interface ComparisonRow {
   detail: string | null;
 }
 
-export interface JourneyField { label: string; value: string | null; }
+/** tone 'warn': the value needs a look (such as a surgery over its standard OR time). */
+export interface JourneyField { label: string; value: string | null; tone?: 'warn' | null; }
 export interface JourneySection {
   title: string;
   fields: JourneyField[];
   rows?: Record<string, string | null>[] | null;
+}
+
+/** One timed event inside a step. Planned: a time set ahead, not something that happened. Note: something to look at. */
+export interface JourneyEvent {
+  at: string;
+  label: string;
+  who: string | null;
+  planned: boolean;
+  note: string | null;
+  /** The title of the step's section that holds the event's detail: the timeline scrolls to it. */
+  section: string | null;
 }
 
 export interface JourneyStep {
@@ -233,6 +295,12 @@ export interface JourneyStep {
   what: string | null;
   missingMessage: string | null;
   sections: JourneySection[];
+  /** Something that stops the patient going ahead as planned (unfit, rejected approval, times out of order). */
+  warning?: string | null;
+  /** A step after the OR flow (post-op vitals and labs). */
+  afterSurgery?: boolean;
+  /** What happened inside the step, earliest first: drawn as the step's own timeline. */
+  events?: JourneyEvent[];
 }
 
 export interface Journey {
@@ -241,4 +309,35 @@ export interface Journey {
   steps: JourneyStep[];
   generatedAt: string;
   settings: { comparisonLabCodes: string[] };
+}
+
+/** Missed opportunities: surgery the doctor asked for that never happened, where each stopped, and the contacts with the patient. */
+export interface MissedContact { at: string; type: string; coordinator: string | null; responded: boolean; feedback: string | null; notes: string | null; }
+export interface MissedContactSummary {
+  status: 'none' | 'no-response' | 'responded'; count: number; last: string | null; lastType: string | null; lastBy: string | null; feedback: string | null;
+}
+export interface MissedCase {
+  admissionRequestNo: number; requestDate: string; daysSince: number; patientId: number; mrn: string; patientName: string | null;
+  ageYears: number | null; sex: string | null; mobile: string | null; diagnosis: string | null; procedures: string | null;
+  requestingDoctor: string | null; emergency: boolean; payer: 'insurance' | 'cash'; insurer: string | null; approval: string | null;
+  stage: string; detail: string; stoppedOn: string | null; reservationId: number | null; admissionNo: number;
+  contact: MissedContactSummary; contacts: MissedContact[];
+  /** The request's journey graph, the step it stopped at in red. */
+  journey: StageMarker[];
+}
+export interface MissedStage { id: string; label: string; hint: string; count: number; }
+/** One doctor's missed opportunities in counts (stages: stage id → count). */
+export interface MissedDoctorCounts {
+  doctorId: number; doctorName: string; specialty: string | null; total: number; stages: Record<string, number>;
+  notContacted: number; noResponse: number; responded: number; emergency: number;
+}
+/** Every doctor's missed opportunities, as each doctor's own page counts them. */
+export interface MissedByDoctor {
+  generatedAt: string; from: string; to: string; settings: { staleDays: number; lookbackDays: number }; requests: number;
+  stages: MissedStage[]; contacted: Record<'none' | 'no-response' | 'responded', number>; doctors: MissedDoctorCounts[]; capped: boolean;
+}
+export interface MissedOpportunities {
+  doctor: { doctorId: number; name: string }; generatedAt: string; from: string; to: string;
+  settings: { staleDays: number; lookbackDays: number };
+  stages: MissedStage[]; contacted: Record<'none' | 'no-response' | 'responded', number>; cases: MissedCase[];
 }

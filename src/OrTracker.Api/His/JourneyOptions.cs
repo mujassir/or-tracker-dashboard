@@ -39,4 +39,31 @@ public sealed class JourneyOptions
 
     /// <summary>Labels of INP_OTReservation.AnesthesiaType (shared with the dashboard when configured there).</summary>
     public Dictionary<int, string> AnesthesiaTypes { get; set; } = [];
+
+    /// <summary>The Aldrete score at or above which the patient meets the discharge criteria from recovery (the Operation Room step).</summary>
+    public int AldreteDischargeMin { get; set; } = 9;
+
+    /// <summary>
+    /// Names of the Aldrete criteria by INP_RecoveryRoomAldreteScore.ScoreTypeID (each scored 0–2). The default is the modified
+    /// Aldrete score's usual order; HIS names them on its screen, not in a table, so confirm the order with the HIS team.
+    /// </summary>
+    public Dictionary<int, string> AldreteCriteria { get; set; } = new()
+    {
+        [1] = "Activity", [2] = "Respiration", [3] = "Circulation (BP)", [4] = "Consciousness", [5] = "Oxygen saturation",
+    };
+
+    /// <summary>
+    /// HIS_PreOperativeCheckList.LineItemID of the patient identity check (wristband / ID verified) at OR reception (step 6).
+    /// Empty: the step shows the checklist without naming an ID check.
+    /// </summary>
+    public int[] IdVerificationItemIds { get; set; } = [];
+
+    /// <summary>EMR_ConsentFormLog.ConsentID of the general (admission) consent (step 4). The admission's consent flag is used as well.</summary>
+    public int[] GeneralConsentIds { get; set; } = [];
+
+    /// <summary>How many days before the admission request radiology counts as pre-op (step 2).</summary>
+    public int RadiologyLookbackDays { get; set; } = 30;
+
+    /// <summary>The pre-op antibiotic should be given at most this many minutes before incision (step 6, Holding).</summary>
+    public int AntibioticWindowMinutes { get; set; } = 60;
 }
