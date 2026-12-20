@@ -69,7 +69,7 @@ public sealed class VidaOptions
 }
 
 /// <summary>
-/// How a VIDA token is checked. The browser signs in at VIDA and sends VIDA's token with every request; the API accepts it only when
+/// How a VIDA token is checked. The browser gets VIDA's token at sign-in and sends it with every request; the API accepts it only when
 /// it can tell it is genuine: by its signature (SigningKey, VIDA's JwtSettings:Secret, from the VIDA team), or by asking VIDA
 /// (ValidateUrl: a VIDA endpoint that answers 2xx to a valid token). With neither, every token is refused.
 /// </summary>
@@ -107,7 +107,7 @@ public sealed record VidaToken(bool Ok, string? Error, string? UserId, IReadOnly
 /// <summary>
 /// VIDA's one-time code (OTP) step. When the login answer has one of RequiredFlags set to true, the app asks the user for the code and
 /// sends it to VIDA: to VerifyPath ("verify"), or to the login again with the credentials ("resubmit"). Fields of the first answer named
-/// in CarryFields (a reference or token VIDA matches the code with) are sent back with it, kept on the server meanwhile.
+/// in CarryFields (a reference or token VIDA matches the code with) are sent back with it, kept by the sign-in page meanwhile.
 /// </summary>
 public sealed class VidaOtpOptions
 {
@@ -130,7 +130,7 @@ public sealed class VidaOtpOptions
 /// </summary>
 public sealed record VidaTrace
 {
-    /// <summary>"sign-in" or "OTP check".</summary>
+    /// <summary>"sign-in", "OTP check" or "check".</summary>
     public string Step { get; init; } = "";
     public string Url { get; init; } = "";
     public IReadOnlyList<string> Sent { get; init; } = [];
@@ -146,7 +146,19 @@ public sealed record VidaTrace
     public string? Error { get; init; }
 }
 
+public enum VidaOutcome { Token, OtpRequired, Refused, Unreachable }
 
+/// <summary>
+/// What VIDA said to a login or a one-time code. Token (VIDA's JWT) and Carry (what to send back with the code) go to the sign-in page
+/// and are never logged. Message is for the user.
+/// </summary>
+public sealed record VidaAnswer(VidaOutcome Outcome, VidaTrace Trace, string? Message = null, string? Token = null,
+    IReadOnlyDictionary<string, string>? Carry = null);
+
+/// <summary>
+/// The calls to VIDA, all made by this server, never by the browser: so the site can be on HTTPS while VIDA is on HTTP, and VIDA needs
+/// no CORS settings for it.
+/// </summary>
 public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IOptions<OrTracker.Api.His.HisOptions> his,
     IMemoryCache cache, ILogger<VidaLogin> log)
 {
@@ -158,6 +170,118 @@ public sealed class VidaLogin(HttpClient http, IOptions<VidaOptions> options, IO
     public string VerifyUrl => _o.ServerUrl.TrimEnd('/') + "/" + _o.Otp.VerifyPath.TrimStart('/');
     public string? ValidateUrl => string.IsNullOrWhiteSpace(_o.Token.ValidateUrl) ? null
         : Uri.TryCreate(_o.Token.ValidateUrl, UriKind.Absolute, out var u) ? u.ToString() : _o.ServerUrl.TrimEnd('/') + "/" + _o.Token.ValidateUrl.TrimStart('/');
+
+    private static readonly string[] MessageNames = ["message", "errorMessage", "error", "msg", "description", "errorDescription", "title", "detail"];
+    private static readonly string[] FailFlags = ["isSuccess", "success", "succeeded", "isAuthenticated", "authenticated", "isValid", "valid", "isValidUser"];
+    private static readonly string[] TokenNames = ["access_token", "accessToken", "token"];
+
+    /// <summary>Signs a user in at VIDA. Never throws for VIDA's faults: they are Unreachable, with the reason in the trace.</summary>
+    public Task<VidaAnswer> LoginAsync(string userName, string password, CancellationToken ct) =>
+        SignInAsync("sign-in", LoginUrl, Body(userName, password), ct);
+
+    /// <summary>
+    /// Sends the one-time code: to the verify endpoint, or (Otp:Mode "resubmit") the login again with the password. carry: the first
+    /// answer's reference fields, from the sign-in page; only those named in Otp:CarryFields are passed on, and none replaces another field.
+    /// </summary>
+    public Task<VidaAnswer> VerifyOtpAsync(string userName, string password, string code, IReadOnlyDictionary<string, string>? carry, CancellationToken ct)
+    {
+        var resubmit = _o.Otp.Mode.Equals("resubmit", StringComparison.OrdinalIgnoreCase);
+        var body = Body(userName, resubmit ? password : null);
+        body[_o.Otp.OtpField] = code;
+        foreach (var (name, value) in carry ?? new Dictionary<string, string>())
+            if (_o.Otp.CarryFields.Contains(name, StringComparer.OrdinalIgnoreCase)) body.TryAdd(name, value);
+        return SignInAsync("OTP check", resubmit ? LoginUrl : VerifyUrl, body, ct);
+    }
+
+    /// <summary>Can this server reach VIDA's login? An empty POST, with no user, so no account is touched: any answer means yes.</summary>
+    public async Task<VidaTrace> CheckAsync(CancellationToken ct) => (await PostAsync("check", LoginUrl, [], ct)).Trace;
+
+    /// <summary>The login request: extra fields, the hospital, the user (a number when it is one) and the password.</summary>
+    private Dictionary<string, object> Body(string userName, string? password)
+    {
+        var h = his.Value;
+        var body = _o.ExtraFields.ToDictionary(f => f.Key, f => (object)f.Value);
+        if (!string.IsNullOrWhiteSpace(_o.SetupIdField) && !string.IsNullOrWhiteSpace(h.SetupId)) body[_o.SetupIdField] = h.SetupId;
+        if (!string.IsNullOrWhiteSpace(_o.ProjectIdField) && h.ProjectId > 0) body[_o.ProjectIdField] = h.ProjectId;
+        body[_o.UserNameField] = _o.UserNameAsNumber && long.TryParse(userName, System.Globalization.NumberStyles.None, null, out var n) ? n : userName;
+        if (password is not null) body[_o.PasswordField] = password;
+        return body;
+    }
+
+    private async Task<VidaAnswer> SignInAsync(string step, string url, Dictionary<string, object> body, CancellationToken ct)
+    {
+        var (trace, isJson, fields) = await PostAsync(step, url, body, ct);
+        // The user gets the cause; the details are in the trace (log and profile).
+        if (trace.Status is null) return new(VidaOutcome.Unreachable, trace, $"OR Tracker could not reach VIDA. {trace.Error!.Split(" (")[0]}.");
+        if (trace.Status >= 500)
+            return new(VidaOutcome.Unreachable, trace with { Error = $"VIDA failed: HTTP {trace.Status} {trace.Reason}" }, $"VIDA failed (HTTP {trace.Status}). Try again, or contact IT.");
+        if (trace.Status is < 200 or > 299 || !isJson) return new(VidaOutcome.Refused, trace, trace.Message);
+
+        bool Any(string[] names, string value) =>
+            fields.Any(f => names.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase) && f.Value.Equals(value, StringComparison.OrdinalIgnoreCase));
+        // A one-time code wanted: checked first, as such an answer often also says "not successful (yet)".
+        if (_o.Otp.Enabled && Any(_o.Otp.RequiredFlags, "true"))
+        {
+            var carry = new Dictionary<string, string>();
+            foreach (var f in fields.Where(f => f.Value.Length > 0 && _o.Otp.CarryFields.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase)))
+                carry.TryAdd(Leaf(f.Key), f.Value);
+            return new(VidaOutcome.OtpRequired, trace, trace.Message, Carry: carry);
+        }
+        if (Any(FailFlags, "false")) return new(VidaOutcome.Refused, trace, trace.Message);
+        var token = First(fields, [_o.TokenField, .. TokenNames]);
+        if (token is null || token.Split('.').Length != 3)
+        {
+            var why = $"VIDA answered without a token in \"{_o.TokenField}\".";
+            return new(VidaOutcome.Refused, trace with { Error = why }, why);
+        }
+        return new(VidaOutcome.Token, trace, Token: token);
+    }
+
+    /// <summary>POSTs JSON to VIDA. Trace.Status is null when there was no answer (Trace.Error says why).</summary>
+    private async Task<(VidaTrace Trace, bool IsJson, List<KeyValuePair<string, string>> Fields)> PostAsync(string step, string url,
+        Dictionary<string, object> body, CancellationToken ct)
+    {
+        var trace = new VidaTrace
+        {
+            Step = step, Url = url,
+            Sent = body.Select(f => f.Key == _o.PasswordField || f.Key == _o.Otp.OtpField ? $"{f.Key}=({f.Value.ToString()!.Length} characters)"
+                : IsSecret(f.Key) ? $"{f.Key}=(hidden)" : $"{f.Key}={JsonSerializer.Serialize(f.Value)}").ToList(),
+        };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_o.TimeoutSeconds, 1, 120)));
+        try
+        {
+            // A plain JSON body with its length (not sent in chunks), which every server reads.
+            using var content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json");
+            using var res = await http.PostAsync(url, content, timeout.Token);
+            var text = await res.Content.ReadAsStringAsync(timeout.Token);
+            List<KeyValuePair<string, string>>? fields = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(text);
+                fields = Flatten(doc.RootElement, max: int.MaxValue).ToList(); // whole values: the token is one
+            }
+            catch (JsonException) { /* not JSON */ }
+            var message = First(fields ?? [], MessageNames);
+            return (trace with
+            {
+                Status = (int)res.StatusCode, Reason = res.ReasonPhrase, ContentType = res.Content.Headers.ContentType?.ToString(),
+                Bytes = text.Length, ElapsedMs = watch.ElapsedMilliseconds, AnswerFields = (fields ?? []).Take(60).Select(f => f.Key).ToList(),
+                Message = message?.Length > 500 ? message[..500] + "…" : message,
+            }, fields is not null, fields ?? []);
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            var why = Diagnose(e, _o.TimeoutSeconds);
+            log.LogError(e, "VIDA {Step}: POST {Url} failed after {Elapsed} ms: {Reason}", step, url, watch.ElapsedMilliseconds, why);
+            return (trace with { ElapsedMs = watch.ElapsedMilliseconds, Error = why }, false, []);
+        }
+    }
+
+    /// <summary>The first non-empty value of a field with one of these names, at any depth.</summary>
+    private static string? First(IEnumerable<KeyValuePair<string, string>> fields, string[] names) =>
+        fields.FirstOrDefault(f => f.Value.Length > 0 && names.Contains(Leaf(f.Key), StringComparer.OrdinalIgnoreCase)).Value;
 
     /// <summary>
     /// Checks a VIDA token the browser sent: genuine (signature or VIDA's answer), not expired, for this hospital, and issued within

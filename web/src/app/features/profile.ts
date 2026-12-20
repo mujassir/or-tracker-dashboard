@@ -2,7 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { toApiError } from '../core/auth';
-import { VidaClient } from '../core/vida';
+import { VidaClient, VidaTrace } from '../core/vida';
 import { Icon } from '../shared/icon';
 
 interface Field { name: string; value: string; }
@@ -21,10 +21,6 @@ export interface Profile {
   sentryColumns: Record<string, string[]>;
   recentSignIns: SignInAttempt[];
   elapsedMs: number;
-}
-interface VidaTrace {
-  step: string; url: string; sent: string[]; status: number | null; reason: string | null; contentType: string | null;
-  bytes: number; elapsedMs: number; answerFields: string[]; message: string | null; error: string | null; at?: string;
 }
 interface SignInAttempt {
   time: string; userName: string; via: string; outcome: string; memberId: number | null; memberLookup: string | null;
@@ -141,18 +137,18 @@ interface SignInAttempt {
 
       <section class="card">
         <div class="row between">
-          <h2>Sign-in from this browser</h2>
-          <button type="button" class="btn sm" (click)="checkFromBrowser()" [disabled]="browserChecking()">{{ browserChecking() ? 'Checking…' : 'Check VIDA from this browser' }}</button>
+          <h2>Sign-in at VIDA</h2>
+          <button type="button" class="btn sm" (click)="checkVida()" [disabled]="vidaChecking()">{{ vidaChecking() ? 'Checking…' : 'Check VIDA from the server' }}</button>
         </div>
-        <p class="faint small">HIS users sign in at VIDA directly from the browser. The last call this browser made to VIDA (no password, code or token).</p>
+        <p class="faint small">The server signs HIS users in at VIDA; the browser never calls VIDA. Your last sign-in there since the app started (no password, code or token).</p>
         <dl class="kv fields">
           @if (p.source === 'vida') { <dt>Member found by</dt><dd>{{ p.memberLookup || '—' }}</dd> }
           <dt>Token check on the server</dt><dd [class.bad]="p.tokenCheck === 'expiry only' || p.tokenCheck === 'off'">{{ p.tokenCheck || '—' }}</dd>
         </dl>
-        @if (browserTrace; as t) {
+        @if (lastVidaCall(p); as t) {
           <dl class="trace">@for (f of traceFields(t); track f.name) { <dt>{{ f.name }}</dt><dd [class.bad]="f.bad">{{ f.value || '—' }}</dd> }</dl>
-        } @else { <p class="faint small">This browser has not called VIDA yet.</p> }
-        @if (browserCheck(); as b) { <p class="notice" [class.bad]="!b.ok" [class.good]="b.ok">{{ b.text }}</p> }
+        } @else { <p class="faint small">None since the app started.</p> }
+        @if (vidaCheck(); as b) { <p class="notice" [class.bad]="!b.ok" [class.good]="b.ok">{{ b.text }}</p> }
       </section>
 
       @if (p.sentryParts.length || objectKeys(p.sentryColumns).length) {
@@ -190,8 +186,8 @@ interface SignInAttempt {
                     <td class="nowrap">{{ when(a.time) }}</td>
                     <td>{{ a.userName || '—' }}</td>
                     <td>{{ a.via }}</td>
-                    <td><span class="chip" [class.good]="a.outcome === 'signed-in'" [class.info]="a.outcome === 'otp-required'"
-                              [class.bad]="a.outcome !== 'signed-in' && a.outcome !== 'otp-required'">{{ a.outcome }}</span></td>
+                    <td><span class="chip" [class.good]="a.outcome === 'signed-in'" [class.info]="a.outcome === 'otp-required' || a.outcome === 'signed-in-at-vida'"
+                              [class.bad]="a.outcome !== 'signed-in' && a.outcome !== 'otp-required' && a.outcome !== 'signed-in-at-vida'">{{ a.outcome }}</span></td>
                     <td class="num">{{ a.trace?.status ?? '—' }}</td>
                     <td class="num">{{ a.trace ? a.trace.elapsedMs + ' ms' : '—' }}</td>
                     <td [title]="a.memberLookup || ''">{{ a.memberId ?? '—' }}</td>
@@ -235,10 +231,8 @@ interface SignInAttempt {
 export class ProfilePage {
   private api = inject(Api);
   private vida = inject(VidaClient);
-  /** The last call this browser made to VIDA (kept in local storage by the sign-in). */
-  readonly browserTrace: VidaTrace | null = this.vida.lastTrace();
-  readonly browserCheck = signal<{ ok: boolean; text: string } | null>(null);
-  readonly browserChecking = signal(false);
+  readonly vidaCheck = signal<{ ok: boolean; text: string } | null>(null);
+  readonly vidaChecking = signal(false);
   readonly p = signal<Profile | null>(null);
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
@@ -254,34 +248,26 @@ export class ProfilePage {
   }
 
 
-  /**
-   * Can this browser call VIDA's login? A POST with no user and no password (so no account is touched): any answer means VIDA is
-   * reachable and allows this site (CORS); a failure is the network, CORS, the certificate, or HTTPS calling HTTP.
-   */
-  async checkFromBrowser(): Promise<void> {
-    this.browserChecking.set(true); this.browserCheck.set(null);
+  /** The user's last sign-in call to VIDA: the recent sign-ins are newest first. */
+  lastVidaCall(p: Profile): VidaTrace | null {
+    return p.recentSignIns.find(a => a.via === 'vida' && a.userName === p.userName && a.trace)?.trace ?? null;
+  }
+
+  /** Can the server call VIDA's login? It posts no user and no password (so no account is touched): any answer means it can. */
+  async checkVida(): Promise<void> {
+    this.vidaChecking.set(true); this.vidaCheck.set(null);
     try {
-      const c = await this.vida.config();
-      const url = c.loginUrl;
-      if (!c.enabled || !url) { this.browserCheck.set({ ok: false, text: 'VIDA is not set up on the server (Vida:ServerUrl).' }); return; }
-      if (location.protocol === 'https:' && url.startsWith('http:')) {
-        this.browserCheck.set({ ok: false, text: `Blocked: this site is HTTPS and VIDA's login is HTTP (${url}). The browser does not allow it (mixed content).` });
-        return;
-      }
-      const started = performance.now();
-      try {
-        const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', mode: 'cors', credentials: 'omit', cache: 'no-store' });
-        this.browserCheck.set({ ok: true, text: `VIDA answered HTTP ${res.status} in ${Math.round(performance.now() - started)} ms at ${url}: reachable from this browser, and it allows ${location.origin} (CORS).` });
-      } catch (e) {
-        this.browserCheck.set({ ok: false, text: `This browser could not call ${url}: the network, VIDA not allowing ${location.origin} (CORS), or its certificate. The browser's console says which. (${e instanceof Error ? e.message : String(e)})` });
-      }
-    } catch (e) { this.browserCheck.set({ ok: false, text: toApiError(e).message }); }
-    finally { this.browserChecking.set(false); }
+      const t = await this.vida.check();
+      this.vidaCheck.set(t.status
+        ? { ok: t.status < 500, text: `VIDA answered the server with HTTP ${t.status} in ${t.elapsedMs} ms at ${t.url}.` }
+        : { ok: false, text: `The server could not call ${t.url}: ${t.error}` });
+    } catch (e) { this.vidaCheck.set({ ok: false, text: toApiError(e).message }); }
+    finally { this.vidaChecking.set(false); }
   }
 
   traceFields(t: VidaTrace): { name: string; value: string; bad?: boolean }[] {
     return [
-      { name: 'Step', value: t.step + (t.at ? ` · ${new Date(t.at).toLocaleString()}` : '') },
+      { name: 'Step', value: t.step },
       { name: 'POST', value: t.url },
       { name: 'Sent', value: t.sent.join(', ') },
       { name: 'HTTP', value: t.status ? `${t.status} ${t.reason ?? ''}` : '', bad: !t.status },

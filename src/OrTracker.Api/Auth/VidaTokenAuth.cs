@@ -7,7 +7,7 @@ using Microsoft.Extensions.Options;
 namespace OrTracker.Api.Auth;
 
 /// <summary>
-/// Sign-in by a VIDA token: the browser signs in at VIDA itself and sends "Authorization: Bearer &lt;VIDA token&gt;" with every API
+/// Sign-in by a VIDA token: the browser gets VIDA's token at sign-in (/api/auth/vida/login) and sends "Authorization: Bearer &lt;VIDA token&gt;" with every API
 /// request. The token is checked as Vida:Token says (VidaLogin.ValidateTokenAsync); the user is the token's id (the HIS MemberID).
 /// A refused token answers 401 with the reason in the X-Auth-Error header, and is logged.
 /// </summary>

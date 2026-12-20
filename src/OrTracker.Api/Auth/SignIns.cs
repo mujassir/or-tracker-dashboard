@@ -7,10 +7,10 @@ public sealed record SignInAttempt
 {
     public DateTime Time { get; init; } = DateTime.Now;
     public required string UserName { get; init; }
-    /// <summary>"settings" (the backup login), "vida" (a VIDA token this server accepted) or "browser" (reported by the browser).</summary>
+    /// <summary>"settings" (the backup login) or "vida" (a HIS user).</summary>
     public required string Via { get; init; }
     /// <summary>
-    /// signed-in, wrong-password, token-refused; reported by the browser: otp-required, otp-wrong, vida-refused, vida-unreachable.
+    /// signed-in, wrong-password, token-refused, no-role; what VIDA said: signed-in-at-vida, otp-required, otp-wrong, vida-refused, vida-unreachable.
     /// </summary>
     public required string Outcome { get; init; }
     public int? MemberId { get; init; }

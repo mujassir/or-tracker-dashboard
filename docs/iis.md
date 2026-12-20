@@ -48,9 +48,9 @@ Create `appsettings.Production.json` in the site folder (it is never in the pack
 
 ## Sign-in with HIS users (VIDA)
 
-HIS users sign in with their HIS user ID and password **at VIDA, from the browser**: the sign-in page posts to VIDA's login API,
-gets VIDA's token, keeps it in the browser and sends it to this app's API with every request (`Authorization: Bearer …`). The API
-checks the token on each request. The settings login (`Auth`, a user name that is not a number) stays as a backup and uses a
+HIS users sign in with their HIS user ID and password. The sign-in page sends them to this app's API, and **the server calls VIDA's
+login API**; the browser never calls VIDA. The browser keeps VIDA's token and sends it with every request (`Authorization:
+Bearer …`), and the API checks it each time. The settings login (`Auth`, a user name that is not a number) stays as a backup and uses a
 cookie. A HIS user signs in as **admin** or **doctor** by their HIS roles (below); one with neither is refused.
 
 ```json
@@ -72,11 +72,13 @@ The login request is `{"userId": 2804, "password": "…", "facilityGroupId": "01
 MemberID (sent as a number), the hospital comes from `His:SetupId` and `His:ProjectId`. VIDA answers `success` and an
 `access_token`, a JWT whose claims hold the user's id, name, email, employee and doctor ids, and the hospital.
 
-**What VIDA must allow.** The browser calls VIDA itself, so:
-- VIDA must allow this site's address in its CORS settings (`Access-Control-Allow-Origin` for the app's URL, `Content-Type` header,
-  `POST` and `OPTIONS`). Without it the sign-in page says the browser could not reach VIDA.
-- If the app is served over HTTPS, VIDA's login URL must be HTTPS too: a browser blocks an HTTPS page from calling HTTP.
-- Users' machines must reach VIDA's address (not only the server).
+**What the network must allow.** Only the server calls VIDA, so:
+- The IIS server must reach `Vida:ServerUrl`. Users' machines need not, and VIDA needs no CORS settings for this site.
+- The site can be on HTTPS while VIDA is on HTTP. Passwords then travel unencrypted between the server and VIDA, so keep that on the
+  internal network. Put the site itself on HTTPS: passwords go from the browser to it.
+- If VIDA is on HTTPS, the server must trust its certificate: install its CA on the server (`Vida:AllowUntrustedCertificate: true`
+  skips the check, for testing only).
+- VIDA sees every sign-in coming from the server's address. The app allows 30 VIDA sign-in calls a minute from one user address.
 
 **How the API checks the token** (`Vida:Token`), the first that is set:
 1. `SigningKey`: VIDA's JWT signing key (HS256), from the VIDA team. The signature, expiry, and (when set) `Issuer`/`Audience` are
@@ -93,16 +95,16 @@ In every mode the token must not be expired, must be for this hospital (`Facilit
 in again. A refused token answers 401 with the reason in the `X-Auth-Error` header, which the sign-in page shows.
 
 - **One-time code (OTP).** When VIDA's login answer has a flag such as `isOtpRequired: true` (`Vida:Otp:RequiredFlags`), the
-  sign-in page asks for the code and posts it to `Vida:Otp:VerifyPath` (`Mode: "verify"`) with the user, the hospital,
+  sign-in page asks for the code and the server posts it to `Vida:Otp:VerifyPath` (`Mode: "verify"`) with the user, the hospital,
   `Vida:Otp:OtpField` and the first answer's reference fields (`Vida:Otp:CarryFields`). With `Mode: "resubmit"` it posts the login
-  again with the password and the code. All from the browser. The path and field names are guesses until VIDA's OTP API is known.
-- **Logs.** The browser reports every VIDA outcome (refused, OTP asked or wrong, VIDA not reachable, signed in) to the API, which
-  logs an `AUDIT sign-in <outcome>` line marked "reported by the browser". These reports are not trusted for anything else. The
-  API's own lines: `AUDIT sign-in signed-in … via vida` when it accepts a new token, `VIDA token refused: … <reason>` on each
-  refusal. Passwords, codes and tokens are never sent to the API or logged.
+  again with the password and the code. The path and field names are guesses until VIDA's OTP API is known.
+- **Logs.** Every VIDA call is logged as `AUDIT sign-in <outcome>` with its address, HTTP status, time and VIDA's message:
+  `signed-in-at-vida`, `otp-required`, `otp-wrong`, `vida-refused`, `vida-unreachable` (with the cause: DNS, refused connection,
+  certificate, time-out). Then `AUDIT sign-in signed-in` when the API accepts the new token, and `VIDA token refused: … <reason>` on
+  each refusal. Passwords, codes and tokens are never logged.
 - **Profile** (admins only; click your name at the bottom of the menu; `Auth:ProfilePage: false` turns it off for everyone, and its
   API then answers 404): the user's HIS record and roles, the token's claims and
-  expiry, how the token is checked, this browser's last VIDA call, **Check VIDA from this browser** (reachability and CORS),
+  expiry, how the token is checked, the last VIDA call, **Check VIDA from the server** (can the server reach it),
   SENTRY reads, and the last 100 sign-in attempts.
 - **No role.** A user VIDA accepts but with no role in `AdminRoles` or `DoctorRoles` is told their role is not set up for
   OR Tracker and to contact IT, with their user ID and all their HIS roles (this hospital's and others'); logged as

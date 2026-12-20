@@ -3,7 +3,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
 import { catchError, firstValueFrom, throwError } from 'rxjs';
 import { API, Api } from './api';
-import { VidaClient } from './vida';
+import { VidaClient, VidaSignIn } from './vida';
 import { Viewing } from './viewing';
 
 /** source: 'vida' for a HIS user (signed in at VIDA), 'settings' for the backup login. */
@@ -52,7 +52,7 @@ export function toApiError(e: unknown): ApiError {
 const TOKEN_KEY = 'ortracker.vidaToken';
 
 /**
- * Who is signed in. A HIS user signs in at VIDA from this browser; VIDA's token is kept here (local storage, shared by the tabs)
+ * Who is signed in. A HIS user signs in at VIDA through the API; VIDA's token is kept here (local storage, shared by the tabs)
  * and sent to the API with every request, which checks it. The backup login from settings uses an HttpOnly cookie instead.
  */
 @Injectable({ providedIn: 'root' })
@@ -82,8 +82,8 @@ export class Auth {
   }
 
   /**
-   * Signs in. A HIS user id (a number) signs in at VIDA; another name is the backup login from settings. Resolves null when signed
-   * in, or with the one-time code step when VIDA asks for one: then call verifyOtp. Throws a SignInError with what went wrong.
+   * Signs in. A HIS user id (a number) signs in at VIDA, through the API; another name is the backup login from settings. Resolves null when signed
+   * in, or with the one-time code step when VIDA asks for one: then call verifyOtp. Throws an API error or a SignInError with what went wrong.
    */
   async login(userName: string, password: string): Promise<OtpNeeded | null> {
     const c = await this.vida.config().catch(() => null);
@@ -92,39 +92,29 @@ export class Auth {
       this.signedIn(me);
       return null;
     }
-    return this.afterVida(userName, await this.vida.login(userName, password), false);
+    return this.afterVida(await this.vida.login(userName, password));
   }
 
   async verifyOtp(userName: string, password: string, code: string, step: OtpNeeded): Promise<OtpNeeded | null> {
-    return this.afterVida(userName, await this.vida.verifyOtp(userName, password, code, step.carry), true);
+    return this.afterVida(await this.vida.verifyOtp(userName, password, code, step.carry));
   }
 
-  private async afterVida(userName: string, r: Awaited<ReturnType<VidaClient['login']>>, otpStep: boolean): Promise<OtpNeeded | null> {
-    switch (r.kind) {
-      case 'otp':
-        if (otpStep) throw new SignInError('OTP_INVALID', r.message || 'The code is not correct.');
-        return { otpRequired: true, message: r.message, carry: r.carry };
-      case 'unreachable':
-        throw new SignInError('VIDA_UNAVAILABLE', r.message);
-      case 'refused':
-        throw new SignInError(otpStep ? 'OTP_INVALID' : 'REFUSED', r.message || (otpStep ? 'The code is not correct.' : 'User ID or password is incorrect.'));
-      case 'token': {
-        localStorage.setItem(TOKEN_KEY, r.token);
-        try {
-          // The server checks the token now, so a refusal shows here and not on the next page.
-          const me = await firstValueFrom(this.api.post<Me>('auth/session', {}));
-          this.signedIn(me);
-          return null;
-        } catch (e) {
-          localStorage.removeItem(TOKEN_KEY);
-          const body = e instanceof HttpErrorResponse ? (e.error as { error?: { code?: string; message?: string } & NoRole } | null)?.error : null;
-          if (body?.code === 'NO_ROLE')
-            throw new SignInError('NO_ROLE', body.message ?? 'Your role is not set up to use OR Tracker.',
-              { userId: body.userId, name: body.name, projectId: body.projectId, roles: body.roles ?? [] });
-          const a = toApiError(e);
-          throw new SignInError('TOKEN_REFUSED', `VIDA signed you in, but this app did not accept the sign-in: ${a.message}`);
-        }
-      }
+  private async afterVida(r: VidaSignIn): Promise<OtpNeeded | null> {
+    if (r.otpRequired) return { otpRequired: true, message: r.message, carry: r.carry ?? {} };
+    localStorage.setItem(TOKEN_KEY, r.token!);
+    try {
+      // The server checks the token now, so a refusal shows here and not on the next page.
+      const me = await firstValueFrom(this.api.post<Me>('auth/session', {}));
+      this.signedIn(me);
+      return null;
+    } catch (e) {
+      localStorage.removeItem(TOKEN_KEY);
+      const body = e instanceof HttpErrorResponse ? (e.error as { error?: { code?: string; message?: string } & NoRole } | null)?.error : null;
+      if (body?.code === 'NO_ROLE')
+        throw new SignInError('NO_ROLE', body.message ?? 'Your role is not set up to use OR Tracker.',
+          { userId: body.userId, name: body.name, projectId: body.projectId, roles: body.roles ?? [] });
+      const a = toApiError(e);
+      throw new SignInError('TOKEN_REFUSED', `VIDA signed you in, but this app did not accept the sign-in: ${a.message}`);
     }
   }
 

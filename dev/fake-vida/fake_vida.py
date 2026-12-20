@@ -1,5 +1,5 @@
-# Fake VIDA for local testing only (docker compose service "fake-vida", http://localhost:8061/api). Never point a real server at it.
-# POST /api/accounts/authenticate {"userId", "password", "facilityGroupId", "facilityId"}, as the real VIDA, with CORS for the browser.
+# Fake VIDA for local testing only (docker compose service "fake-vida": http://fake-vida:8061/api for the app, http://localhost:8061/api from this machine). Never point a real server at it.
+# POST /api/accounts/authenticate {"userId", "password", "facilityGroupId", "facilityId"}, as the real VIDA. Called by the app's API, not the browser: no CORS.
 # Any user ID with password "ok" signs in; the app then reads that user's roles from the dev HIS (SENTRY):
 #   7001 admin (ADMINISTRATORS) · 6001 admin (MEDICAL ADMINISTRATOR, global) · 5101 doctor (Dr. Maya Aziz) · 5102 doctor (Dr. Faisal Qureshi)
 #   6002, 6003, 6004 no listed role (OR NURSE): the "can't use OR Tracker yet" panel · any unknown ID: no roles at all
@@ -20,17 +20,10 @@ def jwt(user, group, facility):
     return f"{head}.{body}.{sig}"
 
 class H(BaseHTTPRequestHandler):
-    def cors(self):
-        self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin') or '*')
-        self.send_header('Access-Control-Allow-Methods', 'POST, GET, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization')
-        self.send_header('Vary', 'Origin')
     def send(self, ans, code=200):
         raw = json.dumps(ans).encode()
-        self.send_response(code); self.cors(); self.send_header('Content-Type', 'application/json')
+        self.send_response(code); self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
-    def do_OPTIONS(self):
-        self.send_response(204); self.cors(); self.send_header('Content-Length', '0'); self.end_headers()
     def do_GET(self):
         self.send({"status": "VIDA fake up"})
     def ok(self, b):

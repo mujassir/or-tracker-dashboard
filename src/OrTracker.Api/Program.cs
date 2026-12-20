@@ -68,7 +68,7 @@ builder.Services.AddScoped<OrTracker.Api.OrBook.OrBookService>();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase);
 
 // Sign-in: a cookie that ends after 60 idle minutes or 8 hours after sign-in. The API answers 401/403, never a redirect.
-// Two ways in: a VIDA token in "Authorization: Bearer" (HIS users sign in at VIDA from the browser), or the cookie of the backup
+// Two ways in: a VIDA token in "Authorization: Bearer" (HIS users; this API signs them in at VIDA), or the cookie of the backup
 // login from settings. A request with a bearer token is judged by the token alone.
 builder.Services.AddAuthentication("app")
 .AddPolicyScheme("app", "VIDA token or sign-in cookie", o => o.ForwardDefaultSelector = ctx =>
