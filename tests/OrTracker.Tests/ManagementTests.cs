@@ -15,10 +15,10 @@ public sealed class ManagementTests
     {
         public List<ManagementRow> Rows { get; } = [];
         public List<SafetyRow> Safety { get; } = [];
-        public List<PatientSurgeryRow> Surgeries { get; } = [];
         public List<ReadmissionRow> Readmissions { get; } = [];
+        public List<BookedProcedureRow> Procedures { get; } = [];
         public int Reads;
-        public Task<IReadOnlyList<PatientSurgeryRow>> SurgeriesAsync(DateTime from, DateTime toExclusive, CancellationToken ct) => Task.FromResult<IReadOnlyList<PatientSurgeryRow>>(Surgeries);
+        public Task<IReadOnlyList<BookedProcedureRow>> ProceduresAsync(DateTime from, DateTime toExclusive, CancellationToken ct) => Task.FromResult<IReadOnlyList<BookedProcedureRow>>(Procedures);
         public Task<IReadOnlyList<ReadmissionRow>> ReadmissionsAsync(DateTime from, DateTime toExclusive, int days, CancellationToken ct) => Task.FromResult<IReadOnlyList<ReadmissionRow>>(Readmissions);
         public Task<IReadOnlyList<SafetyRow>> SafetyAsync(DateTime from, DateTime toExclusive, CancellationToken ct) => Task.FromResult<IReadOnlyList<SafetyRow>>(Safety);
         public async Task<IReadOnlyList<ManagementRow>> ReservationsAsync(DateTime from, DateTime toExclusive, CancellationToken ct)
@@ -63,7 +63,7 @@ public sealed class ManagementTests
     {
         var v = await Build(new Fake());
         Assert.Equal(0, K(v.Kpis, "completed").Value);
-        foreach (var id in new[] { "cancelled", "overrun", "wait", "emergency", "antibiotic", "same-day-cancelled", "stay", "theatre-use", "rescheduled", "return-to-theatre", "readmission", "hours" }) Assert.Null(K(v.Kpis, id).Value);
+        foreach (var id in new[] { "cancelled", "overrun", "wait", "emergency", "antibiotic", "same-day-cancelled", "stay", "readmission", "out-of-hours", "or-wait", "stay-plan", "report-on-time", "infection", "complications", "blood-loss", "hours" }) Assert.Null(K(v.Kpis, id).Value);
         Assert.Equal(10, v.Trend.Count);
         Assert.Empty(v.Theatres);
     }
@@ -130,53 +130,6 @@ public sealed class ManagementTests
     }
 
     [Fact]
-    public async Task Theatre_use_is_against_8_hours_a_day_and_40_a_week()
-    {
-        var f = new Fake();
-        // Theatre 1, Sunday 6 to Friday 11 December and Sunday 13: six days of one week are 40 hours open, not 48, then 8 more.
-        foreach (var d in new[] { 6, 7, 8, 9, 10, 11, 13 }) f.Rows.Add(Row(d, day: d, actualStart: "08:00", actualEnd: "12:00"));
-        f.Rows.Add(Row(20, day: 6, actualStart: "13:00", actualEnd: "15:00", surgeon: 2));  // the same theatre and day: open once
-        f.Rows.Add(Cancelled(21, day: 7, theatre: 2));                                      // open and not used
-        var s = Service(f);
-        var to = new DateOnly(2026, 12, 20);
-        var v = await s.BuildAsync(From, to, new(), CancellationToken.None);
-        Assert.Equal((30, 56, 53.6), (K(v.Kpis, "theatre-use").Count, K(v.Kpis, "theatre-use").Cases, K(v.Kpis, "theatre-use").Value!.Value));
-        Assert.Equal([48, 8], v.Theatres.OrderBy(t => t.Id).Select(t => K(t.Kpis, "theatre-use").Cases));
-        // A specialty is measured against all the hours open, so the specialties add up to the whole.
-        Assert.All(v.Specialties, x => Assert.Equal(56, K(x.Kpis, "theatre-use").Cases));
-        Assert.Equal(30, v.Specialties.Sum(x => K(x.Kpis, "theatre-use").Count));
-        Assert.Equal((2, 56), (K((await s.BuildAsync(From, to, new(Specialty: 20), CancellationToken.None)).Kpis, "theatre-use").Count, 56));
-
-        // Today is not over and is left out.
-        var today = await Service(f, now: new DateTime(2026, 12, 13, 12, 0, 0)).BuildAsync(From, to, new(), CancellationToken.None);
-        Assert.Equal((26, 48), (K(today.Kpis, "theatre-use").Count, K(today.Kpis, "theatre-use").Cases));
-    }
-
-    [Fact]
-    public async Task Return_to_theatre_leaves_out_what_was_planned_before()
-    {
-        var f = new Fake();
-        var first = new DateTime(2026, 12, 2);
-        void First(int id) => f.Rows.Add(Row(id, day: 2, actualStart: "08:00", actualEnd: "09:00"));
-        void Op(int id, int patient, DateTime date, DateTime booked, int request = 1, DateTime? asked = null, int? main = null, string start = "08:00", string end = "09:00") =>
-            f.Surgeries.Add(new() { ReservationId = id, PatientType = 1, PatientId = patient, OperationDate = date, ActualStart = start, ActualEnd = end, BookedOn = booked, RequestNo = request, RequestDate = asked ?? first.AddDays(-5), MainReservationId = main });
-        for (var i = 1; i <= 8; i++) { First(i); Op(i, i, first, first.AddDays(-3)); }
-        Op(101, 1, first.AddDays(30), first.AddDays(28));                                    // the last day; the same request, booked after: a return
-        Op(102, 2, first.AddDays(31), first.AddDays(28));                                    // too late
-        Op(103, 3, first.AddDays(5), first.AddDays(-1));                                     // booked before the first
-        Op(104, 4, first.AddDays(5), first.AddDays(3), request: 2, asked: first.AddDays(-1)); // asked for before the first
-        Op(105, 5, first, first, start: "14:00", end: "15:00");                              // back the same day
-        Op(106, 6, first, first, main: 6, start: "09:00", end: "10:00");                     // one surgery in two reservations
-        Op(107, 7, first, first, start: "08:30", end: "10:00");                              // at the same time: not a return
-        var k = K((await Build(f)).Kpis, "return-to-theatre");
-        Assert.Equal((2, 8, 2, 0, 0), (k.Count, k.Cases, k.Excluded, k.Pending, k.Missing));
-
-        // While the 30 days run, a surgery with nothing after it is still open.
-        var early = K((await Service(f, now: new DateTime(2027, 1, 1, 9, 0, 0)).BuildAsync(From, To, new(), CancellationToken.None)).Kpis, "return-to-theatre");
-        Assert.Equal((2, 8, 6), (early.Count, early.Cases, early.Pending));
-    }
-
-    [Fact]
     public async Task Readmission_counts_a_stay_once()
     {
         var f = new Fake();
@@ -193,17 +146,98 @@ public sealed class ManagementTests
         var v = await Build(f);
         var k = K(v.Kpis, "readmission");
         Assert.Equal((1, 2, 1, 1), (k.Count, k.Cases, k.Excluded, k.Missing));
+        // While the 30 days run, a stay with nothing after it is still open, and so is one with only a planned admission.
+        var early = K((await Service(f, now: new DateTime(2027, 1, 4, 9, 0, 0)).BuildAsync(From, To, new(), CancellationToken.None)).Kpis, "readmission");
+        Assert.Equal((1, 2, 1), (early.Count, early.Cases, early.Pending));
         // It counts for the last surgery of the stay.
         Assert.Equal(1, K(v.Specialties.Single(s => s.Id == 20).Kpis, "readmission").Count);
     }
 
     [Fact]
-    public async Task Rescheduled_is_of_all_reservations()
+    public async Task Out_of_hours_is_by_the_start_and_the_weekend()
     {
         var f = new Fake();
-        f.Rows.AddRange([Row(1), Row(2), Cancelled(3), new() { ReservationId = 4, TheatreId = 1, OperationDate = new DateTime(2026, 12, 4), Status = 2, RescheduledOn = new DateTime(2026, 12, 1) }]);
-        var k = K((await Build(f)).Kpis, "rescheduled");
-        Assert.Equal((1, 4, 25.0), (k.Count, k.Cases, k.Value!.Value));
+        // 1 December 2026 is a Tuesday, the 4th a Friday.
+        f.Rows.AddRange([Row(1, actualStart: "08:00", actualEnd: "09:00"), Row(2, actualStart: "15:59", actualEnd: "20:00"), Row(3, actualStart: "16:00", actualEnd: "17:00"), Row(4, actualStart: "07:59", actualEnd: "09:00"),
+            Row(5, day: 4, actualStart: "10:00", actualEnd: "11:00"), Row(6, day: 4, actualStart: null, actualEnd: null, reservationStatus: 2), Row(7, actualStart: null, actualEnd: null, reservationStatus: 2)]);
+        var v = await Build(f);
+        var k = K(v.Kpis, "out-of-hours");
+        Assert.Equal((4, 6, 1), (k.Count, k.Cases, k.Missing));
+        Assert.Equal(("08:00 to 16:00", "Friday or Saturday"), (v.Settings.NormalHours, v.Settings.Weekend));
+    }
+
+    [Fact]
+    public async Task Reports_waits_stays_and_outcomes()
+    {
+        var day = new DateTime(2026, 12, 9);
+        ManagementRow R(int id, DateTime? arrived = null, double? plan = null) => new()
+        {
+            ReservationId = id, OperationDate = day, TheatreId = 1, ActualStart = "09:00", ActualEnd = "10:00", Status = 2, ReservationStatus = 2, ArrivedOn = arrived, HasRequest = true, DaysToStay = plan,
+        };
+        var f = new Fake();
+        f.Rows.AddRange([R(1, day.AddHours(8), 2), R(2, day.AddHours(8.5), 1), R(3, day), R(4, day.AddHours(9.5), 3), R(5)]);
+        f.Safety.Add(new() { ReservationId = 1, AdmissionNo = 1, AdmissionDate = day.AddDays(-1), DischargeDate = day.AddDays(3), ReportedOn = day.AddHours(34), Complications = "None", BloodLoss = "100 ml", Infected = false });
+        f.Safety.Add(new() { ReservationId = 2, AdmissionNo = 2, AdmissionDate = day, DischargeDate = day, ReportedOn = day.AddHours(34.1), Complications = "Bleeding", BloodLoss = "minimal", NursingBloodLoss = 300, Infected = true });
+        f.Safety.Add(new() { ReservationId = 4, AdmissionNo = 3, AdmissionDate = day });
+        var v = (await Service(f, now: day.AddHours(35)).BuildAsync(From, To, new(), CancellationToken.None)).Kpis;
+        Assert.Equal((45.0, 2, 3), (K(v, "or-wait").Value!.Value, K(v, "or-wait").Cases, K(v, "or-wait").Missing)); // midnight is no time, and arriving after the start is an error
+        Assert.Equal((0.5, 2, 3), (K(v, "stay-plan").Value!.Value, K(v, "stay-plan").Cases, K(v, "stay-plan").Missing)); // 4 days for 2, none for 1
+        Assert.Equal((1, 5, 0), (K(v, "report-on-time").Count, K(v, "report-on-time").Cases, K(v, "report-on-time").Excluded));
+        Assert.Equal((1, 2, 3), (K(v, "infection").Count, K(v, "infection").Cases, K(v, "infection").Missing));
+        Assert.Equal((1, 2, 3), (K(v, "complications").Count, K(v, "complications").Cases, K(v, "complications").Missing));
+        Assert.Equal((200.0, 2, 3), (K(v, "blood-loss").Value!.Value, K(v, "blood-loss").Cases, K(v, "blood-loss").Missing));
+
+        var early = (await Service(f, now: day.AddHours(20)).BuildAsync(From, To, new(), CancellationToken.None)).Kpis;
+        Assert.Equal((1, 2, 3), (K(early, "report-on-time").Count, K(early, "report-on-time").Cases, K(early, "report-on-time").Excluded));
+    }
+
+    [Theory]
+    [InlineData(null, false, null)]
+    [InlineData("None", false, 0)]
+    [InlineData("no complications.", false, 0)]
+    [InlineData("N/A", false, 0)]
+    [InlineData("-", false, null)]
+    [InlineData("Bile leak", true, null)]
+    [InlineData("Nothing except a small serosal tear", true, 0)]
+    [InlineData("150 ml", true, 150)]
+    [InlineData("approx. 100 - 200cc", true, 150)]
+    [InlineData("1.5 L", true, 1500)]
+    [InlineData("1,200 mls", true, 1200)]
+    [InlineData("250", false, 250)]
+    [InlineData("minimal", true, null)]
+    [InlineData("2 units", true, null)]
+    public void Free_text_is_read_with_care(string? text, bool complication, int? ml)
+    {
+        Assert.Equal(complication, SurgeryNotes.HasComplication(text));
+        Assert.Equal(ml, SurgeryNotes.BloodLossMl(text));
+    }
+
+    [Fact]
+    public async Task The_mixes_count_surgeries_done_and_filter_each_other()
+    {
+        ManagementRow R(int id, int? company, int? type, string? asa, int surgeon, int status = 2) => new()
+        {
+            ReservationId = id, OperationDate = new DateTime(2026, 12, 2), TheatreId = 1, ActualEnd = status == 4 ? null : "10:00", ActualStart = "09:00", Status = status,
+            HasRequest = company is not null, CompanyId = company, AnesthesiaType = type, Asa = asa, SurgeonId = surgeon, Surgeon = $"Dr {surgeon}",
+        };
+        var f = new Fake();
+        f.Rows.AddRange([R(1, 301, 1, "2", 1), R(2, 0, 1, "1", 2), R(3, null, null, " ", 1), R(4, 301, 1, "2", 1, status: 4)]);
+        f.Rows.AddRange(Enumerable.Range(10, 12).Select(i => R(i, 302, 2, "3", i)));
+        f.Procedures.AddRange([new() { ReservationId = 1, ProcedureId = "A", Name = "Hernia", Surgical = true }, new() { ReservationId = 1, ProcedureId = "L", Name = "Blood test" },
+            new() { ReservationId = 1, ProcedureId = "B", Name = "Mesh", Surgical = true }, new() { ReservationId = 2, ProcedureId = "L", Name = "Blood test" }]);
+        MixItem[] Items(ManagementView v, string id) => v.Mixes.Single(m => m.Id == id).Items.ToArray();
+        var v = await Build(f);
+        Assert.Equal([("insured", 13), ("cash", 1), ("none", 1)], Items(v, "payer").Select(i => (i.Id, i.Count)));
+        Assert.Equal(["ASA 3", "ASA 1", "ASA 2", "Not recorded"], Items(v, "asa").Select(i => i.Name));
+        Assert.Equal(["Blood test", "Hernia", "Mesh", "Not recorded"], Items(v, "procedure").Select(i => i.Name).Order());
+        Assert.Equal(10, Items(v, "surgeon").Length);
+
+        var picked = await Build(f, new(Mix: new Dictionary<string, string> { ["payer"] = "insured", ["surgeon"] = "21" }));
+        Assert.Equal(1, K(picked.Kpis, "completed").Value);
+        Assert.Contains(Items(picked, "surgeon"), i => i.Id == "21");                 // the picked one stays though it is not among the ten
+        Assert.Equal("insured", Assert.Single(Items(picked, "payer")).Id);
+        Assert.Equal(1, K((await Build(f, new(Mix: new Dictionary<string, string> { ["procedure"] = "B" }))).Kpis, "completed").Value);
+        Assert.Equal((1, 2), (K((await Build(f, new(Mix: new Dictionary<string, string> { ["asa"] = "2" }))).Kpis, "cancelled").Count, 2));
     }
 
     [Fact]

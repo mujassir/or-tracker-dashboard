@@ -54,19 +54,22 @@ public sealed class ManagementOptions
     /// <summary>With fewer cases than this a percentage, average or median is not shown as a headline: the numbers behind it are.</summary>
     public int MinimumCases { get; set; } = 10;
 
-    /// <summary>Hours a theatre is open on a day it has a reservation: theatre use is measured against them.</summary>
-    public double TheatreHoursPerDay { get; set; } = 8;
-
-    /// <summary>The most hours a theatre is open in a week (Sunday to Saturday), however many days it was used.</summary>
-    public double TheatreHoursPerWeek { get; set; } = 40;
-
-    /// <summary>A second surgery, or an admission after the discharge, counts up to this many days later. 1 to 90.</summary>
+    /// <summary>An admission after the discharge counts as a readmission up to this many days later. 1 to 90.</summary>
     public int FollowUpDays { get; set; } = 30;
 
+    /// <summary>The normal hours of the theatres, as HH:mm. A surgery that starts before, at or after the end, or on a weekend day is out of hours.</summary>
+    public string NormalHoursFrom { get; set; } = "08:00";
+    public string NormalHoursTo { get; set; } = "16:00";
+
+    /// <summary>English day names with commas between. Empty: no weekend.</summary>
+    public string WeekendDays { get; set; } = "Friday,Saturday";
+
+    /// <summary>The operative report is on time when it is first saved at most this many hours after the end of surgery.</summary>
+    public int ReportHours { get; set; } = 24;
+
     /// <summary>
-    /// Targets by KPI id, drawn on its graph or shown on its tile: cancelled, same-day-cancelled, rescheduled, antibiotic, theatre-use,
-    /// return-to-theatre, readmission (percent),
-    /// wait, stay (days). None until management agrees them.
+    /// Targets by KPI id, drawn on its graph or shown on its tile: cancelled, same-day-cancelled, antibiotic, readmission,
+    /// out-of-hours, report-on-time, infection, complications (percent), wait, stay (days), or-wait (minutes). None until management agrees them.
     /// </summary>
     public Dictionary<string, double> Targets { get; set; } = [];
 }

@@ -226,6 +226,7 @@ public static class Endpoints
         // Management: the hospital's OR performance in totals (no patients), for admins: a doctor is refused by DoctorScope.
         // Default period: the last 30 days, today included. Every view is logged.
         app_.MapGet("/management", async (string? from, string? to, int? theatre, int? specialty, string? priority, string? reason, string? step, int? weekday,
+            string? payer, string? procedure, string? surgeon, string? anaesthesia, string? asa,
             ClaimsPrincipal user, OrTracker.Api.Management.ManagementService management, ILoggerFactory logs, CancellationToken ct) =>
         {
             var t = ParseDate(to, "to") ?? DateOnly.FromDateTime(DateTime.Today);
@@ -239,7 +240,10 @@ public static class Endpoints
             };
             if (weekday is < 0 or > 6) throw AppError.Invalid("The weekday must be 0 (Sunday) to 6 (Saturday).");
             if (reason is { Length: > 40 }) throw AppError.Invalid("Unknown cancellation reason.");
-            var filter = new OrTracker.Api.Management.ManagementFilter(theatre, specialty, emergency, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim(), ParseDate(step, "step"), weekday);
+            var mix = new[] { ("payer", payer), ("procedure", procedure), ("surgeon", surgeon), ("anaesthesia", anaesthesia), ("asa", asa) }
+                .Where(m => !string.IsNullOrWhiteSpace(m.Item2)).ToDictionary(m => m.Item1, m => m.Item2!.Trim());
+            if (mix.Values.Any(v => v.Length > 40)) throw AppError.Invalid("Unknown selection.");
+            var filter = new OrTracker.Api.Management.ManagementFilter(theatre, specialty, emergency, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim(), ParseDate(step, "step"), weekday, mix);
             logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT management viewed: user {User}, period {From} to {To}", user.Identity?.Name, f, t);
             return await management.BuildAsync(f, t, filter, ct);
         });
