@@ -3,6 +3,7 @@ import { adminGuard, authGuard, profileGuard } from './core/auth';
 import { DoctorsPage } from './features/doctors';
 import { DashboardPage } from './features/dashboard';
 import { JourneyPage } from './features/journey';
+import { ManagementPage } from './features/management';
 import { MissedPage } from './features/missed';
 import { MissedDoctorsPage } from './features/missed-doctors';
 import { OrBookPage } from './features/or-book';
@@ -23,6 +24,7 @@ export const routes: Routes = [
       { path: 'journey', component: JourneyPage, title: 'Journey · OR Tracker' },
       { path: 'missed', component: MissedPage, title: 'Missed opportunities · OR Tracker' },
       { path: 'missed-doctors', component: MissedDoctorsPage, canActivate: [adminGuard], title: 'Missed Summary · OR Tracker' },
+      { path: 'management', component: ManagementPage, canActivate: [adminGuard], title: 'KPI Dashboard · OR Tracker' },
       { path: 'or-book', component: OrBookPage, canActivate: [adminGuard], title: 'OR Book · OR Tracker' },
       { path: 'profile', component: ProfilePage, canActivate: [profileGuard], title: 'Profile · OR Tracker' },
       { path: 'doctor-or-book', component: OrBookPage, data: { scope: 'doctor' }, title: 'OR Book · OR Tracker' },

@@ -40,4 +40,26 @@ public sealed class DashboardOptions
     /// without a label here shows as "Type n".
     /// </summary>
     public Dictionary<int, string> AnesthesiaTypes { get; set; } = [];
+
+    /// <summary>The Management page (Dashboard:Management). It also uses LateStartMinutes.</summary>
+    public ManagementOptions Management { get; set; } = new();
+}
+
+/// <summary>Settings of the Management page. Every one has a default, as the server's own settings may not have the section.</summary>
+public sealed class ManagementOptions
+{
+    /// <summary>The period's reservations are kept this many minutes for everyone, so filters do not read HIS again. 0: not kept; 60 at most.</summary>
+    public int CacheMinutes { get; set; } = 10;
+
+    /// <summary>With fewer cases than this a percentage, average or median is not shown as a headline: the numbers behind it are.</summary>
+    public int MinimumCases { get; set; } = 10;
+
+    /// <summary>A gap between two surgeries of a theatre longer than this is time with nothing planned, not a turnover: left out.</summary>
+    public int TurnoverMaxMinutes { get; set; } = 120;
+
+    /// <summary>
+    /// Targets by KPI id, drawn on its graph: first-case-on-time, cancelled, same-day-cancelled, antibiotic, who-sign-in, recovery (percent),
+    /// turnover (minutes), wait, stay (days). None until management agrees them.
+    /// </summary>
+    public Dictionary<string, double> Targets { get; set; } = [];
 }

@@ -35,7 +35,7 @@ public sealed class MissedTests
         public int Reads => _reads;
         private int _reads;
         public TimeSpan Delay { get; set; }
-        public Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct) =>
+        public Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, bool names, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<ContactRow>>(Contacts.Where(c => admissionRequestNos.Contains(c.AdmissionRequestNo)).ToList());
     }
 
@@ -201,6 +201,33 @@ public sealed class MissedTests
         var month = await Service(f).BuildAsync(Doctor, 30, Now, CancellationToken.None);
         Assert.Equal((Now.Date.AddDays(-30), Now.Date.AddDays(-13)), f.Asked);
         Assert.Equal(14, month.Settings.StaleDays);
+    }
+
+    [Fact]
+    public async Task An_answer_no_longer_fresh_is_shown_at_once_while_a_new_one_is_read()
+    {
+        using var store = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var builds = 0;
+        var gate = new TaskCompletionSource();
+        TimeSpan fresh = TimeSpan.FromMilliseconds(50), shown = TimeSpan.FromMinutes(1);
+        Task<int> Ask() => OrTracker.Api.Caching.SharedBuild.KeptWhileRenewedAsync(store, "k", fresh, shown, async () =>
+        {
+            var n = Interlocked.Increment(ref builds);
+            if (n == 2) throw new InvalidOperationException("HIS took too long.");
+            if (n == 3) await gate.Task;
+            return n;
+        }, CancellationToken.None);
+
+        Assert.Equal(1, await Ask());
+        await Task.Delay(80);
+        Assert.Equal(1, await Ask());                       // the new read fails: the last answer stays
+        await Task.Delay(80);
+        var late = new[] { Ask(), Ask(), Ask() };           // the third read hangs: nobody waits for it, and it runs once
+        Assert.All(late, t => Assert.True(t.IsCompletedSuccessfully && t.Result == 1));
+        Assert.Equal(3, builds);
+        gate.SetResult();
+        await Task.Delay(30);
+        Assert.Equal(3, await Ask());
     }
 
     [Fact]

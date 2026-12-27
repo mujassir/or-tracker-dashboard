@@ -16,6 +16,7 @@ interface NavGroup { label: string; items: NavItem[]; }
 const NAV: NavGroup[] = [
   {
     label: 'Admin/Director', items: [
+      { path: '/management', label: 'KPI Dashboard', icon: 'profitability' },
       { path: '/doctors', label: 'Surgeries', icon: 'doctors' },
       { path: '/or-book', label: 'OR Book', icon: 'calendar' },
       { path: '/missed-doctors', label: 'Missed Opportunities', icon: 'bars' },

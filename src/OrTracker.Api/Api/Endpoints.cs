@@ -190,12 +190,12 @@ public static class Endpoints
         // Missed opportunities: the doctor's surgery requests that never led to surgery, where each stopped, and the contacts with the
         // patient. Requests made in the last `days` days (default MissedOpportunities:LookbackDays) and old enough to count. As of now.
         // Missed opportunities of every doctor, in counts (as each doctor's own page counts them). Every view is logged.
-        app_.MapGet("/missed/doctors", async (int? days, ClaimsPrincipal user, OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs,
+        app_.MapGet("/missed/doctors", async (int? days, bool? prefetch, ClaimsPrincipal user, OrTracker.Api.Missed.MissedService missed, ILoggerFactory logs,
             CancellationToken ct) =>
         {
             if (days is not null and not 7 and (< 30 or > 730)) throw AppError.Invalid("Look back 7 days, or between 30 and 730 days.");
-            logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT missed opportunities by doctor viewed: user {User}, {Days} days",
-                user.Identity?.Name, days);
+            logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT missed opportunities by doctor {Action}: user {User}, {Days} days",
+                prefetch is true ? "prefetched" : "viewed", user.Identity?.Name, days);
             return await missed.ByDoctorAsync(days, ct);
         });
 
@@ -221,6 +221,27 @@ public static class Endpoints
                 audit.LogInformation("AUDIT OR book viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), period {From} to {To}",
                     user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, f, t);
             return await book.BuildAsync(f, t, DateTime.Now, ct, doctor);
+        });
+
+        // Management: the hospital's OR performance in totals (no patients), for admins: a doctor is refused by DoctorScope.
+        // Default period: the last 30 days, today included. Every view is logged.
+        app_.MapGet("/management", async (string? from, string? to, int? theatre, int? specialty, string? priority, string? reason, string? step, int? weekday,
+            ClaimsPrincipal user, OrTracker.Api.Management.ManagementService management, ILoggerFactory logs, CancellationToken ct) =>
+        {
+            var t = ParseDate(to, "to") ?? DateOnly.FromDateTime(DateTime.Today);
+            var f = ParseDate(from, "from") ?? t.AddDays(-29);
+            if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
+            if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
+            bool? emergency = priority switch
+            {
+                null or "" => null, "emergency" => true, "planned" => false,
+                _ => throw AppError.Invalid("The priority must be planned or emergency."),
+            };
+            if (weekday is < 0 or > 6) throw AppError.Invalid("The weekday must be 0 (Sunday) to 6 (Saturday).");
+            if (reason is { Length: > 40 }) throw AppError.Invalid("Unknown cancellation reason.");
+            var filter = new OrTracker.Api.Management.ManagementFilter(theatre, specialty, emergency, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim(), ParseDate(step, "step"), weekday);
+            logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT management viewed: user {User}, period {From} to {To}", user.Identity?.Name, f, t);
+            return await management.BuildAsync(f, t, filter, ct);
         });
 
         app_.MapGet("/missed", async (int? doctorId, int? days, bool? prefetch, ClaimsPrincipal user, IDashboardQueries doctors,

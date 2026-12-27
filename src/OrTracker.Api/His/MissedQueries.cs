@@ -84,7 +84,8 @@ public interface IMissedQueries
     /// <summary>The doctor's missed opportunities; with no doctor, every doctor's (without the display-only columns, names and procedures).</summary>
     Task<IReadOnlyList<MissedRow>> CasesAsync(int? doctorId, DateTime from, DateTime toExclusive, DateTime today, IReadOnlyCollection<string> surgicalTypes,
         CancellationToken ct);
-    Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct);
+    /// <summary>The contacts of the requests; without names, Coordinator is null (a HIS function per contact, not needed to count them).</summary>
+    Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, bool names, CancellationToken ct);
     Task<IReadOnlyList<BlockedRow>> BlockedAsync(CancellationToken ct);
     Task<IReadOnlyList<MissedDoctorRow>> DoctorsAsync(IReadOnlyCollection<int> doctorIds, CancellationToken ct);
 }
@@ -172,6 +173,18 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
             WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId;
             CREATE CLUSTERED INDEX ix ON #o (AdmissionRequestNo);
 
+            -- Only requests the page could show go on (the last SELECT's own rules, on what is read by now): surgical ones with no live
+            -- booking or reservation ahead. The reads below then look for these alone.
+            DELETE r FROM #r r
+            WHERE (ISNULL(r.TypeOfAdmission, '') NOT IN @Types
+                   AND NOT EXISTS (SELECT 1 FROM #b b WHERE b.AdmissionRequestNo = r.AdmissionRequestNo)
+                   AND NOT EXISTS (SELECT 1 FROM #o o WHERE o.AdmissionRequestNo = r.AdmissionRequestNo AND ISNULL(o.OTID, 0) <> 999))
+               OR EXISTS (SELECT 1 FROM #o x WHERE x.AdmissionRequestNo = r.AdmissionRequestNo
+                             AND ISNULL(x.OTID, 0) <> 999 AND ISNULL(x.Status, 0) NOT IN (4, 5) AND x.OperationDate >= @Today)
+               OR EXISTS (SELECT 1 FROM #b x WHERE x.AdmissionRequestNo = r.AdmissionRequestNo AND ISNULL(x.Status, 0) <> 4 AND x.PlannedSurgeryDateTime >= @Today);
+            DELETE b FROM #b b WHERE NOT EXISTS (SELECT 1 FROM #r r WHERE r.AdmissionRequestNo = b.AdmissionRequestNo);
+            DELETE o FROM #o o WHERE NOT EXISTS (SELECT 1 FROM #r r WHERE r.AdmissionRequestNo = o.AdmissionRequestNo);
+
             -- Admissions: of the request, or of a surgery reservation's admission.
             SELECT a.AdmissionNo, a.AdmissionRequestNo, a.AdmissionDate, a.DischargeDate, a.AdmittingDoctorID, a.PerformingDoctorID, a.ApprovalNo
             INTO #a
@@ -183,6 +196,8 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
             FROM dbo.INP_Admission a WITH (NOLOCK)
             JOIN (SELECT DISTINCT AdmissionNo FROM #o WHERE ISNULL(OTID, 0) <> 999 AND AdmissionNo > 0) k ON a.AdmissionNo = k.AdmissionNo
             WHERE a.SetupID = @SetupId AND a.ProjectID = @ProjectId;
+            CREATE CLUSTERED INDEX ix ON #a (AdmissionRequestNo);
+            CREATE INDEX ix2 ON #a (AdmissionNo);
             {{narrow}}
             -- Surgery reservations that could show the request was operated on: the request's, and any under its admissions.
             SELECT o.OTReservationID, o.AdmissionRequestNo, o.AdmissionNo, o.ActualSugeryStartTime, o.ActualSurgeryEndTime
@@ -197,26 +212,53 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
 
             -- Of those, the ones operated on.
             {{OperatedIdsSql("#x")}}
+            -- Their requests and admissions, each apart, so the last SELECT looks a request up by either instead of reading them all.
+            SELECT DISTINCT x.AdmissionRequestNo INTO #opr FROM #x x JOIN #op op ON op.OTReservationID = x.OTReservationID WHERE x.AdmissionRequestNo IS NOT NULL;
+            CREATE CLUSTERED INDEX ix ON #opr (AdmissionRequestNo);
+            SELECT DISTINCT x.AdmissionNo INTO #opa FROM #x x JOIN #op op ON op.OTReservationID = x.OTReservationID WHERE x.AdmissionNo > 0;
+            CREATE CLUSTERED INDEX ix ON #opa (AdmissionNo);
 
-            -- Approvals: of the request, the admission's own, or naming the admission (ApprovalLink).
+            -- Approvals: of the request, the admission's own, or naming the admission (ApprovalLink). HIS_ApprovalMain holds every approval of
+            -- the hospital, and HIS keys it by ApprovalNo only. Where the hospital has indexes on both the request and the admission, each is
+            -- looked up; where not, both are found in one read of the table, not one each.
+            SELECT DISTINCT AdmissionRequestNo INTO #kr FROM #r WHERE AdmissionRequestNo > 0;
+            SELECT DISTINCT AdmissionNo INTO #ka FROM #a WHERE AdmissionNo > 0;
             SELECT am.ApprovalNo, am.AdmissionRequestNo, am.AdmissionNo, am.ApprovalDate, am.Status, am.CompanyID, am.SubmitOn, am.ReceiptOn,
                    am.FeedbackStatusOn, am.EApprovalRemarks, am.Remarks1, am.Remarks2
             INTO #am
             FROM dbo.HIS_ApprovalMain am WITH (NOLOCK)
-            JOIN (SELECT DISTINCT AdmissionRequestNo FROM #r WHERE AdmissionRequestNo > 0) k ON am.AdmissionRequestNo = k.AdmissionRequestNo
-            WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId
-            UNION ALL
-            SELECT am.ApprovalNo, am.AdmissionRequestNo, am.AdmissionNo, am.ApprovalDate, am.Status, am.CompanyID, am.SubmitOn, am.ReceiptOn,
-                   am.FeedbackStatusOn, am.EApprovalRemarks, am.Remarks1, am.Remarks2
-            FROM dbo.HIS_ApprovalMain am WITH (NOLOCK)
             JOIN (SELECT DISTINCT ApprovalNo FROM #a WHERE ApprovalNo > 0) k ON am.ApprovalNo = k.ApprovalNo
-            WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId
-            UNION ALL
-            SELECT am.ApprovalNo, am.AdmissionRequestNo, am.AdmissionNo, am.ApprovalDate, am.Status, am.CompanyID, am.SubmitOn, am.ReceiptOn,
-                   am.FeedbackStatusOn, am.EApprovalRemarks, am.Remarks1, am.Remarks2
-            FROM dbo.HIS_ApprovalMain am WITH (NOLOCK)
-            JOIN (SELECT DISTINCT AdmissionNo FROM #a WHERE AdmissionNo > 0) k ON am.AdmissionNo = k.AdmissionNo
             WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId;
+            IF (SELECT COUNT(DISTINCT c.name) FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                 WHERE ic.object_id = OBJECT_ID('dbo.HIS_ApprovalMain') AND c.name IN ('AdmissionRequestNo', 'AdmissionNo')
+                   AND ic.key_ordinal BETWEEN 1 AND 3
+                   AND NOT EXISTS (SELECT 1 FROM sys.index_columns b JOIN sys.columns bc ON bc.object_id = b.object_id AND bc.column_id = b.column_id
+                                    WHERE b.object_id = ic.object_id AND b.index_id = ic.index_id AND b.key_ordinal BETWEEN 1 AND ic.key_ordinal - 1
+                                      AND bc.name NOT IN ('SetupID', 'ProjectID'))) = 2
+                INSERT #am
+                SELECT am.ApprovalNo, am.AdmissionRequestNo, am.AdmissionNo, am.ApprovalDate, am.Status, am.CompanyID, am.SubmitOn, am.ReceiptOn,
+                       am.FeedbackStatusOn, am.EApprovalRemarks, am.Remarks1, am.Remarks2
+                FROM #kr k JOIN dbo.HIS_ApprovalMain am WITH (NOLOCK) ON am.AdmissionRequestNo = k.AdmissionRequestNo
+                WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId
+                UNION ALL
+                SELECT am.ApprovalNo, am.AdmissionRequestNo, am.AdmissionNo, am.ApprovalDate, am.Status, am.CompanyID, am.SubmitOn, am.ReceiptOn,
+                       am.FeedbackStatusOn, am.EApprovalRemarks, am.Remarks1, am.Remarks2
+                FROM #ka k JOIN dbo.HIS_ApprovalMain am WITH (NOLOCK) ON am.AdmissionNo = k.AdmissionNo
+                WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId;
+            ELSE
+                INSERT #am
+                SELECT am.ApprovalNo, am.AdmissionRequestNo, am.AdmissionNo, am.ApprovalDate, am.Status, am.CompanyID, am.SubmitOn, am.ReceiptOn,
+                       am.FeedbackStatusOn, am.EApprovalRemarks, am.Remarks1, am.Remarks2
+                FROM dbo.HIS_ApprovalMain am WITH (NOLOCK)
+                LEFT JOIN #kr kr ON am.AdmissionRequestNo = kr.AdmissionRequestNo
+                LEFT JOIN #ka ka ON am.AdmissionNo = ka.AdmissionNo
+                WHERE am.SetupID = @SetupId AND am.ProjectID = @ProjectId AND (kr.AdmissionRequestNo IS NOT NULL OR ka.AdmissionNo IS NOT NULL);
+            CREATE CLUSTERED INDEX ix ON #am (AdmissionRequestNo);
+            CREATE INDEX ix2 ON #am (AdmissionNo);
+            CREATE INDEX ix3 ON #am (ApprovalNo);
+            -- Each status named once (a HIS function), not once per request.
+            SELECT s.Status, NULLIF(dbo.fn_GetParameterDescription(@SetupId, 4, 2, s.Status, 0, 0), '') AS Label
+            INTO #st FROM (SELECT DISTINCT Status FROM #am WHERE Status IS NOT NULL) s;
 
             -- Anaesthesia evaluations on the requests' live reservations.
             SELECT o2.AdmissionRequestNo, o2.OTID, e.EvaluationResult, e.EvaluatorDate1, e.CreatedOn
@@ -224,6 +266,7 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
             FROM #o o2
             JOIN dbo.His_PreAnesthesiaII e WITH (NOLOCK) ON e.OTReservationID = o2.OTReservationID
             WHERE e.SetupID = @SetupId AND e.ProjectID = @ProjectId AND ISNULL(o2.Status, 0) NOT IN (4, 5) AND ISNULL(e.IsActive, 1) = 1;
+            CREATE CLUSTERED INDEX ix ON #ev (AdmissionRequestNo);
 
             SELECT TOP {{(all ? AllDoctorsLimit : 500)}}
                    r.AdmissionRequestNo, r.AdmissionRequestDate AS RequestDate, r.Status AS RequestStatus, r.PatientType, r.PatientID AS PatientId,
@@ -231,7 +274,8 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
                    o.PrimaryDoctorID AS SurgeonId, o.DoctorID AS ReservationDoctorId, a.AdmittingDoctorID AS AdmittingDoctorId,
                    a.PerformingDoctorID AS PerformingDoctorId,
                    {{Show("dbo.fn_HIS_GetPatientName(@SetupId, @ProjectId, r.PatientType, r.PatientID, 0, 0)")}} AS PatientName,
-                   p.Gender, p.DateofBirth AS DateOfBirth, NULLIF(LTRIM(RTRIM(p.MobileNumber)), '') AS Mobile,
+                   {{(all ? "CAST(NULL AS tinyint) AS Gender, CAST(NULL AS datetime) AS DateOfBirth, NULL AS Mobile"
+                       : "p.Gender, p.DateofBirth AS DateOfBirth, NULLIF(LTRIM(RTRIM(p.MobileNumber)), '') AS Mobile")}},
                    {{Show("dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, r.DoctorID, 0, 0)")}} AS RequestingDoctor,
                    NULLIF(LTRIM(RTRIM(r.Diagnosis)), '') AS Diagnosis,
                    CAST(CASE WHEN ISNULL(r.EmergencyAdmissionReq, 0) = 1 OR b.SurgeryPriority = 1 THEN 1 ELSE 0 END AS bit) AS Emergency,
@@ -244,12 +288,14 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
                    CASE WHEN o.OTReservationID IS NOT NULL THEN {{procedures}} END AS Procedures,
                    ISNULL(a.AdmissionNo, 0) AS AdmissionNo, a.DischargeDate,
                    am.ApprovalNo, am.Status AS ApprovalStatus,
-                   NULLIF(dbo.fn_GetParameterDescription(@SetupId, 4, 2, am.Status, 0, 0), '') AS ApprovalStatusLabel,
+                   st.Label AS ApprovalStatusLabel,
                    COALESCE(am.SubmitOn, am.ApprovalDate) AS SubmittedOn, COALESCE(am.ReceiptOn, am.FeedbackStatusOn) AS DecidedOn,
                    NULLIF(LTRIM(RTRIM(COALESCE(NULLIF(am.EApprovalRemarks, ''), NULLIF(am.Remarks1, ''), am.Remarks2))), '') AS ApprovalRemarks
             FROM #r r
+            {{(all ? "" : """
             LEFT JOIN dbo.HIS_Patient p WITH (NOLOCK)
               ON p.SetupID = r.SetupID AND p.ProjectID = r.ProjectID AND p.PatientType = r.PatientType AND p.PatientID = r.PatientID
+            """)}}
             -- The request's latest OR booking request (a live one before a cancelled one) and surgery reservation (a live one first).
             OUTER APPLY (
                 SELECT TOP 1 b.OTBookingRequestNo, b.RequestDate, b.Status, b.PlannedSurgeryDateTime, b.SurgeryPriority, b.DoctorID
@@ -263,17 +309,24 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
             ) o
             OUTER APPLY (
                 SELECT TOP 1 a.AdmissionNo, a.AdmissionDate, a.DischargeDate, a.AdmittingDoctorID, a.PerformingDoctorID, a.ApprovalNo
-                FROM #a a
-                WHERE a.AdmissionRequestNo = r.AdmissionRequestNo OR (a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0)
+                -- Two indexed lookups, not one OR: an OR here reads every admission again for every request.
+                FROM (SELECT x.* FROM #a x WHERE x.AdmissionRequestNo = r.AdmissionRequestNo
+                      UNION ALL
+                      SELECT x.* FROM #a x WHERE x.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0) a
                 ORDER BY a.AdmissionDate DESC, a.AdmissionNo DESC
             ) a
             OUTER APPLY (
                 SELECT TOP 1 am.ApprovalNo, am.ApprovalDate, am.Status, am.CompanyID, am.SubmitOn, am.ReceiptOn, am.FeedbackStatusOn,
                        am.EApprovalRemarks, am.Remarks1, am.Remarks2
-                FROM #am am
-                WHERE {{ApprovalLink.Sql("am", "r.AdmissionRequestNo", "a.AdmissionNo", "a.ApprovalNo")}}
+                -- ApprovalLink's three ways, each an indexed lookup, for the same reason.
+                FROM (SELECT x.* FROM #am x WHERE x.AdmissionRequestNo = r.AdmissionRequestNo AND r.AdmissionRequestNo > 0
+                      UNION ALL
+                      SELECT x.* FROM #am x WHERE x.ApprovalNo = a.ApprovalNo AND a.ApprovalNo > 0
+                      UNION ALL
+                      SELECT x.* FROM #am x WHERE x.AdmissionNo = a.AdmissionNo AND a.AdmissionNo > 0) am
                 ORDER BY am.ApprovalDate DESC, am.ApprovalNo DESC
             ) am
+            LEFT JOIN #st st ON st.Status = am.Status
             -- The anaesthesia appointment (the anaesthesia clinic's reservation of the request) and its evaluation, as the patient list reads them.
             OUTER APPLY (
                 SELECT TOP 1 ap.OperationDate, ap.TimeStart
@@ -291,8 +344,8 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
             WHERE (r.TypeOfAdmission IN @Types OR b.OTBookingRequestNo IS NOT NULL OR o.OTReservationID IS NOT NULL)
               -- Never operated on: no surgery reservation of the request, or of the admission it led to (HIS can reserve the OR under
               -- the admission alone), has anything HIS records only once surgery happened, whatever the reservation's status.
-              AND NOT EXISTS (SELECT 1 FROM #x x JOIN #op op ON op.OTReservationID = x.OTReservationID
-                               WHERE x.AdmissionRequestNo = r.AdmissionRequestNo OR (x.AdmissionNo > 0 AND x.AdmissionNo = a.AdmissionNo))
+              AND NOT EXISTS (SELECT 1 FROM #opr x WHERE x.AdmissionRequestNo = r.AdmissionRequestNo)
+              AND NOT EXISTS (SELECT 1 FROM #opa x WHERE x.AdmissionNo = a.AdmissionNo)
               -- Nothing ahead: no live reservation or booking request dated today or later, not in hospital on it now.
               AND NOT EXISTS (SELECT 1 FROM #o x
                                WHERE x.AdmissionRequestNo = r.AdmissionRequestNo
@@ -356,11 +409,11 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
     private static string RealClock(string col) => $"({col} > '1900-01-02' AND CAST({col} AS time) <> '00:00')";
 
     /// <summary>The contacts of the requests, read 1000 requests at a time (SQL Server takes at most 2100 parameters).</summary>
-    public async Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct)
+    public async Task<IReadOnlyList<ContactRow>> ContactsAsync(IReadOnlyCollection<int> admissionRequestNos, bool names, CancellationToken ct)
     {
         var all = new List<ContactRow>();
         foreach (var chunk in admissionRequestNos.Distinct().Chunk(1000))
-            all.AddRange(await ContactsChunkAsync(chunk, ct));
+            all.AddRange(await ContactsChunkAsync(chunk, names, ct));
         return all;
     }
 
@@ -395,12 +448,12 @@ public sealed class MissedQueries(HisDb his) : IMissedQueries
         return all;
     }
 
-    private Task<IReadOnlyList<ContactRow>> ContactsChunkAsync(IReadOnlyCollection<int> admissionRequestNos, CancellationToken ct)
+    private Task<IReadOnlyList<ContactRow>> ContactsChunkAsync(IReadOnlyCollection<int> admissionRequestNos, bool names, CancellationToken ct)
     {
         if (admissionRequestNos.Count == 0) return Task.FromResult<IReadOnlyList<ContactRow>>([]);
-        const string sql = """
+        var sql = $"""
             SELECT c.AdmissionRequestNo, c.LineItemNo, c.ORCommunicationDateTime AS [At], c.ORCommunicationType AS [Type],
-                   NULLIF(dbo.fn_GetMemberName(@SetupId, c.ORCoordinatorID, 0), '') AS Coordinator,
+                   {(names ? "NULLIF(dbo.fn_GetMemberName(@SetupId, c.ORCoordinatorID, 0), '')" : "NULL")} AS Coordinator,
                    NULLIF(LTRIM(RTRIM(c.ORCoordinatorNotes)), '') AS Notes, CAST(ISNULL(c.IsPatientResponsed, 0) AS bit) AS Responded,
                    NULLIF(LTRIM(RTRIM(c.PatientFeedback)), '') AS Feedback
             FROM dbo.INP_ORPatientCommunication c WITH (NOLOCK)

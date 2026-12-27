@@ -9,6 +9,10 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 
 ## Screens
 
+- **KPI Dashboard** (`/management`, admins only): the hospital's OR performance in totals, with no patients. Twelve counts (completed surgeries,
+  first cases on time, cancelled, actual against booked time, wait for surgery, emergency share, antibiotic on time, WHO sign-in, room turnover, same-day cancellations, stay after surgery, recovery score met), each against the period of the same
+  length before, and graphs over time, by theatre, specialty, weekday and cancellation reason. A click on a bar or point filters the counts
+  and the other graphs; the same click takes it back. See "KPI Dashboard figures" below.
 - **Doctors** (`/doctors`, #2): the doctors with admission requests in the period, sortable. "View as doctor" makes the app show what that doctor sees.
 - **Dashboard** (`/dashboard`, #1): for the doctor being viewed and the period, eight journey tiles (Planned, split into upcoming / overdue / ongoing / completed, then OT requested, Claims, split into cash / requested / approved / not requested, Fit for anaesthesia, Admitted, OT reserved, Operated, Back on ward: how many reached each, wait there, or are held up), and each patient's journey graph, in-progress journeys first. Every tile splits its patients into clickable parts that add up to its total (a step tile by where they stand on the step, e.g. Operated: operated / in theatre / not yet), or says All done. A tile lists the patients it counts; a part lists just those patients. Coming back to the dashboard shows the last data at once (kept a minute in the browser, refreshed in the background, cleared on sign-out).
 - **Patients** (`/patients`, #3): the doctor's surgical patients, with the journey header's details and where each patient waits in the OR flow.
@@ -88,13 +92,42 @@ type, notes, whether the patient responded, their feedback). A request shows as 
 the requests nobody contacted come first. Their type labels are `MissedOpportunities:ContactTypes` (default 1 phone call, 2 SMS, 3 email,
 4 in person): **confirm them, and that the coordinators record contacts in this table, with the HIS team.**
 
+### KPI Dashboard figures
+
+Reservations are the OR Book's: theatre 0 and 999 and status 5 (superseded) are left out, status 4 is cancelled, and a surgery is done when it
+has an actual end time or HIS marks it done.
+
+| KPI (id) | Worked out as |
+|---|---|
+| Completed surgeries (`completed`) | reservations done |
+| First cases on time (`first-case-on-time`) | the first planned (not emergency) surgery of each theatre's day, when done, started at most `Dashboard:LateStartMinutes` after plan ÷ those with both times |
+| Cancelled (`cancelled`) | cancelled ÷ all reservations dated in the period, including those still to come |
+| Actual against booked (`overrun`) | average actual minutes less booked minutes, of surgeries with all four times |
+| Wait for surgery (`wait`) | median days from the admission request to the day of surgery |
+| Emergency share (`emergency`) | done with booking priority 1 ÷ done |
+| Antibiotic on time (`antibiotic`) | given at most `Journey:AntibioticWindowMinutes` (60) before incision and not after it ÷ given with both times known. Recorded as not given is left out and shown apart (HIS does not say whether one was needed); no form or time counts as missing |
+| WHO sign-in (`who-sign-in`) | safety checklist signed by both surgeon and anaesthetist ÷ done; no checklist counts as not signed. Whether they signed before the surgery is not checked |
+| Room turnover (`turnover`) | median minutes from a patient's room-out to the next one's room-in, same theatre and day, surgeries done; gaps over `TurnoverMaxMinutes` left out and counted apart |
+| Same-day cancellations (`same-day-cancelled`) | cancelled with the reason entered on the day of surgery or later ÷ all reservations; with no reason row the date is not known (missing) |
+| Stay after surgery (`stay`) | median days from the day of surgery to the discharge |
+| Recovery score met (`recovery`) | Aldrete on leaving recovery at least `Journey:AldreteDischargeMin` (9) ÷ those scored |
+| Surgery hours (`hours`) | actual start to end, added up (graph only) |
+
+A cancellation reason narrows the cancellation figures only. Steps are days up to 31 days, weeks (from Sunday) up to 26 weeks, then months.
+
+Settings, under `Dashboard:Management`: `CacheMinutes` (10; a period is read from HIS once and kept that long for everyone, 0 turns it off),
+`TurnoverMaxMinutes` (120), `MinimumCases` (10; with fewer, a tile shows the numbers instead of a percentage) and `Targets` (none; by KPI id, for example
+`"Targets": { "first-case-on-time": 85, "cancelled": 5, "wait": 14 }`, drawn on that KPI's graph).
+
 ## API
 
+- `GET /api/management?from=&to=` (admins; default the last 30 days, at most 366 days; totals only; each view is logged); `theatre=`, `specialty=`,
+  `priority=` (planned, emergency), `reason=`, `weekday=` (0 Sunday to 6 Saturday) and `step=` (the first day of a step of the graphs) filter it
 - `GET /api/doctors?from=&to=`
 - `GET /api/dashboard?doctorId=&from=&to=` (default: last 30 days, at most 366 days; each view is logged)
 - `GET /api/patients?doctorId=&tab=&from=&to=` (every view is logged); the dashboard adds `openFirst=true` (in-progress journeys first, with the tiles' `milestones`), and `milestone=` (a tile's patients), `phase=` (upcoming, overdue, ongoing, completed), `claim=` (cash, requested, approved, not-requested), `part=` (any tile's part, `tile:part`, e.g. `operated:pending`) or `stage=` to filter; `pageSize=0` with `openFirst=true` gives the tiles only (the dashboard asks for them first, then the list)
 - `GET /api/journey?doctorId=&reservationId=` (every view is logged); `admissionRequestNo=` instead of `reservationId` gives the journey of a surgery request with no OR reservation (a missed opportunity that stopped before the OR)
-- `GET /api/missed/doctors?days=` (every doctor's missed opportunities in counts; reads the period a week at a time, at most 20,000 requests a week, and says so when it stops there; kept on the server for 10 minutes; every view is logged)
+- `GET /api/missed/doctors?days=` (every doctor's missed opportunities in counts; at most 20,000 requests, and says so when it stops there; kept on the server for 10 minutes, then still shown at once for up to 2 hours while a new one is read; every view is logged)
 - `GET /api/missed?doctorId=&days=` (missed opportunities; `days` 7, or 30 to 730, default `MissedOpportunities:LookbackDays`, 30; every view is logged)
 
 Dashboard settings are under `Dashboard` in `appsettings.json` (HEWS threshold, late-start minutes, pre-op reason keywords, anaesthesia type labels).

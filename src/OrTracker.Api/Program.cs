@@ -65,6 +65,8 @@ builder.Services.AddScoped<IMissedQueries, MissedQueries>();
 builder.Services.AddScoped<OrTracker.Api.Missed.MissedService>();
 builder.Services.AddScoped<IOrBookQueries, OrBookQueries>();
 builder.Services.AddScoped<OrTracker.Api.OrBook.OrBookService>();
+builder.Services.AddScoped<IManagementQueries, ManagementQueries>();
+builder.Services.AddScoped<OrTracker.Api.Management.ManagementService>();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase);
 
 // Sign-in: a cookie that ends after 60 idle minutes or 8 hours after sign-in. The API answers 401/403, never a redirect.

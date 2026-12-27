@@ -6,7 +6,7 @@ import { toApiError } from '../core/auth';
 import { MissedByDoctor, MissedDoctorCounts } from '../core/models';
 import { PageCache } from '../core/page-cache';
 import { Viewing } from '../core/viewing';
-import { fmtDate } from '../shared/format';
+import { fmtDate, fmtTime } from '../shared/format';
 
 type SortKey = 'doctorName' | 'total' | 'notContacted' | 'noResponse' | 'responded' | 'emergency' | `stage:${string}`;
 /** What the page showed, to come back to it. */
@@ -62,7 +62,7 @@ interface SummaryView { days: number; stage: string | null; query: string; sort:
         <span class="faint small">
           {{ rows().length }} doctor{{ rows().length === 1 ? '' : 's' }} · {{ d.requests }} request{{ d.requests === 1 ? '' : 's' }}
           requested {{ date(d.from) }} to {{ date(d.to) }}@if (d.settings.staleDays > 0) { (at least {{ d.settings.staleDays }} days ago)} ·
-          <span class="bad">{{ d.contacted.none }} never contacted</span>
+          <span class="bad">{{ d.contacted.none }} never contacted</span> · Read from HIS at {{ time(d.generatedAt) }}
         </span>
       </div>
       @if (d.capped) { <p class="notice warn">Too many requests to read at once: the counts stop at the most recent ones. Pick a shorter period.</p> }
@@ -256,6 +256,7 @@ export class MissedDoctorsPage {
     void this.router.navigate(['/missed'], { queryParams: { days: this.days() } });
   }
 
+  time = fmtTime;
   lookbackLabel = () => ({ 7: '7 days', 30: 'month', 90: '3 months', 180: '6 months', 365: 'year' } as Record<number, string>)[this.days()] ?? `${this.days()} days`;
   /** "Mon 23 Nov", with the year when it is not this year. */
   date = (v: string | null) => {

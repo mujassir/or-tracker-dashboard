@@ -50,12 +50,14 @@ public sealed class OrBookService(IOrBookQueries his, IOptions<JourneyOptions> j
         return new OrBookView(from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), who, rooms.OrderBy(r => r.TheatreId).ToList(), bookings);
     }
 
+    /// <summary>The surgery is done: HIS has its actual end, or marks the reservation done. Also the Management page's rule.</summary>
+    public static bool IsDone(string? actualEnd, int? reservationStatus) => HisTime.Parse(actualEnd) is not null || reservationStatus == 2;
+
     public static string StatusOf(OrBookingRow r)
     {
         if (r.Status == 4) return "cancelled";
         var started = HisTime.Parse(r.ActualStart) is not null;
-        var ended = HisTime.Parse(r.ActualEnd) is not null;
-        if (ended || r.ReservationStatus == 2) return "done";
+        if (IsDone(r.ActualEnd, r.ReservationStatus)) return "done";
         if (started) return "in-progress";
         return r.ConfirmedOn is null ? "booked" : "confirmed";
     }

@@ -1,10 +1,11 @@
 import { effect, inject, Injectable, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { Api } from './api';
-import { Auth } from './auth';
+import { Auth, isDoctor } from './auth';
 import { DashboardCache } from './dashboard-cache';
 import { MissedStore } from './missed-store';
-import { JourneyMilestone, PatientList } from './models';
+import { JourneyMilestone, MissedByDoctor, PatientList } from './models';
+import { PageCache } from './page-cache';
 import { Period } from './period';
 import { Viewing } from './viewing';
 
@@ -26,6 +27,7 @@ export class Preload {
   private period = inject(Period);
   private dashboard = inject(DashboardCache);
   private missed = inject(MissedStore);
+  private pages = inject(PageCache);
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
@@ -34,6 +36,14 @@ export class Preload {
       const doctor = this.viewing.doctor();
       this.period.range();
       untracked(() => this.schedule(signedIn && doctor ? Preload.DELAY_MS : null));
+    });
+    // An admin or director: Missed Summary's opening period (the last week), once after sign-in. The server reads it once for everyone.
+    effect(() => {
+      const user = this.auth.user();
+      if (user && !isDoctor(user)) untracked(() => setTimeout(() => {
+        if (this.auth.user() && !this.pages.get('missed-doctors|7', Preload.EVERY_MS)?.fresh)
+          void this.pages.fetchOnce('missed-doctors|7', () => firstValueFrom(this.api.get<MissedByDoctor>('missed/doctors', { days: 7, prefetch: 'true' }))).catch(() => { /* the page asks again */ });
+      }, Preload.DELAY_MS));
     });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.schedule(Preload.DELAY_MS); });
   }

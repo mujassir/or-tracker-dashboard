@@ -115,6 +115,14 @@ in again. A refused token answers 401 with the reason in the `X-Auth-Error` head
   neither, or whose roles cannot be read (HIS down, a missing grant), are refused with the reason, which the sign-in page shows and
   the log records (`VIDA user refused`). A user's role is kept for `RoleCacheMinutes`, so a role change in HIS applies within that
   time. `EnforceRoles: false` makes every HIS user an admin, as before.
+- **Slow pages on HIS.** The log times every read: search it for `was slow`. HIS keys its large tables by their own number only, so finding rows
+  by request, admission or date reads the whole table. If a page is still slow, ask the HIS DBA whether these indexes exist, or can be added
+  (after `SetupID, ProjectID`): `INP_AdmissionRequest (AdmissionRequestDate)`, `INP_OTBookingRequest (AdmissionRequestNo)`,
+  `INP_OTReservation (AdmissionRequestNo)` and `(AdmissionNo)`, `INP_Admission (AdmissionRequestNo)`, `HIS_ApprovalMain (AdmissionRequestNo)`
+  and `(AdmissionNo)`. The app only reads HIS and never adds them.
+- **KPI Dashboard** (`/management`)**.** Admins only. It needs no settings and no new grants. To change its defaults or set targets, add
+  `Dashboard:Management` to the server's `appsettings.Production.json` (README, "KPI Dashboard figures"). On first use, check the log for slow
+  `ReservationsAsync` reads with a one-year period, outside busy hours.
 - **What a doctor sees.** The Doctor pages (Dashboard, OR Book, Missed opportunities, Patients, journeys) with their own data only:
   what an admin sees after picking that doctor on the Doctors page. Their doctor is the HIS doctor linked to their member
   (`HIS_Doctor.MemberID`), else the VIDA token's `DoctorId`; a doctor with neither is refused. The API holds them to it: another

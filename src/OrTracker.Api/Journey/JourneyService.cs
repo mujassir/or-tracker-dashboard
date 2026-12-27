@@ -638,9 +638,8 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
         var at = AntibioticAt(a, orDate);
         var timed = at is { } t && t.TimeOfDay != TimeSpan.Zero;
         string? timing = null;
-        if (a.Given is true && timed && incision is { } inc)
+        if (AntibioticMinutesBefore(a, incision, orDate) is { } before)
         {
-            var before = (int)Math.Round((inc - at!.Value).TotalMinutes);
             timing = before < 0 ? $"{-before} min after incision (should be before)"
                 : before > windowMinutes ? $"{FmtMinutes(before)} before incision (more than the {windowMinutes}-minute target)"
                 : $"{FmtMinutes(before)} before incision (within {windowMinutes} min)";
@@ -656,6 +655,11 @@ public sealed class JourneyService(IJourneyQueries q, IOptions<JourneyOptions> o
 
         static string FmtMinutes(int m) => m >= 60 ? $"{m / 60} h {m % 60} min" : $"{m} min";
     }
+
+    /// <summary>Minutes from the antibiotic to the incision (below 0: after it); null when it was not given or either time is missing.</summary>
+    internal static int? AntibioticMinutesBefore(AntibioticRow a, DateTime? incision, DateTime? orDate) =>
+        a.Given is true && AntibioticAt(a, orDate) is { } at && at.TimeOfDay != TimeSpan.Zero && incision is { } inc
+            ? (int)Math.Round((inc - at).TotalMinutes) : null;
 
     /// <summary>When the antibiotic was given: a time alone (on 1900-01-01) is on the OR date.</summary>
     private static DateTime? AntibioticAt(AntibioticRow a, DateTime? orDate) =>

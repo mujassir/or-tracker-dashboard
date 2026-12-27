@@ -202,7 +202,7 @@ public sealed class RoleTests(RoleTests.App app) : IClassFixture<RoleTests.App>
     public async Task A_doctor_cannot_use_the_admin_pages(string kind)
     {
         var c = await Doctor(kind);
-        foreach (var url in new[] { "/api/doctors", "/api/missed/doctors", "/api/health" })
+        foreach (var url in new[] { "/api/doctors", "/api/missed/doctors", "/api/management", "/api/management?doctorId=1101", "/api/health" })
             Assert.Equal(HttpStatusCode.Forbidden, (await c.GetAsync(url)).StatusCode);
         // The Profile page is for admins; who they are still works.
         Assert.Equal(HttpStatusCode.Forbidden, (await c.GetAsync("/api/auth/profile")).StatusCode);
@@ -226,7 +226,7 @@ public sealed class RoleTests(RoleTests.App app) : IClassFixture<RoleTests.App>
     public async Task An_admin_is_not_limited()
     {
         var c = VidaAuthTests.WithToken(app, VidaAuthTests.Token(id: "7001"));
-        foreach (var url in new[] { "/api/dashboard?doctorId=1102", "/api/doctors" })
+        foreach (var url in new[] { "/api/dashboard?doctorId=1102", "/api/doctors", "/api/management" })
             Assert.NotEqual(HttpStatusCode.Forbidden, (await c.GetAsync(url)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await c.GetAsync("/api/dashboard")).StatusCode); // an admin picks the doctor
         Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/auth/profile")).StatusCode);
