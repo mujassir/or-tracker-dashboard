@@ -9,9 +9,9 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 
 ## Screens
 
-- **KPI Dashboard** (`/management`, admins only): the hospital's OR performance in totals, with no patients. Twenty-two counts (completed surgeries,
-  cancelled, actual against booked time, wait for surgery, emergency share, antibiotic on time, same-day cancellations, stay after surgery, readmission, out-of-hours, operative report on time, surgical site infection, blood loss, deaths after surgery, left against advice, requests that reach surgery, anaesthesia check in advance, patients contacted, late bookings, day cases, discharge summary on time, anaesthesia to first cut), each against the period of the same
-  length before, and graphs over time, by theatre, specialty, weekday and cancellation reason. A click on a bar or point filters the counts
+- **KPI Dashboard** (`/management`, admins only): the hospital's OR performance in totals, with no patients. Eighteen counts (completed surgeries,
+  cancelled, actual against booked time, wait for surgery, emergency share, antibiotic on time, same-day cancellations, stay after surgery, readmission, out-of-hours, operative report on time, surgical site infection, blood loss, anaesthesia check in advance, patients contacted, day cases, discharge summary on time, anaesthesia to first cut), each against the period of the same
+  length before, and graphs over time, by theatre, specialty, weekday and cancellation reason. A click on a count scrolls to its graph. A click on a bar or point filters the counts
   and the other graphs; the same click takes it back. See "KPI Dashboard figures" below.
 - **Doctors** (`/doctors`, #2): the doctors with admission requests in the period, sortable. "View as doctor" makes the app show what that doctor sees.
 - **Dashboard** (`/dashboard`, #1): for the doctor being viewed and the period, eight journey tiles (Planned, split into upcoming / overdue / ongoing / completed, then OT requested, Claims, split into cash / requested / approved / not requested, Fit for anaesthesia, Admitted, OT reserved, Operated, Back on ward: how many reached each, wait there, or are held up), and each patient's journey graph, in-progress journeys first. Every tile splits its patients into clickable parts that add up to its total (a step tile by where they stand on the step, e.g. Operated: operated / in theatre / not yet), or says All done. A tile lists the patients it counts; a part lists just those patients. Coming back to the dashboard shows the last data at once (kept a minute in the browser, refreshed in the background, cleared on sign-out).
@@ -112,12 +112,8 @@ has an actual end time or HIS marks it done.
 | Operative report on time (`report-on-time`) | report first saved within `ReportHours` (24) of the end of surgery ÷ surgeries whose hours are over or that have a report. No report after that is late |
 | Surgical site infection (`infection`) | `SSI` ticked on the latest infection form ÷ forms where it is yes or no; an empty answer is missing, not "no" |
 | Blood loss (`blood-loss`) | median ml, read from the operative report's text ("150 ml", "100-200cc", "1.5 L"), else the nursing report's amount; text with no amount is missing |
-| Deaths after surgery (`deaths`) | stays with surgery whose latest discharge summary has `IsPatientDied` ÷ those with a summary (status 1 or 2). A stay counts once, for its last surgery. **Sensitive: agree with management who sees it** |
-| Left against advice (`against-advice`) | the same, with `LAMA` |
-| Requests that reach surgery (`reach-surgery`) | surgical admission requests made in the period and operated on within `RequestDays` (60) ÷ all of them, cancelled ones included. Surgical: `MissedOpportunities:SurgicalAdmissionTypes`, or with an OT booking or reservation. By the day of the request; the surgeon is the admitting doctor. Not measured with a theatre, procedure, anaesthesia, ASA or start hour picked |
 | Anaesthesia check in advance (`pre-assessed`) | first evaluation (`EvaluatorDate1`, on the reservation or the request's anaesthesia clinic visit) dated before the day of surgery ÷ surgeries with one. Emergencies left out |
 | Patients contacted before surgery (`contacted`) | first OR coordinator contact on or before the day of surgery ÷ surgeries with an admission request |
-| Late bookings (`late-booking`) | OT booking request (`RequestDate`) less than 24 hours before the start ÷ surgeries with one. Emergencies left out |
 | Day cases (`day-case`) | discharged on the day of admission ÷ stays with surgery that have ended |
 | Discharge summary on time (`summary-on-time`) | first saved within `ReportHours` (24) of the discharge ÷ stays whose hours are over or that have a summary. A discharge with no time of day counts from the end of that day |
 | Anaesthesia to first cut (`anaesthesia-lead`) | median minutes from the anaesthesia start (the reservation's, else the pre-induction form's) to the start of surgery; a start after it, or over 4 hours before, is left out as an entry error |
@@ -128,7 +124,7 @@ has an actual end time or HIS marks it done.
 A cancellation reason narrows the cancellation figures only. Steps are days up to 31 days, weeks (from Sunday) up to 26 weeks, then months.
 
 Settings, under `Dashboard:Management`: `CacheMinutes` (10; a period is read from HIS once and kept that long for everyone, 0 turns it off),
-`NormalHoursFrom`, `NormalHoursTo`, `WeekendDays`, `ReportHours`, `RequestDays`, `FollowUpDays` (30; also shown on the tiles as cases still within them, which are not compared with the period before),
+`NormalHoursFrom`, `NormalHoursTo`, `WeekendDays`, `ReportHours`, `FollowUpDays` (30; also shown on the tiles as cases still within them, which are not compared with the period before),
 `MinimumCases` (10; with fewer, a tile shows the numbers instead of a percentage) and `Targets` (none; by KPI id, for example
 `"Targets": { "cancelled": 5, "wait": 14 }`, drawn on that KPI's graph).
 

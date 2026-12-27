@@ -22,7 +22,7 @@ public sealed record CancelReason(string Id, string Name, int Count);
 
 public sealed record FilterOption(int Id, string Name);
 
-public sealed record ManagementSettings(int AntibioticWindowMinutes, int FollowUpDays, string NormalHours, string Weekend, int ReportHours, int RequestDays, int MinimumCases, IReadOnlyDictionary<string, double> Targets);
+public sealed record ManagementSettings(int AntibioticWindowMinutes, int FollowUpDays, string NormalHours, string Weekend, int ReportHours, int MinimumCases, IReadOnlyDictionary<string, double> Targets);
 
 /// <summary>
 /// What the user picked. Weekday: 0 Sunday to 6 Saturday. Step: the first day of a step of the period. Reason narrows the cancellations only: the other KPIs have no

@@ -67,13 +67,10 @@ public sealed class ManagementOptions
     /// <summary>The operative report is on time when it is first saved at most this many hours after the end of surgery, the discharge summary after the discharge.</summary>
     public int ReportHours { get; set; } = 24;
 
-    /// <summary>An admission request reaches surgery when the patient is operated on at most this many days after it.</summary>
-    public int RequestDays { get; set; } = 60;
-
     /// <summary>
     /// Targets by KPI id, drawn on its graph or shown on its tile: cancelled, same-day-cancelled, antibiotic, readmission,
     /// out-of-hours, report-on-time, infection,
-    /// deaths, against-advice, reach-surgery, pre-assessed, contacted, late-booking, day-case, summary-on-time (percent), wait, stay (days). None until management agrees them.
+    /// pre-assessed, contacted, day-case, summary-on-time (percent), wait, stay (days). None until management agrees them.
     /// </summary>
     public Dictionary<string, double> Targets { get; set; } = [];
 }
