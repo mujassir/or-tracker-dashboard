@@ -185,7 +185,8 @@ public sealed class PatientListService(IPatientListQueries q, IOptions<PatientLi
         var created = false;
         lock (Gate)
         {
-            if (!cache.TryGetValue(key, out lazy!) || lazy is null)
+            // A failed read may still be here for a moment, until the continuation below has run: it is not handed out.
+            if (!cache.TryGetValue(key, out lazy!) || lazy is null || (lazy.IsValueCreated && lazy.Value is { IsCompleted: true, IsCompletedSuccessfully: false }))
             {
                 lazy = new Lazy<Task<T>>(read);
                 // While it runs it stays (however long HIS takes); once done, for CacheSeconds from then.
