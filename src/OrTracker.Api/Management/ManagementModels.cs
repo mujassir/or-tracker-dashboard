@@ -14,7 +14,7 @@ public sealed record PeriodStep(string From, string To, IReadOnlyList<Kpi> Kpis)
 /// <summary>The KPIs of one theatre or specialty.</summary>
 public sealed record KpiGroup(int Id, string Name, IReadOnlyList<Kpi> Kpis);
 
-/// <summary>The surgeries done, by payer, anaesthesia, risk grade, procedure or surgeon: the ten largest of the last two, and the one picked.</summary>
+/// <summary>The surgeries done, by payer, insurer, procedure, surgeon, start hour and the like: of the long lists, the ten largest and the one picked.</summary>
 public sealed record Mix(string Id, IReadOnlyList<MixItem> Items);
 public sealed record MixItem(string Id, string Name, int Count);
 
@@ -22,7 +22,7 @@ public sealed record CancelReason(string Id, string Name, int Count);
 
 public sealed record FilterOption(int Id, string Name);
 
-public sealed record ManagementSettings(int AntibioticWindowMinutes, int FollowUpDays, string NormalHours, string Weekend, int ReportHours, int MinimumCases, IReadOnlyDictionary<string, double> Targets);
+public sealed record ManagementSettings(int AntibioticWindowMinutes, int FollowUpDays, string NormalHours, string Weekend, int ReportHours, int RequestDays, int MinimumCases, IReadOnlyDictionary<string, double> Targets);
 
 /// <summary>
 /// What the user picked. Weekday: 0 Sunday to 6 Saturday. Step: the first day of a step of the period. Reason narrows the cancellations only: the other KPIs have no

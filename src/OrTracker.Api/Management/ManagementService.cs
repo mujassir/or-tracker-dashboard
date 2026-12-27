@@ -13,6 +13,7 @@ namespace OrTracker.Api.Management;
 /// and the clicks on the graphs are worked out in memory.
 /// </summary>
 public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOptions> options, IOptions<JourneyOptions> journey, IMemoryCache cache,
+    IOptions<OrTracker.Api.Missed.MissedOptions> missed,
     TimeProvider? clock = null)
 {
     private readonly DashboardOptions _o = options.Value;
@@ -28,8 +29,15 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
         .Where(d => Enum.TryParse<DayOfWeek>(d, true, out _)).Select(d => Enum.Parse<DayOfWeek>(d, true)).ToHashSet();
     private readonly int _reportHours = Math.Clamp(options.Value.Management.ReportHours, 1, 24 * 30);
 
-    /// <summary>The ways the surgeries are split besides theatre, specialty and weekday, in the order of the page. Limited: only the ten largest are sent.</summary>
-    private static readonly (string Id, bool Limited)[] MixIds = [("payer", false), ("procedure", true), ("surgeon", true), ("anaesthesia", false), ("asa", false)];
+    private readonly int _requestDays = Math.Clamp(options.Value.Management.RequestDays, 1, 365);
+    private const int LateBookingHours = 24;
+
+    /// <summary>The ways the surgeries are split besides theatre, specialty and weekday, in the order of the page. Limited: only the ten largest are sent. Ordered: by id, not by size.</summary>
+    private static readonly (string Id, bool Limited, bool Ordered)[] MixIds =
+        [("payer", false, false), ("insurer", true, false), ("procedure", true, false), ("surgeon", true, false), ("anaesthesia", false, false), ("asa", false, false),
+         ("hour", false, true), ("age", false, true), ("gender", false, false)];
+    /// <summary>The mixes an admission request has too; the others belong to a surgery.</summary>
+    private static readonly string[] RequestMixes = ["payer", "insurer", "surgeon", "age", "gender"];
     private static readonly (string Id, string Name)[] NotRecorded = [("none", "Not recorded")];
 
     private const int NoSpecialty = 0;
@@ -42,12 +50,16 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
     private sealed record Case(DateOnly Day, int TheatreId, string Theatre, int SpecialtyId, string Specialty, bool Emergency, bool Cancelled, bool Done,
         string ReasonId, string Reason, int? Overrun, int? WaitDays, bool AntibioticNotGiven, int? AntibioticBefore,
         int? Actual, bool? SameDay, int? StayDays, FollowUp Readmission, bool EarlierInStay,
-        bool? OutOfHours, double? OverPlan, Report Report, int? ArrivalWait, bool? Infected, bool? Complication, int? BloodLoss,
+        bool? OutOfHours, Report Report, bool? Infected, int? BloodLoss,
+        bool? Died, bool? AgainstAdvice, bool? PreAssessed, bool? Contacted, bool? LateBooking, bool? DayCase, Report Summary, int? AnaesthesiaLead,
         IReadOnlyDictionary<string, (string Id, string Name)[]> Tags);
+
+    /// <summary>A surgical admission request, by the day it was made.</summary>
+    private sealed record Ask(DateOnly Day, int SpecialtyId, bool Emergency, FollowUp Surgery, IReadOnlyDictionary<string, (string Id, string Name)[]> Tags);
 
     private enum Report { NotKnown, OnTime, Late, NotDue }
 
-    private sealed record Loaded(IReadOnlyList<Case> Cases, DateTime At);
+    private sealed record Loaded(IReadOnlyList<Case> Cases, IReadOnlyList<Ask> Requests, DateTime At);
 
     public async Task<ManagementView> BuildAsync(DateOnly from, DateOnly to, ManagementFilter filter, CancellationToken ct)
     {
@@ -73,25 +85,39 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
             && (filter.Mix is null || filter.Mix.All(m => m.Key == mix || c.Tags[m.Key].Any(t => t.Id == m.Value)))
             && (!day || step is not { } d || (c.Day >= d.From && c.Day <= d.To)));
 
+        // A request has no theatre, procedure, anaesthesia, grade or hour: with one of those picked, the KPI of the requests does not apply.
+        var asked = filter.Theatre is null && (filter.Mix is null || filter.Mix.Keys.All(RequestMixes.Contains)) ? loaded.Requests : [];
+        IEnumerable<Ask> Asks(bool specialty = true, bool day = true, bool weekday = true) => asked.Where(a =>
+            (!specialty || filter.Specialty is null || a.SpecialtyId == filter.Specialty)
+            && (filter.Emergency is null || a.Emergency == filter.Emergency)
+            && (!weekday || filter.Weekday is null || (int)a.Day.DayOfWeek == filter.Weekday)
+            && (filter.Mix is null || filter.Mix.All(m => a.Tags[m.Key].Any(t => t.Id == m.Value)))
+            && (!day || step is not { } d || (a.Day >= d.From && a.Day <= d.To)));
+
+        IReadOnlyList<Kpi> Measured(IEnumerable<Case> rows, IEnumerable<Ask> asks) => Measure(rows.ToList(), asks.ToList(), filter.Reason);
+        var trendAsks = Asks(day: false).ToList();
+        var specialtyAsks = Asks(specialty: false).ToLookup(a => a.SpecialtyId);
+        var weekdayAsks = Asks(weekday: false).ToLookup(a => a.Day.DayOfWeek);
         var trendRows = Rows(day: false).ToList();
         var all = Rows().ToList();
         return new ManagementView(
             Iso(from), Iso(to), loaded.At, size,
-            new ManagementSettings(_antibioticWindow, _followUp, $"{_dayFrom:hh\\:mm} to {_dayTo:hh\\:mm}", string.Join(" or ", _weekend.Order()), _reportHours, Math.Max(1, _o.Management.MinimumCases), _o.Management.Targets),
-            Measure(all, filter.Reason),
-            steps.Select(x => new PeriodStep(Iso(x.From), Iso(x.To), Measure(trendRows.Where(c => c.Day >= x.From && c.Day <= x.To).ToList(), filter.Reason))).ToList(),
-            Rows(theatre: false).GroupBy(c => c.TheatreId).Select(g => new KpiGroup(g.Key, g.First().Theatre, Measure(g.ToList(), filter.Reason)))
+            new ManagementSettings(_antibioticWindow, _followUp, $"{_dayFrom:hh\\:mm} to {_dayTo:hh\\:mm}", string.Join(" or ", _weekend.Order()), _reportHours, _requestDays, Math.Max(1, _o.Management.MinimumCases), _o.Management.Targets),
+            Measured(all, Asks()),
+            steps.Select(x => new PeriodStep(Iso(x.From), Iso(x.To), Measured(trendRows.Where(c => c.Day >= x.From && c.Day <= x.To), trendAsks.Where(a => a.Day >= x.From && a.Day <= x.To)))).ToList(),
+            Rows(theatre: false).GroupBy(c => c.TheatreId).Select(g => new KpiGroup(g.Key, g.First().Theatre, Measured(g, [])))
                 .OrderByDescending(Completed).ThenBy(g => g.Name).ToList(),
-            Rows(specialty: false).GroupBy(c => c.SpecialtyId).Select(g => new KpiGroup(g.Key, g.First().Specialty, Measure(g.ToList(), filter.Reason)))
+            Rows(specialty: false).GroupBy(c => c.SpecialtyId).Select(g => new KpiGroup(g.Key, g.First().Specialty, Measured(g, specialtyAsks[g.Key])))
                 .OrderByDescending(Completed).ThenBy(g => g.Name).ToList(),
             all.Where(c => c.Cancelled).GroupBy(c => c.ReasonId).Select(g => new CancelReason(g.Key, g.First().Reason, g.Count()))
                 .OrderByDescending(r => r.Count).ThenBy(r => r.Name).ToList(),
             Rows(weekday: false).GroupBy(c => c.Day.DayOfWeek).OrderBy(g => g.Key)
-                .Select(g => new KpiGroup((int)g.Key, g.Key.ToString(), Measure(g.ToList(), filter.Reason))).ToList(),
+                .Select(g => new KpiGroup((int)g.Key, g.Key.ToString(), Measured(g, weekdayAsks[g.Key]))).ToList(),
             MixIds.Select(m =>
             {
                 var items = Rows(mix: m.Id).Where(c => c.Done).SelectMany(c => c.Tags[m.Id]).GroupBy(t => t.Id)
-                    .Select(g => new MixItem(g.Key, g.First().Name, g.Count())).OrderByDescending(i => i.Count).ThenBy(i => i.Name).ToList();
+                    .Select(g => new MixItem(g.Key, g.First().Name, g.Count()))
+                    .OrderByDescending(i => m.Ordered ? 0 : i.Count).ThenBy(i => m.Ordered ? i.Id : i.Name, StringComparer.Ordinal).ToList();
                 var picked = filter.Mix?.GetValueOrDefault(m.Id);
                 return new Mix(m.Id, m.Limited ? items.Where((x, i) => i < 10 || x.Id == picked).ToList() : items);
             }).ToList(),
@@ -131,7 +157,10 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
         var specialtiesT = q.SpecialtiesAsync(ct);
         var safetyT = q.SafetyAsync(start, end, ct);
         var proceduresT = q.ProceduresAsync(start, end, ct);
-        await Task.WhenAll(rowsT, specialtiesT, safetyT, readmissionsT, proceduresT);
+        var requestsT = q.RequestsAsync(start, end, missed.Value.SurgicalAdmissionTypes, ct);
+        await Task.WhenAll(rowsT, specialtiesT, safetyT, readmissionsT, proceduresT, requestsT);
+        var companies = (await q.CompaniesAsync(rowsT.Result.Select(r => r.CompanyId).Concat(requestsT.Result.Select(r => r.CompanyId)).OfType<int>().Where(i => i > 0).Distinct().ToList(), ct))
+            .GroupBy(c => c.CompanyId).ToDictionary(g => g.Key, g => g.First().Name);
         // The surgical procedures only, or all of them on a reservation with none, as on the other pages.
         var procedures = proceduresT.Result.GroupBy(p => p.ReservationId).ToDictionary(g => g.Key, g => g.Any(p => p.Surgical) ? g.Where(p => p.Surgical).ToList() : g.ToList());
         var safety = safetyT.Result.GroupBy(s => s.ReservationId).ToDictionary(g => g.Key, g => g.First());
@@ -155,6 +184,10 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
             var actual = HisTime.Minutes(HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd));
             var sf = safety.GetValueOrDefault(r.ReservationId);
             var incision = HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd).Start ?? HisTime.Clock(sf?.SurgeryStart);
+            var anaesthesia = HisTime.At(r.OperationDate, r.AnaesthesiaStart) ?? HisTime.Clock(sf?.AnaesthesiaStart);
+            var starts = incision ?? HisTime.At(r.OperationDate, r.TimeStart);
+            var stayed = lastOfStay.Contains(r.ReservationId) ? sf : null;
+            var wentHome = stayed?.DischargeDate;
             var wait = r.RequestDate is { } q0 ? (r.OperationDate.Date - q0.Date).Days : (int?)null;
             var reasonId = r.ReasonCode is null ? NoReason : $"{r.ReasonType}-{r.ReasonCode}";
             return new Case(DateOnly.FromDateTime(r.OperationDate), r.TheatreId, r.Theatre ?? $"OR {r.TheatreId}",
@@ -173,23 +206,54 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
                     : FollowUp.NotKnown,
                 sf?.AdmissionNo is > 0 && done && !lastOfStay.Contains(r.ReservationId),
                 !done ? null : _weekend.Contains(r.OperationDate.DayOfWeek) ? true : incision is { } began ? began.TimeOfDay < _dayFrom || began.TimeOfDay >= _dayTo : null,
-                lastOfStay.Contains(r.ReservationId) && r.DaysToStay is > 0 and { } plan && sf?.AdmissionDate is { } came && sf.DischargeDate is { } went && went >= came
-                    ? (went.Date - came.Date).Days - plan : null,
                 done ? Reported(sf?.ReportedOn, HisTime.Span(r.OperationDate, r.ActualStart, r.ActualEnd).End, now) : Report.NotKnown,
-                done && HisTime.Clock(r.ArrivedOn) is { } arrived && incision is { } cut && cut >= arrived && cut - arrived <= TimeSpan.FromHours(24) ? (int)(cut - arrived).TotalMinutes : null,
                 done ? sf?.Infected : null,
-                done && sf?.ReportedOn is not null ? SurgeryNotes.HasComplication(sf.Complications) : null,
                 done ? SurgeryNotes.BloodLossMl(sf?.BloodLoss) ?? (sf?.NursingBloodLoss is > 0 and <= 20_000 and { } ml ? (int)Math.Round(ml) : null) : null,
-                new Dictionary<string, (string, string)[]>
+                stayed?.Died,
+                stayed?.AgainstAdvice,
+                done && !r.Emergency && sf?.EvaluatedOn is { } seen ? seen.Date < r.OperationDate.Date : null,
+                done && r.HasRequest ? sf?.ContactedOn is { } told && told.Date <= r.OperationDate.Date : null,
+                done && !r.Emergency && r.BookedOn is { } asked && starts is { } planned ? (planned - asked).TotalHours < LateBookingHours : null,
+                wentHome is { } out1 && stayed?.AdmissionDate is { } in1 ? in1.Date == out1.Date : null,
+                // A discharge with no time of day is taken as the end of that day.
+                wentHome is { } out2 ? Reported(stayed?.SummaryOn, HisTime.Clock(out2) ?? out2.Date.AddDays(1), now) : Report.NotKnown,
+                done && anaesthesia is { } asleep && incision is { } first && first >= asleep && first - asleep <= TimeSpan.FromHours(4) ? (int)(first - asleep).TotalMinutes : null,
+                new Dictionary<string, (string, string)[]>(Person(r.HasRequest, r.CompanyId, r.Gender, r.DateOfBirth, r.OperationDate))
                 {
-                    ["payer"] = !r.HasRequest ? NotRecorded : r.CompanyId is > 0 ? [("insured", "Insured")] : [("cash", "Cash")],
+                    ["hour"] = incision is { } h ? [($"{h.Hour:00}", $"{h.Hour:00}:00")] : NotRecorded,
                     ["anaesthesia"] = r.AnesthesiaType is not > 0 ? NotRecorded : [(r.AnesthesiaType.Value.ToString(CultureInfo.InvariantCulture), AnaesthesiaName(r.AnesthesiaType.Value))],
                     ["asa"] = string.IsNullOrWhiteSpace(r.Asa) ? NotRecorded : [(r.Asa.Trim(), $"ASA {r.Asa.Trim()}")],
                     ["surgeon"] = r.SurgeonId is not > 0 ? NotRecorded : [(r.SurgeonId.Value.ToString(CultureInfo.InvariantCulture), r.Surgeon ?? $"Doctor {r.SurgeonId}")],
                     ["procedure"] = procedures.GetValueOrDefault(r.ReservationId) is { } ps ? ps.DistinctBy(p => p.ProcedureId).Select(p => (p.ProcedureId, p.Name ?? p.ProcedureId)).ToArray() : NotRecorded,
                 });
         }).ToList();
-        return new Loaded(cases, DateTime.Now);
+        var requests = requestsT.Result.GroupBy(r => r.RequestNo).Select(g =>
+        {
+            var r = g.First();
+            var days = g.Where(o => o.OperationDate is not null && OrBookService.IsDone(o.ActualEnd, o.ReservationStatus)).Select(o => (o.OperationDate!.Value.Date - r.RequestDate.Date).Days);
+            return new Ask(DateOnly.FromDateTime(r.RequestDate), r.DoctorId is { } id && specialties.TryGetValue(id, out var sp) ? sp.SpecialtyId : NoSpecialty, r.Emergency,
+                days.Any(d => d <= _requestDays) ? FollowUp.Unplanned : DateOnly.FromDateTime(r.RequestDate).AddDays(_requestDays) >= today ? FollowUp.Open : FollowUp.Nothing,
+                new Dictionary<string, (string, string)[]>(Person(true, r.CompanyId, r.Gender, r.DateOfBirth, r.RequestDate))
+                {
+                    ["surgeon"] = r.DoctorId is not > 0 ? NotRecorded : [(r.DoctorId.Value.ToString(CultureInfo.InvariantCulture), r.Doctor ?? $"Doctor {r.DoctorId}")],
+                });
+        }).ToList();
+        return new Loaded(cases, requests, DateTime.Now);
+
+        // What a surgery and a request both say of the patient and the payer. A cash patient has no insurer: not in that graph at all.
+        Dictionary<string, (string, string)[]> Person(bool hasRequest, int? company, byte? gender, DateTime? born, DateTime on) => new()
+        {
+            ["payer"] = !hasRequest ? NotRecorded : company is > 0 ? [("insured", "Insured")] : [("cash", "Cash")],
+            ["insurer"] = company is > 0 and { } c ? [(c.ToString(CultureInfo.InvariantCulture), companies.GetValueOrDefault(c) ?? $"Company {c}")] : [],
+            ["gender"] = gender switch { 1 => [("1", "Male")], 2 => [("2", "Female")], _ => NotRecorded },
+            ["age"] = born is not { } b || b.Date > on.Date ? NotRecorded : [AgeBand(b.Date, on.Date)],
+        };
+    }
+
+    private static (string Id, string Name) AgeBand(DateTime born, DateTime on)
+    {
+        var age = on.Year - born.Year - (on.Date < born.AddYears(on.Year - born.Year) ? 1 : 0);
+        return age switch { < 18 => ("00", "Under 18"), < 40 => ("18", "18 to 39"), < 65 => ("40", "40 to 64"), _ => ("65", "65 and over") };
     }
 
     private string AnaesthesiaName(int type) =>
@@ -206,7 +270,7 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
         return list.Contains(false) ? FollowUp.Unplanned : since.AddDays(_followUp) >= today ? FollowUp.Open : list.Count > 0 ? FollowUp.Planned : FollowUp.Nothing;
     }
 
-    private IReadOnlyList<Kpi> Measure(IReadOnlyList<Case> cases, string? reason)
+    private IReadOnlyList<Kpi> Measure(IReadOnlyList<Case> cases, IReadOnlyList<Ask> requests, string? reason)
     {
         var done = cases.Where(c => c.Done).ToList();
         var overruns = done.Where(c => c.Overrun is not null).Select(c => c.Overrun!.Value).ToList();
@@ -216,11 +280,10 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
         var stays = done.Where(c => c.StayDays is not null).Select(c => c.StayDays!.Value).Order().ToList();
         var minutes = done.Where(c => c.Actual is not null).Select(c => c.Actual!.Value).ToList();
         var cancelledCases = cases.Where(c => c.Cancelled && (reason is null || c.ReasonId == reason)).ToList();
-        var discharges = done.Where(c => !c.EarlierInStay).ToList();
-        var overPlan = discharges.Where(c => c.OverPlan is not null).Select(c => c.OverPlan!.Value).ToList();
-        var arrivals = done.Where(c => c.ArrivalWait is not null).Select(c => c.ArrivalWait!.Value).Order().ToList();
         var bloodLoss = done.Where(c => c.BloodLoss is not null).Select(c => c.BloodLoss!.Value).Order().ToList();
-        var (onTime, late, notDue) = (done.Count(c => c.Report == Report.OnTime), done.Count(c => c.Report == Report.Late), done.Count(c => c.Report == Report.NotDue));
+        var stayed = done.Where(c => !c.EarlierInStay).ToList();
+        var planned = done.Where(c => !c.Emergency).ToList();
+        var leads = done.Where(c => c.AnaesthesiaLead is not null).Select(c => c.AnaesthesiaLead!.Value).Order().ToList();
         return
         [
             new("completed", "count", done.Count, done.Count, cases.Count, 0),
@@ -232,16 +295,28 @@ public sealed class ManagementService(IManagementQueries q, IOptions<DashboardOp
                 done.Count - antibiotics.Count - notGiven) with { Excluded = notGiven },
             Share("same-day-cancelled", cancelledCases.Count(c => c.SameDay is true), cases.Count, cancelledCases.Count(c => c.SameDay is null)),
             new("stay", "days", Median(stays), stays.Count, stays.Count, done.Count - stays.Count),
-            Follow("readmission", discharges, c => c.Readmission),
+            Follow("readmission", stayed, c => c.Readmission),
             YesNo("out-of-hours", done, c => c.OutOfHours),
-            new("or-wait", "minutes", Median(arrivals), arrivals.Count, arrivals.Count, done.Count - arrivals.Count),
-            new("stay-plan", "days", overPlan.Count == 0 ? null : Math.Round(overPlan.Average(), 1), overPlan.Count, overPlan.Count, discharges.Count - overPlan.Count),
-            Share("report-on-time", onTime, onTime + late, done.Count - onTime - late - notDue) with { Excluded = notDue },
+            Written("report-on-time", done, c => c.Report),
             YesNo("infection", done, c => c.Infected),
-            YesNo("complications", done, c => c.Complication),
             new("blood-loss", "ml", Median(bloodLoss), bloodLoss.Count, bloodLoss.Count, done.Count - bloodLoss.Count),
+            YesNo("deaths", stayed, c => c.Died),
+            YesNo("against-advice", stayed, c => c.AgainstAdvice),
+            Share("reach-surgery", requests.Count(a => a.Surgery == FollowUp.Unplanned), requests.Count, 0) with { Pending = requests.Count(a => a.Surgery == FollowUp.Open) },
+            YesNo("pre-assessed", planned, c => c.PreAssessed) with { Excluded = done.Count - planned.Count },
+            YesNo("contacted", done, c => c.Contacted),
+            YesNo("late-booking", planned, c => c.LateBooking) with { Excluded = done.Count - planned.Count },
+            YesNo("day-case", stayed, c => c.DayCase),
+            Written("summary-on-time", stayed, c => c.Summary),
+            new("anaesthesia-lead", "minutes", Median(leads), leads.Count, leads.Count, done.Count - leads.Count),
             new("hours", "hours", minutes.Count == 0 ? null : Math.Round(minutes.Sum() / 60.0, 1), minutes.Count, minutes.Count, done.Count - minutes.Count),
         ];
+    }
+
+    private static Kpi Written(string id, IReadOnlyList<Case> of, Func<Case, Report> report)
+    {
+        var (onTime, late, notDue) = (of.Count(c => report(c) == Report.OnTime), of.Count(c => report(c) == Report.Late), of.Count(c => report(c) == Report.NotDue));
+        return Share(id, onTime, onTime + late, of.Count - onTime - late - notDue) with { Excluded = notDue };
     }
 
     private static Kpi YesNo(string id, IReadOnlyList<Case> done, Func<Case, bool?> of)

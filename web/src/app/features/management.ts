@@ -13,13 +13,19 @@ interface Picks extends Record<MixId, string | null> { theatre: number | null; s
 interface Kept { range: DateRange; picks: Picks; }
 interface Tile { id: KpiId; label: string; hint: string; value: string; detail: string; missing: string; excluded: string; pending: string; change: string; good: boolean | null; target: string; }
 
-const NONE: Picks = { theatre: null, specialty: null, priority: '', reason: null, step: null, weekday: null, payer: null, procedure: null, surgeon: null, anaesthesia: null, asa: null };
-const MIXES: Record<MixId, { title: string; note: string }> = {
+const NONE: Picks = { theatre: null, specialty: null, priority: '', reason: null, step: null, weekday: null, payer: null, procedure: null, surgeon: null, anaesthesia: null, asa: null, insurer: null, hour: null, age: null, gender: null };
+/** Filters that say nothing about an admission request, only about a surgery. */
+const SURGERY_ONLY = ['theatre', 'procedure', 'anaesthesia', 'asa', 'hour'] as const;
+const MIXES: Record<MixId, { title: string; note: string; chip?: string }> = {
   payer: { title: 'Insured or cash', note: 'surgeries done' },
+  insurer: { title: 'Top insurers', note: 'the ten with the most insured surgeries' },
   procedure: { title: 'Top procedures', note: 'the ten most common; a surgery can have several' },
   surgeon: { title: 'Top surgeons', note: 'the ten with the most surgeries' },
   anaesthesia: { title: 'Anaesthesia type', note: 'surgeries done' },
   asa: { title: 'Patient risk', note: 'ASA grade, 1 is the lowest' },
+  hour: { title: 'Surgeries by start hour', note: 'actual start', chip: 'Started from ' },
+  age: { title: 'Patient age', note: 'on the day of surgery', chip: 'Age: ' },
+  gender: { title: 'Patient gender', note: 'surgeries done' },
 };
 const DAY = 86_400_000;
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -131,18 +137,30 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
             <v-time-chart label="Emergency share" unit="%" [atLeast]="20" [max]="100" [points]="series('emergency')" [target]="d.settings.targets['emergency'] ?? null" [selected]="picks().step" (pick)="pickStep($event)" /></section>
           <section class="card"><h2>Out-of-hours surgeries <span class="faint">outside {{ d.settings.normalHours }}{{ d.settings.weekend ? ', or at the weekend' : '' }}</span></h2>
             <v-time-chart label="Out-of-hours surgeries" unit="%" [atLeast]="20" [max]="100" [points]="series('out-of-hours')" [target]="d.settings.targets['out-of-hours'] ?? null" [selected]="picks().step" (pick)="pickStep($event)" /></section>
-          <section class="card"><h2>Wait on the day <span class="faint">median minutes from arrival to start</span></h2>
-            <v-time-chart label="Wait on the day" [atLeast]="30" [points]="series('or-wait')" [target]="d.settings.targets['or-wait'] ?? null" [selected]="picks().step" (pick)="pickStep($event)" /></section>
           <section class="card"><h2>Operative report on time <span class="faint">within {{ d.settings.reportHours }} hours</span></h2>
             <v-time-chart label="Operative report on time" unit="%" [atLeast]="100" [max]="100" [points]="series('report-on-time')" [target]="d.settings.targets['report-on-time'] ?? null" [selected]="picks().step" (pick)="pickStep($event)" /></section>
-          <section class="card"><h2>Stay against plan <span class="faint">average days over or under</span></h2>
-            <v-bar-list label="Stay against plan by specialty" emptyText="Nothing to show for this selection" [items]="nonZero(bars(d.specialties, 'stay-plan'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
           <section class="card"><h2>Blood loss <span class="faint">median ml</span></h2>
             <v-bar-list label="Blood loss by specialty" emptyText="Nothing to show for this selection" [items]="nonZero(bars(d.specialties, 'blood-loss'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
           <section class="card"><h2>Surgical site infection <span class="faint">of surgeries with an answer on the form</span></h2>
             <v-bar-list label="Surgical site infection by specialty" [emptyText]="none('infection', 'No infections recorded in this selection')" [items]="nonZero(bars(d.specialties, 'infection'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
-          <section class="card"><h2>Complications recorded <span class="faint">of operative reports</span></h2>
-            <v-bar-list label="Complications recorded by specialty" [emptyText]="none('complications', 'No complications recorded in this selection')" [items]="nonZero(bars(d.specialties, 'complications'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
+          <section class="card"><h2>Deaths after surgery <span class="faint">in hospital, of stays with a discharge summary</span></h2>
+            <v-bar-list label="Deaths after surgery by specialty" [emptyText]="none('deaths', 'No deaths recorded in this selection')" [items]="nonZero(bars(d.specialties, 'deaths'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
+          <section class="card"><h2>Left against advice <span class="faint">of stays with a discharge summary</span></h2>
+            <v-bar-list label="Left against advice by specialty" [emptyText]="none('against-advice', 'None recorded in this selection')" [items]="nonZero(bars(d.specialties, 'against-advice'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
+          <section class="card"><h2>Requests that reach surgery <span class="faint">within {{ d.settings.requestDays }} days</span></h2>
+            <v-bar-list label="Requests that reach surgery by specialty" [emptyText]="none('reach-surgery', 'No request in this selection has reached surgery yet')" [items]="nonZero(bars(d.specialties, 'reach-surgery'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
+          <section class="card"><h2>Day cases <span class="faint">home on the day of admission</span></h2>
+            <v-bar-list label="Day cases by specialty" [emptyText]="none('day-case', 'No day cases in this selection')" [items]="nonZero(bars(d.specialties, 'day-case'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
+          <section class="card"><h2>Anaesthesia check in advance <span class="faint">at least a day before, without emergencies</span></h2>
+            <v-time-chart label="Anaesthesia check in advance" unit="%" [atLeast]="100" [max]="100" [points]="series('pre-assessed')" [target]="d.settings.targets['pre-assessed'] ?? null" [selected]="picks().step" (pick)="pickStep($event)" /></section>
+          <section class="card"><h2>Patients contacted before surgery <span class="faint">by an OR coordinator</span></h2>
+            <v-time-chart label="Patients contacted before surgery" unit="%" [atLeast]="100" [max]="100" [points]="series('contacted')" [target]="d.settings.targets['contacted'] ?? null" [selected]="picks().step" (pick)="pickStep($event)" /></section>
+          <section class="card"><h2>Late bookings <span class="faint">less than 24 hours ahead, without emergencies</span></h2>
+            <v-time-chart label="Late bookings" unit="%" [atLeast]="20" [max]="100" [points]="series('late-booking')" [target]="d.settings.targets['late-booking'] ?? null" [selected]="picks().step" (pick)="pickStep($event)" /></section>
+          <section class="card"><h2>Discharge summary on time <span class="faint">within {{ d.settings.reportHours }} hours of discharge</span></h2>
+            <v-time-chart label="Discharge summary on time" unit="%" [atLeast]="100" [max]="100" [points]="series('summary-on-time')" [target]="d.settings.targets['summary-on-time'] ?? null" [selected]="picks().step" (pick)="pickStep($event)" /></section>
+          <section class="card"><h2>Anaesthesia to first cut <span class="faint">median minutes</span></h2>
+            <v-bar-list label="Anaesthesia to first cut by specialty" [emptyText]="none('anaesthesia-lead', 'Nothing to show for this selection')" [items]="nonZero(bars(d.specialties, 'anaesthesia-lead'))" [selected]="str(picks().specialty)" (pick)="pickSpecialty($event)" /></section>
           @for (m of mixes(); track m.id) {
             <section class="card"><h2>{{ m.title }} <span class="faint">{{ m.note }}</span></h2>
               <v-bar-list [label]="m.title" emptyText="Nothing to show for this selection" [items]="m.items" [selected]="picks()[m.id]" (pick)="pickMix(m.id, $event)" /></section>
@@ -184,8 +202,9 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
     .pick { all: unset; cursor: pointer; padding: 4px 11px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--accent-soft); color: var(--accent-strong); }
     .pick:hover { text-decoration: line-through; } .pick:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .stale { opacity: .6; transition: opacity var(--fast) .15s; }
-    .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-    /* Sixteen tiles: four rows of four or eight of two. */
+    .tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+    /* Twenty-two tiles: three rows of six and one of four; in pairs when narrow. */
+    @media (max-width: 1180px) { .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
     @media (max-width: 900px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .tile { padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); }
     .tile h2 { font-size: 13px; margin: 0; color: var(--text-2); font-weight: 600; }
@@ -211,8 +230,11 @@ export class ManagementPage {
     { id: 'antibiotic', label: 'Antibiotic on time' },
     { id: 'same-day-cancelled', label: 'Same-day cancelled' }, { id: 'stay', label: 'Median stay' },
     { id: 'readmission', label: 'Readmission' },
-    { id: 'out-of-hours', label: 'Out of hours' }, { id: 'or-wait', label: 'Wait on the day' }, { id: 'stay-plan', label: 'Stay over plan' },
-    { id: 'report-on-time', label: 'Report on time' }, { id: 'infection', label: 'Infection' }, { id: 'complications', label: 'Complications' }, { id: 'blood-loss', label: 'Median blood loss' },
+    { id: 'out-of-hours', label: 'Out of hours' },
+    { id: 'report-on-time', label: 'Report on time' }, { id: 'infection', label: 'Infection' }, { id: 'blood-loss', label: 'Median blood loss' },
+    { id: 'deaths', label: 'Deaths' }, { id: 'against-advice', label: 'Left against advice' }, { id: 'reach-surgery', label: 'Requests reaching surgery' },
+    { id: 'pre-assessed', label: 'Checked in advance' }, { id: 'contacted', label: 'Contacted' }, { id: 'late-booking', label: 'Late bookings' },
+    { id: 'day-case', label: 'Day cases' }, { id: 'summary-on-time', label: 'Summary on time' }, { id: 'anaesthesia-lead', label: 'Anaesthesia to first cut' },
   ];
   readonly lastDays = (n: number) => Period.lastDays(n);
 
@@ -301,11 +323,16 @@ export class ManagementPage {
     if (p.theatre !== null) list.push({ key: 'theatre', label: name(d.theatreOptions, p.theatre), clear: { theatre: null } });
     if (p.specialty !== null) list.push({ key: 'specialty', label: name(d.specialtyOptions, p.specialty), clear: { specialty: null } });
     if (p.weekday !== null) list.push({ key: 'weekday', label: `${WEEKDAYS[p.weekday]}s`, clear: { weekday: null } });
-    for (const m of d.mixes) if (p[m.id] !== null) list.push({ key: m.id, label: m.items.find(i => i.id === p[m.id])?.name.replace(/^Not recorded$/, `${MIXES[m.id].title}: not recorded`) ?? `${MIXES[m.id].title}: none in this selection`, clear: { [m.id]: null } });
+    for (const m of d.mixes) if (p[m.id] !== null) list.push({ key: m.id, label: this.mixChip(m.id, m.items.find(i => i.id === p[m.id])?.name), clear: { [m.id]: null } });
     if (p.priority) list.push({ key: 'priority', label: p.priority === 'planned' ? 'Planned' : 'Emergency', clear: { priority: '' } });
     if (p.reason) list.push({ key: 'reason', label: `Cancelled: ${d.reasons.find(r => r.id === p.reason)?.name ?? 'reason not in this selection'}`, clear: { reason: null } });
     return list;
   });
+
+  private mixChip(id: MixId, name: string | undefined): string {
+    const m = MIXES[id];
+    return name === undefined ? `${m.title}: none in this selection` : name === 'Not recorded' ? `${m.title}: not recorded` : (m.chip ?? '') + name;
+  }
 
   tiles = computed<Tile[]>(() => {
     const d = this.data();
@@ -322,12 +349,18 @@ export class ManagementPage {
       stay: { label: 'Stay after surgery', hint: 'Median days from the surgery to the discharge', detail: k => `median of ${k.cases} surgeries`, missing: 'not discharged or no date', better: 0 },
       readmission: { label: 'Readmission', hint: `Discharges after surgery followed by another admission within ${d.settings.followUpDays} days, unless that was asked for before the discharge`, detail: k => `${k.count} of ${k.cases} discharges`, excluded: 'planned, not counted', missing: 'not discharged or no date', better: -1 },
       'out-of-hours': { label: 'Out-of-hours surgeries', hint: `Surgeries that started outside ${d.settings.normalHours}${d.settings.weekend ? `, or on ${d.settings.weekend}` : ''}. Public holidays are not known`, detail: k => `${k.count} of ${k.cases} surgeries`, missing: 'without a start time', better: 0 },
-      'or-wait': { label: 'Wait on the day', hint: 'Median minutes from the arrival at the OR to the start of surgery', detail: k => `median of ${k.cases} surgeries`, missing: 'without both times', better: -1 },
-      'stay-plan': { label: 'Stay against plan', hint: 'Average days in hospital less the days the admission request asked for', detail: k => `average over ${k.cases} discharges`, missing: 'not discharged or no plan', better: 0 },
       'report-on-time': { label: 'Operative report on time', hint: `Operative reports first saved within ${d.settings.reportHours} hours of the end of surgery; a missing report counts as late after that`, detail: k => `${k.count} of ${k.cases} surgeries`, excluded: 'not due yet', missing: 'without an end time', better: 1 },
       infection: { label: 'Surgical site infection', hint: 'Surgeries with an infection ticked, of those whose infection form says yes or no', detail: k => `${k.count} of ${k.cases} forms`, missing: 'without an answer', better: -1 },
-      complications: { label: 'Complications recorded', hint: 'Operative reports with a complication written; "none", "no…" and "N/A" are not counted', detail: k => `${k.count} of ${k.cases} reports`, missing: 'without a report', better: -1 },
       'blood-loss': { label: 'Blood loss', hint: 'Median blood loss, read from the operative report or else the nursing report', detail: k => `median of ${k.cases} surgeries`, missing: 'without an amount', better: 0 },
+      deaths: { label: 'Deaths after surgery', hint: 'Stays with surgery whose discharge summary says the patient died, of those with a summary. A stay counts once', detail: k => `${k.count} of ${k.cases} stays`, missing: 'without a discharge summary', better: -1 },
+      'against-advice': { label: 'Left against advice', hint: 'Stays with surgery whose discharge summary says the patient left against medical advice, of those with a summary', detail: k => `${k.count} of ${k.cases} stays`, missing: 'without a discharge summary', better: -1 },
+      'reach-surgery': { label: 'Requests that reach surgery', hint: `Surgical admission requests made in the period that were operated on within ${d.settings.requestDays} days, cancelled requests included`, detail: k => `${k.count} of ${k.cases} requests`, missing: '', better: 1 },
+      'pre-assessed': { label: 'Anaesthesia check in advance', hint: 'Surgeries with an anaesthesia evaluation dated at least a day before, of those with one. Emergencies are left out', detail: k => `${k.count} of ${k.cases} checked`, excluded: 'left out as emergency', missing: 'without an evaluation', better: 1 },
+      contacted: { label: 'Patients contacted before surgery', hint: 'Surgeries whose admission request has an OR coordinator contact on or before the day of surgery', detail: k => `${k.count} of ${k.cases} surgeries`, missing: 'without a request', better: 1 },
+      'late-booking': { label: 'Late bookings', hint: 'Surgeries asked for on the OT booking request less than 24 hours before the start. Emergencies are left out', detail: k => `${k.count} of ${k.cases} surgeries`, excluded: 'left out as emergency', missing: 'without a booking time', better: -1 },
+      'day-case': { label: 'Day cases', hint: 'Stays with surgery that ended on the day of admission', detail: k => `${k.count} of ${k.cases} stays`, missing: 'not discharged or no date', better: 0 },
+      'summary-on-time': { label: 'Discharge summary on time', hint: `Discharge summaries first saved within ${d.settings.reportHours} hours of the discharge; a missing summary counts as late after that`, detail: k => `${k.count} of ${k.cases} stays`, excluded: 'not due yet', missing: 'not discharged or no date', better: 1 },
+      'anaesthesia-lead': { label: 'Anaesthesia to first cut', hint: 'Median minutes from the start of anaesthesia to the start of surgery', detail: k => `median of ${k.cases} surgeries`, missing: 'without both times', better: 0 },
     };
     return d.kpis.filter(k => text[k.id]).map(k => {
       const t = text[k.id]!, few = k.unit !== 'count' && k.cases < min, b = before?.find(x => x.id === k.id);
@@ -338,10 +371,10 @@ export class ManagementPage {
       return {
         id: k.id, label: t.label, hint: t.hint,
         value: k.cases === 0 && k.unit !== 'count' ? '—' : few ? (k.unit === 'percent' ? `${k.count} of ${k.cases}` : 'Few cases') : this.show(k),
-        detail: k.cases === 0 && k.unit !== 'count' ? 'Not recorded in HIS' : few ? `Fewer than ${min} cases` : t.detail(k),
+        detail: k.cases === 0 && k.unit !== 'count' ? this.nothing(k.id) : few ? `Fewer than ${min} cases` : t.detail(k),
         missing: k.missing > 0 ? `${k.missing} ${t.missing}` : '',
         excluded: k.excluded > 0 ? `${k.excluded} ${t.excluded}` : '',
-        pending: k.pending > 0 ? `${k.pending} still within ${d.settings.followUpDays} days` : '',
+        pending: k.pending > 0 ? `${k.pending} still within ${k.id === 'reach-surgery' ? d.settings.requestDays : d.settings.followUpDays} days` : '',
         change: !compare ? '' : diff === 0 ? 'Same as previous period' : `${diff > 0 ? '▲' : '▼'} ${this.amount(Math.abs(diff), k.unit, true)} on previous period`,
         good: !compare || diff === 0 || t.better === 0 ? null : diff > 0 === t.better > 0,
         target: target === undefined ? '' : `Target ${this.amount(target, k.unit)}`,
@@ -369,7 +402,11 @@ export class ManagementPage {
     });
   }
   /** No bars: none happened, or HIS holds nothing to tell. */
-  none(id: KpiId, text: string): string { return this.data()?.kpis.find(k => k.id === id)?.cases ? text : 'Not recorded in HIS'; }
+  none(id: KpiId, text: string): string { return this.data()?.kpis.find(k => k.id === id)?.cases ? text : this.nothing(id); }
+  private nothing(id: KpiId): string {
+    if (id !== 'reach-surgery') return 'Not recorded in HIS';
+    return SURGERY_ONLY.some(f => this.picks()[f] !== null) ? 'Not measured with this filter' : 'No requests in this selection';
+  }
   /** Without the entries that have nothing to show: 0, or no value in HIS. The tables below the graphs keep them. */
   nonZero(items: BarItem[]): BarItem[] { return items.filter(i => !!i.value); }
   mixes = computed(() => (this.data()?.mixes ?? []).map(m => ({ id: m.id, ...MIXES[m.id], items: m.items.map(i => ({ id: i.id, name: i.name, value: i.count, text: String(i.count) }) satisfies BarItem) })));
@@ -385,7 +422,7 @@ export class ManagementPage {
   }
 
   private show(k: Kpi): string {
-    const signed = k.id === 'overrun' || k.id === 'stay-plan';
+    const signed = k.id === 'overrun';
     return k.value === null ? '—' : (!signed ? '' : k.value > 0 ? '+' : k.value < 0 ? '−' : '') + this.amount(signed ? Math.abs(k.value) : k.value, k.unit);
   }
   /** points: a difference between two percentages is in points, not percent. */

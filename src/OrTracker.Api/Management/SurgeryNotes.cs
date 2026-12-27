@@ -3,24 +3,14 @@ using System.Text.RegularExpressions;
 
 namespace OrTracker.Api.Management;
 
-/// <summary>What the KPIs read out of the operative report's free text. Doubtful text is read the cautious way: as a complication, and as no amount.</summary>
+/// <summary>What the KPIs read out of the operative report's free text. Doubtful text is read as no amount.</summary>
 public static partial class SurgeryNotes
 {
     [GeneratedRegex(@"^(no|non|none|nil|nill|n\s*/?\s*a|without|nothing|uneventful|unremarkable)\b", RegexOptions.IgnoreCase)]
     private static partial Regex Negative();
 
-    [GeneratedRegex(@"\b(but|except|however|apart from)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex Exception();
-
     [GeneratedRegex(@"(?<a>\d+(\.\d+)?)\s*(ml|cc)?\s*((-|–|to)\s*(?<b>\d+(\.\d+)?))?\s*(?<u>millilit\w*|mls?|cc|lit\w*|ltr?s?|l)?\b(?<rest>.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex Amount();
-
-    /// <summary>Something is written that does not say there was none ("None", "No complications", "N/A", "-").</summary>
-    public static bool HasComplication(string? text)
-    {
-        var s = text?.Trim() ?? "";
-        return s.Any(char.IsLetter) && (!Negative().IsMatch(s) || Exception().IsMatch(s));
-    }
 
     /// <summary>
     /// Millilitres: "150 ml", "100-200cc" (the middle), "1.5 L", a bare number, or 0 for "nil". Null when no amount can be read ("minimal", "2 units").
