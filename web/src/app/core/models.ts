@@ -343,14 +343,14 @@ export interface MissedOpportunities {
 }
 
 // ── Management: the hospital's OR performance in totals ──
-export type KpiId = 'completed' | 'first-case-on-time' | 'cancelled' | 'overrun' | 'wait' | 'emergency' | 'antibiotic' | 'who-sign-in'
-  | 'turnover' | 'same-day-cancelled' | 'stay' | 'recovery' | 'hours';
-/** excluded: cases the KPI does not judge (antibiotic recorded as not given, a gap too long to be a turnover). count of cases: the numbers behind a percentage. missing: cases left out because HIS lacks a time or date. */
-export interface Kpi { id: KpiId; unit: 'count' | 'percent' | 'minutes' | 'days' | 'hours'; value: number | null; count: number; cases: number; missing: number; excluded: number; }
+export type KpiId = 'completed' | 'cancelled' | 'overrun' | 'wait' | 'emergency' | 'antibiotic'
+  | 'same-day-cancelled' | 'stay' | 'theatre-use' | 'rescheduled' | 'return-to-theatre' | 'readmission' | 'hours';
+/** excluded: cases the KPI does not judge (antibiotic recorded as not given) or does not count (planned beforehand). pending: follow-up days not over. theatre-use: count and cases are hours. count of cases: the numbers behind a percentage. missing: cases left out because HIS lacks a time or date. */
+export interface Kpi { id: KpiId; unit: 'count' | 'percent' | 'minutes' | 'days' | 'hours'; value: number | null; count: number; cases: number; missing: number; excluded: number; pending: number; }
 export interface KpiGroup { id: number; name: string; kpis: Kpi[]; }
 export interface ManagementView {
   from: string; to: string; generatedAt: string; stepSize: 'day' | 'week' | 'month';
-  settings: { lateStartMinutes: number; antibioticWindowMinutes: number; minimumCases: number; turnoverMaxMinutes: number; recoveryScoreMin: number; targets: Partial<Record<KpiId, number>> };
+  settings: { antibioticWindowMinutes: number; followUpDays: number; theatreHoursPerDay: number; theatreHoursPerWeek: number; minimumCases: number; targets: Partial<Record<KpiId, number>> };
   kpis: Kpi[]; trend: { from: string; to: string; kpis: Kpi[] }[]; theatres: KpiGroup[]; specialties: KpiGroup[];
   reasons: { id: string; name: string; count: number }[]; weekdays: KpiGroup[]; theatreOptions: { id: number; name: string }[]; specialtyOptions: { id: number; name: string }[];
 }

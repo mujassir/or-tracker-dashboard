@@ -41,7 +41,7 @@ public sealed class DashboardOptions
     /// </summary>
     public Dictionary<int, string> AnesthesiaTypes { get; set; } = [];
 
-    /// <summary>The Management page (Dashboard:Management). It also uses LateStartMinutes.</summary>
+    /// <summary>The Management page (Dashboard:Management).</summary>
     public ManagementOptions Management { get; set; } = new();
 }
 
@@ -54,12 +54,19 @@ public sealed class ManagementOptions
     /// <summary>With fewer cases than this a percentage, average or median is not shown as a headline: the numbers behind it are.</summary>
     public int MinimumCases { get; set; } = 10;
 
-    /// <summary>A gap between two surgeries of a theatre longer than this is time with nothing planned, not a turnover: left out.</summary>
-    public int TurnoverMaxMinutes { get; set; } = 120;
+    /// <summary>Hours a theatre is open on a day it has a reservation: theatre use is measured against them.</summary>
+    public double TheatreHoursPerDay { get; set; } = 8;
+
+    /// <summary>The most hours a theatre is open in a week (Sunday to Saturday), however many days it was used.</summary>
+    public double TheatreHoursPerWeek { get; set; } = 40;
+
+    /// <summary>A second surgery, or an admission after the discharge, counts up to this many days later. 1 to 90.</summary>
+    public int FollowUpDays { get; set; } = 30;
 
     /// <summary>
-    /// Targets by KPI id, drawn on its graph: first-case-on-time, cancelled, same-day-cancelled, antibiotic, who-sign-in, recovery (percent),
-    /// turnover (minutes), wait, stay (days). None until management agrees them.
+    /// Targets by KPI id, drawn on its graph or shown on its tile: cancelled, same-day-cancelled, rescheduled, antibiotic, theatre-use,
+    /// return-to-theatre, readmission (percent),
+    /// wait, stay (days). None until management agrees them.
     /// </summary>
     public Dictionary<string, double> Targets { get; set; } = [];
 }

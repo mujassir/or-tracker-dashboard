@@ -22,6 +22,7 @@ public sealed class ManagementRow
     public string? ReasonText { get; init; }
     /// <summary>When the reason was entered: the cancellation, as HIS asks for the reason on cancelling.</summary>
     public DateTime? CancelledOn { get; init; }
+    public DateTime? RescheduledOn { get; init; }
 }
 
 /// <summary>A doctor's speciality: the first active one, as on the other pages.</summary>
@@ -36,24 +37,47 @@ public sealed class DoctorSpecialtyRow
 public sealed class SafetyRow
 {
     public int ReservationId { get; init; }
-    public bool SurgeonSigned { get; init; }
-    public bool AnaesthetistSigned { get; init; }
     /// <summary>The latest surgical site infection form: antibiotic given, not given, or null when neither is ticked or there is no form.</summary>
     public bool? AntibioticGiven { get; init; }
     public DateTime? AntibioticAt { get; init; }
     /// <summary>The pre-induction form's surgery start: the incision when the reservation has no actual start, as on the journey.</summary>
     public DateTime? SurgeryStart { get; init; }
-    public DateTime? RoomIn { get; init; }
-    public DateTime? RoomOut { get; init; }
-    /// <summary>The Aldrete score on leaving recovery (the recovery note's, else the last round's), as on the journey.</summary>
-    public int? RecoveryScore { get; init; }
+    public int? AdmissionNo { get; init; }
     public DateTime? DischargeDate { get; init; }
+}
+
+/// <summary>A surgery in the period or the follow-up days after it, to find patients operated on again. The patient is used to pair them and then dropped.</summary>
+public sealed class PatientSurgeryRow
+{
+    public int ReservationId { get; init; }
+    public int PatientType { get; init; }
+    public int PatientId { get; init; }
+    public DateTime OperationDate { get; init; }
+    public string? ActualStart { get; init; }
+    public string? ActualEnd { get; init; }
+    public int? ReservationStatus { get; init; }
+    public DateTime? BookedOn { get; init; }
+    public int? RequestNo { get; init; }
+    public DateTime? RequestDate { get; init; }
+    /// <summary>The reservation this one belongs to, when HIS holds one surgery as several reservations.</summary>
+    public int? MainReservationId { get; init; }
+}
+
+/// <summary>A later admission of the same patient, within the follow-up days after the discharge of <see cref="AdmissionNo"/>.</summary>
+public sealed class ReadmissionRow
+{
+    public int AdmissionNo { get; init; }
+    public DateTime? RequestDate { get; init; }
 }
 
 public interface IManagementQueries
 {
     Task<IReadOnlyList<SafetyRow>> SafetyAsync(DateTime from, DateTime toExclusive, CancellationToken ct);
     Task<IReadOnlyList<ManagementRow>> ReservationsAsync(DateTime from, DateTime toExclusive, CancellationToken ct);
+    /// <summary>Surgeries not cancelled, by operation date.</summary>
+    Task<IReadOnlyList<PatientSurgeryRow>> SurgeriesAsync(DateTime from, DateTime toExclusive, CancellationToken ct);
+    /// <summary>Later admissions within <paramref name="days"/> days of the discharge, for the admissions of the period's surgeries.</summary>
+    Task<IReadOnlyList<ReadmissionRow>> ReadmissionsAsync(DateTime from, DateTime toExclusive, int days, CancellationToken ct);
     Task<IReadOnlyList<DoctorSpecialtyRow>> SpecialtiesAsync(CancellationToken ct);
 }
 
@@ -72,7 +96,8 @@ public sealed class ManagementQueries(HisDb his) : IManagementQueries
                    o.Status, o.ReservationStatus, o.PrimaryDoctorID AS SurgeonId,
                    CAST(CASE WHEN b.SurgeryPriority = 1 THEN 1 ELSE 0 END AS bit) AS Emergency,
                    r.AdmissionRequestDate AS RequestDate,
-                   rs.ParameterType AS ReasonType, rs.ParameterCode AS ReasonCode, NULLIF(LTRIM(RTRIM(rs.Description)), '') AS ReasonText, rs.CreatedOn AS CancelledOn
+                   rs.ParameterType AS ReasonType, rs.ParameterCode AS ReasonCode, NULLIF(LTRIM(RTRIM(rs.Description)), '') AS ReasonText, rs.CreatedOn AS CancelledOn,
+                   o.RescheduledOn
             FROM dbo.INP_OTReservation o WITH (NOLOCK)
             LEFT JOIN dbo.INP_OTMain ot WITH (NOLOCK) ON ot.SetupID = o.SetupID AND ot.ProjectID = o.ProjectID AND ot.OTID = o.OTID
             LEFT JOIN dbo.INP_OTBookingRequest b WITH (NOLOCK)
@@ -95,7 +120,7 @@ public sealed class ManagementQueries(HisDb his) : IManagementQueries
         return his.QueryAsync<ManagementRow>(sql, new { his.SetupId, his.ProjectId, From = from, ToExclusive = toExclusive }, ct);
     }
 
-    /// <summary>The WHO sign-in, antibiotic, pre-induction and recovery forms and the discharge of the period's surgeries, by the journey's rules.
+    /// <summary>The antibiotic and pre-induction forms and the discharge of the period's surgeries, by the journey's rules.
     /// Each table is read once, by its own key.</summary>
     public Task<IReadOnlyList<SafetyRow>> SafetyAsync(DateTime from, DateTime toExclusive, CancellationToken ct)
     {
@@ -111,13 +136,6 @@ public sealed class ManagementQueries(HisDb his) : IManagementQueries
             GROUP BY o.OTReservationID;
             CREATE CLUSTERED INDEX ix ON #o (OTReservationID);
 
-            SELECT s.OTReservationID, MAX(s.DoctorVerifyOn) AS DoctorVerifyOn, MAX(s.AnesthtistVerifyOn) AS AnesthtistVerifyOn
-            INTO #sf
-            FROM dbo.INP_SurgicalSafetyCheckList s WITH (NOLOCK)
-            JOIN #o o ON s.OTReservationID = o.OTReservationID
-            WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId
-            GROUP BY s.OTReservationID;
-
             SELECT s.OTReservationID, s.PreOpAntibioticYes, s.PreOpAntibioticNo, s.PreOpAntibioticTime,
                    ROW_NUMBER() OVER (PARTITION BY s.OTReservationID ORDER BY s.TransactionDate DESC, s.TransactionNo DESC) AS N
             INTO #ab
@@ -125,45 +143,73 @@ public sealed class ManagementQueries(HisDb his) : IManagementQueries
             JOIN #o o ON s.OTReservationID = o.OTReservationID
             WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId;
 
-            SELECT p.OTReservationID, p.SurgeryStartTime, p.RoomInTime, p.RoomOutTime, ROW_NUMBER() OVER (PARTITION BY p.OTReservationID ORDER BY p.CreatedOn DESC) AS N
+            SELECT p.OTReservationID, p.SurgeryStartTime, ROW_NUMBER() OVER (PARTITION BY p.OTReservationID ORDER BY p.CreatedOn DESC) AS N
             INTO #pi
             FROM dbo.HIS_AnesthesiaPreInduction p WITH (NOLOCK)
             JOIN #o o ON p.OTReservationID = o.OTReservationID
             WHERE p.SetupID = @SetupId AND p.ProjectID = @ProjectId AND ISNULL(p.IsActive, 1) = 1;
 
-            SELECT n.OTReservationID, CAST(n.DischargeAldreteScore AS int) AS Score,
-                   ROW_NUMBER() OVER (PARTITION BY n.OTReservationID ORDER BY n.CreatedOn DESC) AS N
-            INTO #rn
-            FROM dbo.INP_RecoveryRoomNote n WITH (NOLOCK)
-            JOIN #o o ON n.OTReservationID = o.OTReservationID
-            WHERE n.SetupID = @SetupId AND n.ProjectID = @ProjectId AND n.DischargeAldreteScore IS NOT NULL;
-
-            SELECT s.OTReservationID, SUM(CAST(s.Score AS int)) AS Score,
-                   ROW_NUMBER() OVER (PARTITION BY s.OTReservationID ORDER BY s.LineItemNo DESC) AS N
-            INTO #al
-            FROM dbo.INP_RecoveryRoomAldreteScore s WITH (NOLOCK)
-            JOIN #o o ON s.OTReservationID = o.OTReservationID
-            WHERE s.SetupID = @SetupId AND s.ProjectID = @ProjectId
-            GROUP BY s.OTReservationID, s.LineItemNo;
-
             SELECT o.OTReservationID AS ReservationId,
-                   CAST(CASE WHEN sf.DoctorVerifyOn IS NULL THEN 0 ELSE 1 END AS bit) AS SurgeonSigned,
-                   CAST(CASE WHEN sf.AnesthtistVerifyOn IS NULL THEN 0 ELSE 1 END AS bit) AS AnaesthetistSigned,
                    CAST(CASE WHEN ab.PreOpAntibioticYes = 1 THEN 1 WHEN ab.PreOpAntibioticNo = 1 THEN 0 END AS bit) AS AntibioticGiven,
                    ab.PreOpAntibioticTime AS AntibioticAt, pin.SurgeryStartTime AS SurgeryStart,
-                   pin.RoomInTime AS RoomIn, pin.RoomOutTime AS RoomOut, COALESCE(rn.Score, al.Score) AS RecoveryScore, a.DischargeDate
+                   a.AdmissionNo, a.DischargeDate
             FROM #o o
-            LEFT JOIN #sf sf ON sf.OTReservationID = o.OTReservationID
             LEFT JOIN #ab ab ON ab.OTReservationID = o.OTReservationID AND ab.N = 1
             LEFT JOIN #pi pin ON pin.OTReservationID = o.OTReservationID AND pin.N = 1
-            LEFT JOIN #rn rn ON rn.OTReservationID = o.OTReservationID AND rn.N = 1
-            LEFT JOIN #al al ON al.OTReservationID = o.OTReservationID AND al.N = 1
             LEFT JOIN dbo.INP_Admission a WITH (NOLOCK)
               ON a.SetupID = @SetupId AND a.ProjectID = @ProjectId AND a.AdmissionNo = o.AdmissionNo AND o.AdmissionNo > 0
-            WHERE sf.OTReservationID IS NOT NULL OR ab.OTReservationID IS NOT NULL OR pin.OTReservationID IS NOT NULL
-               OR rn.OTReservationID IS NOT NULL OR al.OTReservationID IS NOT NULL OR a.AdmissionNo IS NOT NULL;
+            WHERE ab.OTReservationID IS NOT NULL OR pin.OTReservationID IS NOT NULL
+               OR a.AdmissionNo IS NOT NULL;
             """;
         return his.QueryAsync<SafetyRow>(sql, new { his.SetupId, his.ProjectId, From = from, ToExclusive = toExclusive }, ct);
+    }
+
+    public Task<IReadOnlyList<PatientSurgeryRow>> SurgeriesAsync(DateTime from, DateTime toExclusive, CancellationToken ct)
+    {
+        const string sql = """
+            SELECT o.OTReservationID AS ReservationId, o.PatientType, o.PatientID AS PatientId, o.OperationDate,
+                   o.ActualSugeryStartTime AS ActualStart, o.ActualSurgeryEndTime AS ActualEnd, o.ReservationStatus, o.CreatedOn AS BookedOn,
+                   o.AdmissionRequestNo AS RequestNo, r.AdmissionRequestDate AS RequestDate, NULLIF(o.MainOTReservationID, 0) AS MainReservationId
+            FROM dbo.INP_OTReservation o WITH (NOLOCK)
+            LEFT JOIN dbo.INP_AdmissionRequest r WITH (NOLOCK)
+              ON r.SetupID = o.SetupID AND r.ProjectID = o.ProjectID AND r.AdmissionRequestNo = o.AdmissionRequestNo AND o.AdmissionRequestNo > 0
+            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId
+              AND o.OperationDate >= @From AND o.OperationDate < @ToExclusive
+              AND ISNULL(o.OTID, 0) NOT IN (0, 999) AND ISNULL(o.Status, 0) NOT IN (4, 5) AND o.PatientID > 0
+            """;
+        return his.QueryAsync<PatientSurgeryRow>(sql, new { his.SetupId, his.ProjectId, From = from, ToExclusive = toExclusive }, ct);
+    }
+
+    /// <summary>INP_Admission is read by its own key for the period's admissions, then once by date for the later ones.
+    /// An admission HIS marks as the continuation of another is not a new one.</summary>
+    public Task<IReadOnlyList<ReadmissionRow>> ReadmissionsAsync(DateTime from, DateTime toExclusive, int days, CancellationToken ct)
+    {
+        const string sql = """
+            SET NOCOUNT ON;
+
+            SELECT DISTINCT o.AdmissionNo
+            INTO #n
+            FROM dbo.INP_OTReservation o WITH (NOLOCK)
+            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId
+              AND o.OperationDate >= @From AND o.OperationDate < @ToExclusive
+              AND ISNULL(o.OTID, 0) NOT IN (0, 999) AND ISNULL(o.Status, 0) NOT IN (4, 5) AND o.AdmissionNo > 0;
+
+            SELECT a.AdmissionNo, a.PatientType, a.PatientID, CAST(a.DischargeDate AS date) AS LeftOn
+            INTO #a
+            FROM #n n
+            JOIN dbo.INP_Admission a WITH (NOLOCK) ON a.SetupID = @SetupId AND a.ProjectID = @ProjectId AND a.AdmissionNo = n.AdmissionNo
+            WHERE a.DischargeDate >= @From AND a.PatientID > 0;
+            CREATE CLUSTERED INDEX ix ON #a (PatientID, PatientType);
+
+            SELECT a.AdmissionNo, r.AdmissionRequestDate AS RequestDate
+            FROM dbo.INP_Admission b WITH (NOLOCK)
+            JOIN #a a ON a.PatientID = b.PatientID AND a.PatientType = b.PatientType AND a.AdmissionNo <> b.AdmissionNo
+                     AND b.AdmissionDate >= a.LeftOn AND b.AdmissionDate < DATEADD(day, @Days + 1, a.LeftOn)
+            LEFT JOIN dbo.INP_AdmissionRequest r WITH (NOLOCK)
+              ON r.SetupID = b.SetupID AND r.ProjectID = b.ProjectID AND r.AdmissionRequestNo = b.AdmissionRequestNo AND b.AdmissionRequestNo > 0
+            WHERE b.SetupID = @SetupId AND b.ProjectID = @ProjectId AND b.AdmissionDate >= @From AND ISNULL(b.IsContinuousAdmission, 0) = 0;
+            """;
+        return his.QueryAsync<ReadmissionRow>(sql, new { his.SetupId, his.ProjectId, From = from, ToExclusive = toExclusive, Days = days }, ct);
     }
 
     public Task<IReadOnlyList<DoctorSpecialtyRow>> SpecialtiesAsync(CancellationToken ct)

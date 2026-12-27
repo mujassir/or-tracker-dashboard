@@ -10,7 +10,7 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 ## Screens
 
 - **KPI Dashboard** (`/management`, admins only): the hospital's OR performance in totals, with no patients. Twelve counts (completed surgeries,
-  first cases on time, cancelled, actual against booked time, wait for surgery, emergency share, antibiotic on time, WHO sign-in, room turnover, same-day cancellations, stay after surgery, recovery score met), each against the period of the same
+  cancelled, actual against booked time, wait for surgery, emergency share, antibiotic on time, same-day cancellations, stay after surgery, theatre use, rescheduled, return to theatre, readmission), each against the period of the same
   length before, and graphs over time, by theatre, specialty, weekday and cancellation reason. A click on a bar or point filters the counts
   and the other graphs; the same click takes it back. See "KPI Dashboard figures" below.
 - **Doctors** (`/doctors`, #2): the doctors with admission requests in the period, sortable. "View as doctor" makes the app show what that doctor sees.
@@ -100,24 +100,25 @@ has an actual end time or HIS marks it done.
 | KPI (id) | Worked out as |
 |---|---|
 | Completed surgeries (`completed`) | reservations done |
-| First cases on time (`first-case-on-time`) | the first planned (not emergency) surgery of each theatre's day, when done, started at most `Dashboard:LateStartMinutes` after plan ÷ those with both times |
 | Cancelled (`cancelled`) | cancelled ÷ all reservations dated in the period, including those still to come |
 | Actual against booked (`overrun`) | average actual minutes less booked minutes, of surgeries with all four times |
 | Wait for surgery (`wait`) | median days from the admission request to the day of surgery |
 | Emergency share (`emergency`) | done with booking priority 1 ÷ done |
 | Antibiotic on time (`antibiotic`) | given at most `Journey:AntibioticWindowMinutes` (60) before incision and not after it ÷ given with both times known. Recorded as not given is left out and shown apart (HIS does not say whether one was needed); no form or time counts as missing |
-| WHO sign-in (`who-sign-in`) | safety checklist signed by both surgeon and anaesthetist ÷ done; no checklist counts as not signed. Whether they signed before the surgery is not checked |
-| Room turnover (`turnover`) | median minutes from a patient's room-out to the next one's room-in, same theatre and day, surgeries done; gaps over `TurnoverMaxMinutes` left out and counted apart |
 | Same-day cancellations (`same-day-cancelled`) | cancelled with the reason entered on the day of surgery or later ÷ all reservations; with no reason row the date is not known (missing) |
 | Stay after surgery (`stay`) | median days from the day of surgery to the discharge |
-| Recovery score met (`recovery`) | Aldrete on leaving recovery at least `Journey:AldreteDischargeMin` (9) ÷ those scored |
+| Theatre use (`theatre-use`) | actual surgery hours ÷ hours open, up to yesterday. A theatre is open `TheatreHoursPerDay` (8) on each day with a reservation, a cancelled one included, and at most `TheatreHoursPerWeek` (40) from Sunday to Saturday. Surgery outside those hours counts, so it can pass 100%. A specialty or priority is measured against all the hours open |
+| Rescheduled (`rescheduled`) | reservations with a `RescheduledOn` ÷ all reservations, on the date they were moved to |
+| Return to theatre (`return-to-theatre`) | surgeries done after which the same patient was operated on again within `FollowUpDays` (30) ÷ surgeries done. Not counted, and shown apart: a second surgery booked, or asked for on another request, before the day of the first. Reservations sharing a main reservation are one surgery |
+| Readmission (`readmission`) | discharges after surgery followed by another admission of the patient within `FollowUpDays` (30) ÷ discharges after surgery. A stay counts once, for its last surgery. Not counted, and shown apart: an admission asked for before the discharge. HIS's continued admissions are not new ones |
 | Surgery hours (`hours`) | actual start to end, added up (graph only) |
 
 A cancellation reason narrows the cancellation figures only. Steps are days up to 31 days, weeks (from Sunday) up to 26 weeks, then months.
 
 Settings, under `Dashboard:Management`: `CacheMinutes` (10; a period is read from HIS once and kept that long for everyone, 0 turns it off),
-`TurnoverMaxMinutes` (120), `MinimumCases` (10; with fewer, a tile shows the numbers instead of a percentage) and `Targets` (none; by KPI id, for example
-`"Targets": { "first-case-on-time": 85, "cancelled": 5, "wait": 14 }`, drawn on that KPI's graph).
+`TheatreHoursPerDay` (8), `TheatreHoursPerWeek` (40), `FollowUpDays` (30; also shown on the tiles as cases still within them, which are not compared with the period before),
+`MinimumCases` (10; with fewer, a tile shows the numbers instead of a percentage) and `Targets` (none; by KPI id, for example
+`"Targets": { "cancelled": 5, "wait": 14 }`, drawn on that KPI's graph).
 
 ## API
 
