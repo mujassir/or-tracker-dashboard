@@ -24,15 +24,18 @@ public static class ErEndpoints
             return await service.BoardAsync(doctorId, AppRoles.ModulesOf(user).Contains(AppRoles.Or), ct);
         });
 
-        // One doctor's patients who arrived in the period, finished visits too. Default: the last 7 days, as the header's period.
-        er.MapGet("/patients", async (int? doctorId, string? from, string? to, string? step, int? level, int? page, bool? refresh, ClaimsPrincipal user, ErService service, ILoggerFactory logs, CancellationToken ct) =>
+        // The patients who arrived in the period, finished visits too: one doctor's, or without doctorId the department's (an admin; a doctor always has theirs),
+        // which visitDoctorId narrows to the doctor on the visit (0: visits with none). Default: the last 7 days.
+        er.MapGet("/patients", async (int? doctorId, int? visitDoctorId, string? from, string? to, string? step, int? level, int? page, bool? refresh, ClaimsPrincipal user, ErService service, ILoggerFactory logs, CancellationToken ct) =>
         {
-            if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
+            if (doctorId is <= 0 || visitDoctorId is < 0) throw AppError.Invalid("Pick a doctor first.");
             if (level is < 1 or > 5) throw AppError.Invalid("The triage level is 1 to 5.");
             var (f, t) = Range(from, to, 7);
             logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT ER patients {Action}: user {User}, doctor {DoctorId}, period {From} to {To}",
-                refresh == true ? "refreshed" : "viewed", user.Identity?.Name, doctorId, f, t);
-            return await service.PatientsAsync(doctorId.Value, f, t, string.IsNullOrEmpty(step) ? "arrived" : step, level, page ?? 1, AppRoles.ModulesOf(user).Contains(AppRoles.Or), ct);
+                refresh == true ? "refreshed" : "viewed", user.Identity?.Name, (doctorId ?? visitDoctorId)?.ToString(CultureInfo.InvariantCulture) ?? "all", f, t);
+            var (at, orPages) = (string.IsNullOrEmpty(step) ? "arrived" : step, AppRoles.ModulesOf(user).Contains(AppRoles.Or));
+            return doctorId is { } own ? await service.PatientsAsync(own, f, t, at, level, page ?? 1, orPages, ct)
+                : await service.DepartmentPatientsAsync(f, t, at, level, visitDoctorId, page ?? 1, orPages, ct);
         });
 
         er.MapGet("/journey", async (int? assessmentNo, int? doctorId, ClaimsPrincipal user, ErService service, ILoggerFactory logs, CancellationToken ct) =>

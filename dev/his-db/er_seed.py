@@ -173,14 +173,17 @@ def build(tables: dict[str, str], defaults: dict[str, list[str]]) -> str:
         if surgery:
             n["reservation"] += 1
             start = moved + 30
-            add("INP_OTReservation", OTReservationID=reservation, OTID=1 + i % 3, AdmissionRequestNo=request, AdmissionNo=admission if bed else 0, PatientType=PATIENT_TYPE,
+            # HIS is not always filled in the same way: no OR arrival entered (1), tied by the admission alone (2) or by the booking's time alone (3), a handover received on the way to the OR (4).
+            how = 0 if active or not bed else n["reservation"] % 5
+            add("INP_OTReservation", OTReservationID=reservation, OTID=1 + i % 3, AdmissionRequestNo=0 if how in (2, 3) else request, AdmissionNo=admission if bed and how != 3 else 0, PatientType=PATIENT_TYPE,
                 PatientID=patient, ClinicID=clinic, DoctorID=specialist, PrimaryDoctorID=specialist, OperationDate=Raw(f"CAST({at(start)} AS date)"), TimeStart=clock(arrived - start),
-                TimeEnd=clock(arrived - start - 60), Status=1, ArrivedOn=None if active else at(moved), BookedBy=CLERK, BookedOn=at(decided + 5), CreatedOn=at(decided + 5))
+                TimeEnd=clock(arrived - start - 60), Status=1, ArrivedOn=None if active or how == 1 else at(moved), ActualSugeryStartTime=clock(arrived - start) if how == 1 else None, BookedBy=CLERK, BookedOn=at(decided + 5), CreatedOn=at(decided + 5))
             add("INP_OTProcedureMapping", OTReservationID=reservation, LineItemNo=1, ProcedureID="030103")
-        elif not active and i % 9:   # now and then the ward's receiving time was not entered
+        if not active and (how == 4 if surgery else i % 9):   # now and then the ward's receiving time was not entered
+            received = moved - 5 if surgery else moved
             add("HIS_NursingTransfer", NursingTransferFormId=i + 1, AppointmentNo=appt, PatientType=PATIENT_TYPE, PatientID=patient, TransferDate=Raw(f"CAST({at(moved - 10)} AS date)"),
                 TransferTime=clock(arrived - moved + 10), TransferFromUnitID=CLINIC, TransferToUnitID=clinic, TransferBy=nurse, ReceivedBy=NURSES[(i + 1) % 4],
-                ReceviedDate=Raw(f"CAST({at(moved)} AS date)"), ReceviedTime=clock(arrived - moved), Status=2, CreatedOn=at(moved - 10))
+                ReceviedDate=Raw(f"CAST({at(received)} AS date)"), ReceviedTime=clock(arrived - received), Status=2, CreatedOn=at(moved - 10))
 
     # 65 days of finished visits: the KPI page compares 30 days with the 30 before.
     for d in range(65, -1, -1):

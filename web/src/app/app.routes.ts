@@ -29,7 +29,8 @@ export const routes: Routes = [
       { path: 'journey', component: JourneyPage, canActivate: [moduleGuard('or')], title: 'Journey · OR Tracker' },
       { path: 'missed', component: MissedPage, canActivate: [moduleGuard('or')], title: 'Missed opportunities · OR Tracker' },
       { path: 'missed-doctors', component: MissedDoctorsPage, canActivate: [adminGuard], title: 'Missed Summary · OR Tracker' },
-      { path: 'management', component: ManagementPage, canActivate: [adminGuard], title: 'KPI Dashboard · OR Tracker' },
+      { path: 'or-kpi-dashboard', component: ManagementPage, canActivate: [adminGuard], title: 'KPI Dashboard · OR Tracker' },
+      { path: 'management', redirectTo: 'or-kpi-dashboard' }, // its address until December 2026
       { path: 'or-book', component: OrBookPage, canActivate: [adminGuard], title: 'OR Book · OR Tracker' },
       // Emergency: an ER doctor's own patients, or the whole department for an admin.
       { path: 'er-board', component: ErBoardPage, canActivate: [moduleGuard('er')], title: () => `${erBoardName(inject(Auth).user())} · OR Tracker` },

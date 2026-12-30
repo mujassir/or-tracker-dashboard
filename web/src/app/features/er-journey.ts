@@ -5,6 +5,8 @@ import { firstValueFrom } from 'rxjs';
 import { Api } from '../core/api';
 import { Auth, erBoardName, isDoctor, toApiError } from '../core/auth';
 import { ErJourney, ErPatient, ErStep } from '../core/er-models';
+import { Icon } from '../shared/icon';
+import { LoadingBox } from '../shared/loading-box';
 import { fmtDate, fmtDateTime, fmtMinutes, fmtTime } from '../shared/format';
 import { injectOpenOrJourney } from '../shared/or-journey';
 
@@ -16,11 +18,11 @@ const STATUS: Record<ErStep['status'], string> = { done: 'Done', now: 'Waiting',
 /** One patient's way through the ER (/er-journey?visit=): each step with its time and how long it took, to the ward or the OR, where the OR journey takes over. */
 @Component({
   selector: 'v-er-journey',
-  imports: [RouterLink],
+  imports: [RouterLink, LoadingBox, Icon],
   template: `
+    @if (busy()) { <v-loading-box /> }
     <p class="back"><a routerLink="/er-board">← {{ board() }}</a></p>
     @if (error()) { <p class="notice bad" role="alert">{{ error() }} @if (visit()) { <button type="button" class="btn" (click)="load()">Try again</button> }</p> }
-    @if (busy() && !data()) { <p class="card muted" role="status"><span class="v-spin" aria-hidden="true"></span> Loading from HIS…</p> }
     @if (data(); as d) {
       @let p = d.patient;
       <div class="head">
@@ -35,9 +37,9 @@ const STATUS: Record<ErStep['status'], string> = { done: 'Done', now: 'Waiting',
       }
 
       <section class="card"><h2>From arrival to {{ p.admitted ? 'the ward or OR' : 'leaving the ER' }}</h2>
-        <ol class="steps">
+        <div class="stairs"><ol>
           @for (s of p.steps; track s.id) {
-            <li [class]="s.status" [class.red]="s.tone === 'red'" [class.dated]="days()[$index]">
+            <li [class]="s.status" [class.red]="s.tone === 'red'" [class.dated]="days()[$index]" [style.--i]="$index">
               @if (days()[$index]; as day) { <span class="day">{{ day }}</span> }
               <span class="at" [class.none-yet]="!s.at">{{ s.at ? time(s.at) : status[s.status] }}</span>
               @if (s.minutes !== null) {
@@ -45,14 +47,14 @@ const STATUS: Record<ErStep['status'], string> = { done: 'Done', now: 'Waiting',
               }
               <span class="dot" aria-hidden="true"></span>
               <div class="body">
-                <h3>{{ s.label }}</h3>
+                <h3>@if (s.id === 'left') { @if (went(); as w) { <span class="went" [title]="w.title"><v-icon [name]="w.icon" [size]="18" /></span> } }{{ s.label }}</h3>
                 @if (s.detail) { <p>{{ s.detail }}</p> }
                 @if (s.who) { <p class="muted">{{ s.who }}</p> }
-                @if (s.id === 'left' && p.orJourney) { <button type="button" class="btn" (click)="openOr(p)">Open the OR journey</button> }
+                @if (s.id === 'left' && p.orJourney) { <button type="button" class="btn" (click)="openOr(p)">OR journey</button> }
               </div>
             </li>
           }
-        </ol>
+        </ol></div>
       </section>
 
       @if (d.consults.length) {
@@ -69,36 +71,34 @@ const STATUS: Record<ErStep['status'], string> = { done: 'Done', now: 'Waiting',
     }
   `,
   styles: `
-    :host { display: block; }
+    :host { display: block; min-height: 75vh; }
     .small { font-size: 12.5px; } .back { margin-bottom: 10px; }
     .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; }
     .state { display: flex; flex-direction: column; text-align: right; } .state strong { font-size: 16px; }
-    .steps { list-style: none; margin: 0; padding: 0; }
-    /* On the left (--w) the date, the time and how long the step took; then the dot and its line, and the step. */
-    .steps { --w: 210px; --gap: 14px; }
-    .steps li { position: relative; display: grid; grid-template-columns: var(--w) 18px minmax(0, 1fr); grid-template-rows: minmax(22px, auto) 1fr; gap: 0 var(--gap); padding-bottom: 20px; }
-    .steps li.dated { grid-template-rows: 22px minmax(22px, auto) 1fr; }
-    .took { grid-column: 1; text-align: right; font-size: 12.5px; line-height: 1.4; color: var(--text-2); font-variant-numeric: tabular-nums; } .took.bad { color: var(--bad); } .took.warn { color: var(--warn); }
-    .steps li:last-child { padding-bottom: 0; }
-    .day { grid-column: 1; height: 22px; font-size: 12.5px; font-weight: 600; color: var(--text-2); text-align: right; white-space: nowrap; }
-    .at { grid-column: 1; text-align: right; font-size: 14px; font-weight: 650; line-height: 22px; font-variant-numeric: tabular-nums; }
-    .steps li:not(:last-child)::before, .steps li.dated:not(:first-child)::after { content: ''; position: absolute; left: calc(var(--w) + var(--gap) + 8px); top: 20px; bottom: 0; width: 2px; background: var(--border-strong); }
-    .steps li.dated:not(:last-child)::before { top: 42px; }
-    /* The line goes on beside a new date. */
-    .steps li.dated:not(:first-child)::after { top: 0; bottom: auto; height: 22px; }
-    .steps li.done:not(:last-child)::before, .steps li.done + li.dated::after { background: var(--good); }
-    .dot { width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface); }
-    .day, .at, .dot { grid-row: 1; } .body { grid-row: 1 / 3; } .took { grid-row: 2; } .dated > .at, .dated > .dot { grid-row: 2; } .dated > .body { grid-row: 2 / 4; } .dated > .took { grid-row: 3; }
-    .at.none-yet { font-size: 13px; font-weight: 500; color: var(--text-3); } .now > .at.none-yet { font-weight: 650; color: var(--text); }
-    .done .dot { background: var(--good); border-color: var(--good); box-shadow: inset 0 0 0 3px var(--surface); } .now .dot { border-color: var(--warn); background: var(--warn-soft); }
-    .now.red .dot { border-color: var(--bad); background: var(--bad-soft); } .missing .dot { border-style: dashed; border-color: var(--text-3); } .none .dot { background: var(--surface-3); border-color: transparent; }
-    h3 { font-size: 15px; margin: 0; } .body p { margin: 1px 0 0; font-size: 13.5px; } .body .btn { margin-top: 8px; }
-    .pending h3, .none h3 { color: var(--text-3); }
-    /* A phone has no room for it on the left: it goes under the step. */
+    /* The journey as a line stepping down to the right (--step a time), the arrival at the top left. Left of each dot (--w) the date, the time and how long the step took; right of it the step. */
+    .stairs { container-type: inline-size; }
+    ol { --w: 170px; --gap: 14px; --dot: 18px; --step: clamp(24px, 6cqw, 76px); list-style: none; margin: 0; padding: 18px 0 0; }
+    li { position: relative; margin-left: calc(var(--i) * var(--step)); display: grid; grid-template-columns: var(--w) var(--dot) minmax(0, 1fr); grid-template-rows: 22px 1fr; gap: 0 var(--gap); min-height: 64px; box-sizing: border-box; padding-bottom: 18px; }
+    li:has(+ .dated) { padding-bottom: 34px; } li:last-child { min-height: 0; padding-bottom: 0; }
+    /* From a dot along its stair and down to the next dot. */
+    li:not(:last-child)::before { content: ''; position: absolute; left: calc(var(--w) + var(--gap) + var(--dot) / 2 - 1px); top: 10px; width: calc(var(--step) + 2px); height: 100%; box-sizing: border-box; border: solid var(--border-strong); border-width: 2px 2px 0 0; }
+    li.done:not(:last-child)::before { border-color: var(--good); }
+    .dot { grid-area: 1 / 2; position: relative; z-index: 1; width: var(--dot); height: var(--dot); margin-top: calc(11px - var(--dot) / 2); box-sizing: border-box; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface-solid); }
+    .done > .dot { background: var(--good); border-color: var(--good); box-shadow: inset 0 0 0 3px var(--surface-solid); } .now > .dot { border-width: 3px; border-color: var(--warn); } .now.red > .dot { border-color: var(--bad); }
+    .missing > .dot { border-style: dashed; border-color: var(--text-3); } .none > .dot { background: var(--border-strong); }
+    .day { position: absolute; top: -17px; left: 0; width: var(--w); text-align: right; font-size: 12.5px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+    .at { grid-area: 1 / 1; text-align: right; font-size: 14px; font-weight: 650; line-height: 22px; font-variant-numeric: tabular-nums; }
+    .took { grid-area: 2 / 1; text-align: right; font-size: 12.5px; line-height: 1.4; color: var(--text-2); font-variant-numeric: tabular-nums; } .took.bad { color: var(--bad); } .took.warn { color: var(--warn); }
+    .body { grid-area: 1 / 3 / 3 / 4; } li:not(:last-child) > .body { margin-left: calc(var(--step) - var(--dot) / 2); } .body h3 { line-height: 22px; }
+    /* A phone: small steps, and how long it took goes under the step. */
     @media (max-width: 640px) {
-      .steps { --w: 70px; --gap: 10px; } .steps li { grid-template-rows: auto auto; } .steps li.dated { grid-template-rows: 22px auto auto; }
-      .steps li > .body { grid-row: 1; } .steps li > .took { grid-column: 3; text-align: left; } .steps li.dated > .body { grid-row: 2; } .state { text-align: left; }
+      ol { --w: 60px; --gap: 9px; --dot: 14px; --step: 9px; } li { grid-template-rows: auto auto; } .body { grid-area: 1 / 3; } .took { grid-area: 2 / 3; text-align: left; } li:not(:last-child) > .took { margin-left: calc(var(--step) - var(--dot) / 2); }
+      .day { width: auto; } .state { text-align: left; }
     }
+    .at.none-yet { font-size: 13px; font-weight: 500; color: var(--text-3); } .now > .at.none-yet { font-weight: 650; color: var(--text); }
+    h3 { font-size: 15px; margin: 0; } .body p { margin: 1px 0 0; font-size: 13.5px; } .body .btn { margin-top: 8px; }
+    .went { display: inline-block; vertical-align: -3px; margin-right: 6px; color: var(--accent); }
+    .pending h3, .none h3 { color: var(--text-3); }
   `,
 })
 export class ErJourneyPage {
@@ -113,6 +113,16 @@ export class ErJourneyPage {
   data = signal<ErJourney | null>(null);
   busy = signal(false);
   error = signal<string | null>(null);
+
+  /** The picture beside the last step: where the patient went. Home only when HIS's disposition says so: a transfer, or a patient who left unseen, gets the door. None while in the ER. */
+  went = computed(() => {
+    const p = this.data()?.patient;
+    if (!p || p.outcome === 'in-er') return null;
+    if (p.outcome === 'or') return { icon: 'hospital', title: 'Moved to the OR' };
+    if (p.outcome === 'ward') return { icon: 'bed', title: 'Arrived on the ward' };
+    const to = p.outcome === 'discharged' ? p.steps.find(s => s.id === 'decision')?.detail ?? '' : '';
+    return /\bhome\b/i.test(to) && !/nursing home/i.test(to) ? { icon: 'home', title: to } : { icon: 'logout', title: to || OUTCOME[p.outcome] };
+  });
 
   /** The date beside a step: on the first step with a time, and again only where the date changes. */
   days = computed(() => {

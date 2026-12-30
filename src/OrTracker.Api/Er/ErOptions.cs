@@ -29,6 +29,11 @@ public sealed class ErOptions
     /// <summary>An emergency admission request this many hours after the visit was closed still belongs to it.</summary>
     public int RequestLinkHours { get; set; } = 4;
 
+    /// <summary>An OR arrival this many hours after the visit was closed is another matter, such as a surgery weeks later, and not where the patient went from the ER.</summary>
+    public int OrAfterHours { get; set; } = 24;
+    /// <summary>A nurse's handover received this shortly before the OR arrival was the handover on the way to the OR, not a stay on a ward.</summary>
+    public int OrHandoverMinutes { get; set; } = 60;
+
     /// <summary>A visit within this many hours after going home counts as a return.</summary>
     public int ReturnHours { get; set; } = 72;
 

@@ -62,14 +62,27 @@ public sealed class ErFlow
         }
 
         var ward = row.WardDate is { } d ? After(HisTime.At(d, row.WardTime)) : null;
-        var or = After(row.OrArrivedOn);
+        // Entered as arrived in the OR, else what shows it: in the theatre room, or the surgery started.
+        var or = Earliest(After(row.OrArrivedOn), Earliest(After(row.OrRoomInOn), row.OperationDate is { } day ? After(HisTime.At(day, row.OrStart)) : null));
         var closed = row.Status != options.ActiveStatus;
-        // Whichever came first is where the patient went from the ER: a patient on the ward may have surgery later.
-        if (or is not null && (ward is null || or <= ward)) (LeftOn, LeftBy) = (or, "or");
+        if (closed && row.EndedOn is { } end && or > end.AddHours(options.OrAfterHours)) or = null;
+        // Whichever came first is where the patient went from the ER: a patient on the ward may have surgery later. A handover right before the OR is the one to the OR.
+        if (or is not null && (ward is null || or <= ward.Value.AddMinutes(options.OrHandoverMinutes))) (LeftOn, LeftBy) = (Earliest(or, ward), "or");
         else if (ward is not null) (LeftOn, LeftBy) = (ward, "ward");
         else if (closed) (LeftOn, LeftBy) = (After(row.EndedOn), "closed");
         Open = !closed && LeftBy is null;
         Outcome = Open ? "in-er" : LeftBy is "or" or "ward" ? LeftBy : Admitted ? "admitted" : SeenOn is null && row.Disposition is null ? "unseen" : "discharged";
+    }
+
+    /// <summary>The surgery tied to the visit: what is to be done, where and when it is planned. Null without one.</summary>
+    public string? Surgery()
+    {
+        if (Row.ReservationId is null) return null;
+        var names = (Row.Procedures ?? "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(l => l.IndexOf(" - ", StringComparison.Ordinal) is var i and >= 0 ? l[(i + 3)..].Trim() : l).Where(l => l.Length > 0);
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        var planned = Row.OperationDate is not { } d ? null : HisTime.At(d, Row.OperationTime) is { } t ? $"planned {t.ToString("d MMM HH:mm", ci)}" : $"planned {d.ToString("d MMM", ci)}";
+        var parts = new[] { string.Join(", ", names), Row.Theatre, planned }.Where(x => !string.IsNullOrEmpty(x)).ToList();
+        return parts.Count > 0 ? string.Join(" · ", parts) : "no details in HIS";
     }
 
     /// <summary>Reads a visit; one that cannot be read is named in the error, so the log says which record in HIS to look at. It is never just left out.</summary>
@@ -195,19 +208,10 @@ public sealed class ErFlow
         steps.Add(Open
             ? new("left", name, Row.AdmissionNo is not null ? "now" : "pending", null, toOr ? Row.Surgeon : null, toOr ? Surgery() : null, wait!.Minutes, _o.BoardingMinutes, wait.Tone)
             : new("left", name, LeftOn is null ? "missing" : "done", LeftOn, Outcome == "ward" ? Row.WardNurse : Outcome == "or" ? Row.Surgeon : null,
-                LeftBy == "closed" ? "The ER visit was closed; no arrival on a ward or in the OR in HIS" : toOr ? Surgery() ?? Row.Clinic : Row.Clinic, boarded, _o.BoardingMinutes,
+                LeftBy == "closed" ? "The ER visit was closed; no arrival on a ward or in the OR in HIS" + (Surgery() is { } s ? $" · OR ADT: {s}" : "")
+                    : toOr ? Surgery() ?? Row.Clinic : string.Join(" · ", new[] { Row.Clinic, Surgery() is { } later ? $"OR ADT: {later}" : null }.Where(x => x is not null)), boarded, _o.BoardingMinutes,
                 boarded is { } b ? Tone(b, _o.BoardingMinutes) : null));
         return steps;
-
-        // What is to be done, where and when it is planned.
-        string? Surgery()
-        {
-            var names = (Row.Procedures ?? "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(l => l.IndexOf(" - ", StringComparison.Ordinal) is var i and >= 0 ? l[(i + 3)..].Trim() : l).Where(l => l.Length > 0);
-            var ci = System.Globalization.CultureInfo.InvariantCulture;
-            var planned = Row.OperationDate is not { } d ? null : HisTime.At(d, Row.OperationTime) is { } t ? $"planned {t.ToString("d MMM HH:mm", ci)}" : $"planned {d.ToString("d MMM", ci)}";
-            var parts = new[] { string.Join(", ", names), Row.Theatre, planned }.Where(x => !string.IsNullOrEmpty(x)).ToList();
-            return parts.Count > 0 ? string.Join(" · ", parts) : null;
-        }
 
         ErStep Step(string id, string label, DateTime? at, string? who, string? detail, DateTime? from, int? target, bool passed)
         {

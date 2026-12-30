@@ -18,7 +18,7 @@ const ER_BOARD: NavItem = { path: '/er-board', label: 'ER Doctor Board', icon: '
 const NAV: NavGroup[] = [
   {
     label: 'Admin/Director', module: 'or', items: [
-      { path: '/management', label: 'KPI Dashboard', icon: 'profitability' },
+      { path: '/or-kpi-dashboard', label: 'KPI Dashboard', icon: 'profitability' },
       { path: '/doctors', label: 'Surgeries', icon: 'doctors' },
       { path: '/or-book', label: 'OR Book', icon: 'calendar' },
       { path: '/missed-doctors', label: 'Missed Opportunities', icon: 'bars' },
@@ -251,9 +251,9 @@ export class Shell {
   private destroyRef = inject(DestroyRef);
   initials = computed(() => (this.auth.user()?.displayName ?? '?').split(' ').map(p => p[0]).slice(0, 2).join('').toUpperCase());
 
-  /** The period applies to the Doctors, Dashboard, Patients and ER Summary screens; a journey is one patient's whole story. */
+  /** The header's period is for the Patients screen (Doctors, the dashboards and the ER pages have it on the page); a journey is one patient's whole story. */
   private url = toSignal(this.router.events.pipe(filter(e => e instanceof NavigationEnd), map(() => this.router.url)), { initialValue: this.router.url });
-  showPeriod = computed(() => (this.doctor() && /^\/er-board(\/|\?|$)/.test(this.url())) || /^\/(doctors|dashboard|patients|er-doctors)(\/|\?|$)/.test(this.url()));
+  showPeriod = computed(() => /^\/patients(\/|\?|$)/.test(this.url()));
   /** An Admin/Director page (every doctor, not the one viewed): the menu's first group. */
   adminPage = computed(() => {
     const path = this.url().split(/[?#]/)[0];

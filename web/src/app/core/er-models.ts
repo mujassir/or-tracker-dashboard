@@ -13,7 +13,7 @@ export interface ErPatient {
   assessmentNo: number; mrn: string; name: string | null; ageYears: number | null; sex: string | null; complaint: string | null; erBed: string | null; level: number | null;
   doctorId: number; doctor: string | null; arrivedOn: string; stayMinutes: number; outcome: 'in-er' | 'ward' | 'or' | 'admitted' | 'discharged' | 'unseen'; admitted: boolean;
   clinic: string | null; admittingDoctor: string | null; company: string | null; wait: ErWait | null; steps: ErStep[];
-  orJourney: { reservationId: number; doctorId: number; doctor: string | null } | null;
+  surgery: { what: string | null; surgeon: string | null } | null; orJourney: { reservationId: number; doctorId: number; doctor: string | null } | null;
 }
 export interface ErBoard {
   readAt: string; refreshSeconds: number; maxHours: number;
@@ -40,8 +40,10 @@ export interface ErDoctorRow { doctorId: number; doctor: string | null; inEr: nu
 export interface ErDoctorList { from: string; to: string; readAt: string; minimumCases: number; doctors: ErDoctorRow[]; all: { inEr: number; kpis: ErKpi[] }; }
 
 /** The steps an ER doctor's period can be narrowed to (/api/er/patients). */
-export type ErPeriodStep = 'arrived' | 'seen' | 'admitted' | 'moved' | 'home' | 'unseen';
+export type ErPeriodStep = 'arrived' | 'seen' | 'admitted' | 'ward' | 'or' | 'home' | 'unseen';
 export interface ErPeriodPatients {
   from: string; to: string; readAt: string; page: number; pageSize: number; total: number; patients: ErPatient[];
-  counts: { arrived: number; inEr: number; seen: number; admitted: number; ward: number; or: number; home: number; unseen: number };
+  /** The department's only: the doctors on the period's visits. */
+  doctors: { doctorId: number; name: string | null }[] | null;
+  counts: { arrived: number; inEr: number; seen: number; admitted: number; ward: number; or: number; home: number; unseen: number; surgery: number };
 }

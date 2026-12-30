@@ -53,6 +53,13 @@ public sealed class ErVisitRow
     public int? SurgeonId { get; init; }
     public string? Surgeon { get; init; }
     public DateTime? OrArrivedOn { get; init; }
+    /// <summary>The room-in time of the anaesthesia form and the surgery's actual start: they show an OR arrival nobody entered as one.</summary>
+    public DateTime? OrRoomInOn { get; init; }
+    public string? OrStart { get; init; }
+    /// <summary>What ties the reservation to the visit (#ox): 0 its admission request, 1 its admission, 2 booked during the visit, 3 the OR arrival itself.</summary>
+    public int? OrLink { get; init; }
+    /// <summary>With no reservation tied to the visit: one of the patient's around it that nothing ties to it. For the log only.</summary>
+    public int? OrNearby { get; init; }
     public string? Theatre { get; init; }
     public DateTime? OperationDate { get; init; }
     public string? OperationTime { get; init; }
@@ -108,8 +115,8 @@ public sealed class ErDoctorNameRow
     public string? Name { get; init; }
 }
 
-/// <summary>Which visits to read: those open now, those of a period (with DoctorId, only that doctor's), or one.</summary>
-public sealed record ErScope(DateTime? OpenSince = null, DateTime? From = null, DateTime? ToExclusive = null, int? AssessmentNo = null, int? DoctorId = null);
+/// <summary>Which visits to read: those open now, those of a period (with DoctorId, only that doctor's), one, or those of a page.</summary>
+public sealed record ErScope(DateTime? OpenSince = null, DateTime? From = null, DateTime? ToExclusive = null, int? AssessmentNo = null, int? DoctorId = null, IReadOnlyList<int>? AssessmentNos = null);
 
 public interface IErQueries
 {
@@ -136,6 +143,7 @@ public sealed class ErQueries(HisDb his, IOptions<ErOptions> options, IOptions<H
 
     private static string Where(ErScope s) =>
         s.AssessmentNo is not null ? "v.AssessmentNo = @AssessmentNo"
+        : s.AssessmentNos is not null ? "v.AssessmentNo IN @AssessmentNos"
         : s.OpenSince is not null ? "v.Status = @Active AND v.CreatedOn >= @OpenSince"
         : "v.CreatedOn >= @From AND v.CreatedOn < @ToExclusive" + (s.DoctorId is null ? "" : OfDoctor);
 
@@ -166,7 +174,7 @@ public sealed class ErQueries(HisDb his, IOptions<ErOptions> options, IOptions<H
     private object Parameters(ErScope s) => new
     {
         his.SetupId, his.ProjectId, Active = _o.ActiveStatus, Cancelled = _o.Cancelled,
-        s.OpenSince, s.From, s.ToExclusive, s.AssessmentNo, s.DoctorId, LinkHours = _o.RequestLinkHours,
+        s.OpenSince, s.From, s.ToExclusive, s.AssessmentNo, s.DoctorId, s.AssessmentNos, LinkHours = _o.RequestLinkHours,
     };
 
     public Task<IReadOnlyList<ErVisitRow>> VisitsAsync(ErScope scope, bool names, CancellationToken ct)
@@ -198,19 +206,23 @@ public sealed class ErQueries(HisDb his, IOptions<ErOptions> options, IOptions<H
             WHERE e.SetupID = @SetupId AND e.ProjectID = @ProjectId AND e.EpisodeID > 0
             GROUP BY v.AssessmentNo;
 
-            -- The decision to admit: the request made from the visit's own appointment, else an ER or emergency request made during the visit.
+            -- The admission requests of the visit: naming it or its appointment (0), an ER or emergency request made during it or soon after (1),
+            -- or any other made while the patient was in the ER (2), such as a surgeon's who did not tick emergency.
+            SELECT v.AssessmentNo, r.AdmissionRequestNo, r.CreatedOn, r.DoctorID, r.AdmittingDoctorID, r.AdmittingClinicID, r.ClinicID, NULLIF(r.CompanyID, 0) AS CompanyID,
+                   k.Kind
+            INTO #rq
+            FROM dbo.INP_AdmissionRequest r WITH (NOLOCK)
+            JOIN #v v ON r.PatientID = v.PatientID AND r.PatientType = v.PatientType
+            CROSS APPLY (SELECT CASE
+                WHEN r.AssessmentNo = v.AssessmentNo OR (r.AppointmentNo = v.AppointmentID AND v.AppointmentID > 0) THEN 0
+                WHEN (r.EmergencyAdmissionReq = 1 OR r.ClinicID = v.ClinicID) AND r.CreatedOn >= v.CreatedOn AND r.CreatedOn <= DATEADD(hour, @LinkHours, COALESCE(v.EndedOn, GETDATE())) THEN 1
+                WHEN r.CreatedOn >= v.CreatedOn AND r.CreatedOn <= COALESCE(v.EndedOn, GETDATE()) THEN 2 END AS Kind) k
+            WHERE r.SetupID = @SetupId AND r.ProjectID = @ProjectId AND r.Status NOT IN (4, 5) AND k.Kind IS NOT NULL;
+
+            -- The decision to admit: the first of the surest kind.
             SELECT x.*
             INTO #r
-            FROM (
-                SELECT v.AssessmentNo, r.AdmissionRequestNo, r.CreatedOn, r.DoctorID, r.AdmittingDoctorID, r.AdmittingClinicID, r.ClinicID, NULLIF(r.CompanyID, 0) AS CompanyID,
-                       ROW_NUMBER() OVER (PARTITION BY v.AssessmentNo ORDER BY CASE WHEN r.AppointmentNo = v.AppointmentID AND v.AppointmentID > 0 THEN 0 ELSE 1 END, r.CreatedOn, r.AdmissionRequestNo) AS n
-                FROM dbo.INP_AdmissionRequest r WITH (NOLOCK)
-                JOIN #v v ON r.PatientID = v.PatientID AND r.PatientType = v.PatientType
-                WHERE r.SetupID = @SetupId AND r.ProjectID = @ProjectId AND r.Status NOT IN (4, 5)
-                  AND ((r.AppointmentNo = v.AppointmentID AND v.AppointmentID > 0)
-                       OR ((r.EmergencyAdmissionReq = 1 OR r.ClinicID = v.ClinicID) AND r.CreatedOn >= v.CreatedOn
-                           AND r.CreatedOn <= DATEADD(hour, @LinkHours, COALESCE(v.EndedOn, GETDATE()))))
-            ) x
+            FROM (SELECT q.*, ROW_NUMBER() OVER (PARTITION BY q.AssessmentNo ORDER BY q.Kind, q.CreatedOn, q.AdmissionRequestNo) AS n FROM #rq q) x
             WHERE x.n = 1;
 
             SELECT x.*
@@ -242,17 +254,31 @@ public sealed class ErQueries(HisDb his, IOptions<ErOptions> options, IOptions<H
             JOIN #a k ON x.ApprovalNo = k.ApprovalNo
             WHERE x.SetupID = @SetupId AND x.ProjectID = @ProjectId;
 
-            -- The surgery the request led to, for the OR journey; the anaesthesia clinic (OTID 999) is not one.
-            SELECT x.*
-            INTO #o
-            FROM (
-                SELECT r.AssessmentNo, o.OTReservationID, o.PrimaryDoctorID, o.ArrivedOn, o.OTID, o.OperationDate, o.TimeStart,
-                       ROW_NUMBER() OVER (PARTITION BY r.AssessmentNo ORDER BY o.OperationDate, o.OTReservationID) AS n
-                FROM dbo.INP_OTReservation o WITH (NOLOCK)
-                JOIN #r r ON o.AdmissionRequestNo = r.AdmissionRequestNo
-                WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND ISNULL(o.OTID, 0) <> 999 AND ISNULL(o.Status, 0) NOT IN (4, 5)
-            ) x
-            WHERE x.n = 1;
+            -- The patient's surgeries tied to the visit, for the OR journey (the anaesthesia clinic, OTID 999, is not one): by any of its admission requests (0) or its
+            -- admission (1), booked during the visit for the days right after (2), or the patient arrived in the OR out of the visit (3). 9: around the visit, but nothing ties it.
+            SELECT v.AssessmentNo, o.OTReservationID, o.PrimaryDoctorID, o.ArrivedOn, o.OTID, o.OperationDate, o.TimeStart, o.ActualSugeryStartTime, k.Kind,
+                   ROW_NUMBER() OVER (PARTITION BY v.AssessmentNo ORDER BY k.Kind, o.OperationDate, o.OTReservationID) AS n
+            INTO #ox
+            FROM dbo.INP_OTReservation o WITH (NOLOCK)
+            JOIN #v v ON o.PatientID = v.PatientID AND o.PatientType = v.PatientType
+            CROSS APPLY (SELECT DATEADD(hour, @LinkHours, COALESCE(v.EndedOn, GETDATE())) AS Until) u
+            CROSS APPLY (SELECT CASE
+                WHEN EXISTS (SELECT 1 FROM #rq q WHERE q.AssessmentNo = v.AssessmentNo AND q.AdmissionRequestNo = o.AdmissionRequestNo) THEN 0
+                WHEN EXISTS (SELECT 1 FROM #a a WHERE a.AssessmentNo = v.AssessmentNo AND a.AdmissionNo = o.AdmissionNo) THEN 1
+                WHEN COALESCE(o.BookedOn, o.CreatedOn) >= v.CreatedOn AND COALESCE(o.BookedOn, o.CreatedOn) <= u.Until
+                     AND o.OperationDate >= CAST(v.CreatedOn AS date) AND o.OperationDate <= DATEADD(day, 2, u.Until) THEN 2
+                WHEN o.ArrivedOn >= v.CreatedOn AND o.ArrivedOn <= u.Until THEN 3
+                WHEN o.OperationDate >= CAST(v.CreatedOn AS date) AND o.OperationDate <= DATEADD(day, 2, u.Until) THEN 9 END AS Kind) k
+            WHERE o.SetupID = @SetupId AND o.ProjectID = @ProjectId AND ISNULL(o.OTID, 0) <> 999 AND ISNULL(o.Status, 0) NOT IN (4, 5) AND k.Kind IS NOT NULL;
+
+            SELECT x.* INTO #o FROM #ox x WHERE x.n = 1 AND x.Kind < 9;
+
+            SELECT p.OTReservationID, MIN(p.RoomInTime) AS RoomInTime
+            INTO #pi
+            FROM dbo.HIS_AnesthesiaPreInduction p WITH (NOLOCK)
+            JOIN (SELECT DISTINCT OTReservationID FROM #o) o ON p.OTReservationID = o.OTReservationID
+            WHERE p.SetupID = @SetupId AND p.ProjectID = @ProjectId AND ISNULL(p.IsActive, 1) = 1
+            GROUP BY p.OTReservationID;
 
             -- The ER nurse's handover to the ward, by the visit's appointment, once the ward received the patient.
             SELECT x.*
@@ -298,7 +324,7 @@ public sealed class ErQueries(HisDb his, IOptions<ErOptions> options, IOptions<H
                    a.AdmissionNo, a.CreatedOn AS AdmittedOn, a.RoomID AS Room, a.BedID AS Bed,
                    w.ReceviedDate AS WardDate, w.ReceviedTime AS WardTime, {Show("dbo.fn_GetMemberName(@SetupId, w.ReceivedBy, 0)")} AS WardNurse,
                    o.OTReservationID AS ReservationId, o.PrimaryDoctorID AS SurgeonId, {Show("dbo.fn_HIS_GetDoctorName(@SetupId, @ProjectId, o.PrimaryDoctorID, 0, 0)")} AS Surgeon,
-                   o.ArrivedOn AS OrArrivedOn, NULLIF(LTRIM(RTRIM(ot.Description)), '') AS Theatre, o.OperationDate, o.TimeStart AS OperationTime,
+                   o.ArrivedOn AS OrArrivedOn, pi.RoomInTime AS OrRoomInOn, o.ActualSugeryStartTime AS OrStart, o.Kind AS OrLink, near.OTReservationID AS OrNearby, NULLIF(LTRIM(RTRIM(ot.Description)), '') AS Theatre, o.OperationDate, o.TimeStart AS OperationTime,
                    {Show(SurgicalProcedures.Lines(hisOptions.Value, "o.OTReservationID"))} AS Procedures
             FROM #v v
             LEFT JOIN dbo.HIS_Patient p WITH (NOLOCK)
@@ -317,6 +343,8 @@ public sealed class ErQueries(HisDb his, IOptions<ErOptions> options, IOptions<H
             ) am
             LEFT JOIN #ap ap ON ap.Id = am.Status
             LEFT JOIN #o o ON o.AssessmentNo = v.AssessmentNo
+            LEFT JOIN #pi pi ON pi.OTReservationID = o.OTReservationID
+            LEFT JOIN #ox near ON near.AssessmentNo = v.AssessmentNo AND near.n = 1 AND near.Kind = 9
             LEFT JOIN dbo.INP_OTMain ot WITH (NOLOCK) ON ot.SetupID = @SetupId AND ot.ProjectID = @ProjectId AND ot.OTID = o.OTID
             LEFT JOIN #w w ON w.AssessmentNo = v.AssessmentNo
             LEFT JOIN #c c ON c.Id = COALESCE(a.AdmittingClinicID, r.AdmittingClinicID, r.ClinicID)

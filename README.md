@@ -9,7 +9,7 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 
 ## Screens
 
-- **KPI Dashboard** (`/management`, admins only): the hospital's OR performance in totals, with no patients. Eighteen counts (completed surgeries,
+- **KPI Dashboard** (`/or-kpi-dashboard`, admins only): the hospital's OR performance in totals, with no patients. Eighteen counts (completed surgeries,
   cancelled, actual against booked time, wait for surgery, emergency share, antibiotic on time, same-day cancellations, stay after surgery, readmission, out-of-hours, operative report on time, surgical site infection, blood loss, anaesthesia check in advance, patients contacted, day cases, discharge summary on time, anaesthesia to first cut), each against the period of the same
   length before, and graphs over time, by theatre, specialty, weekday and cancellation reason. A click on a count scrolls to its graph. A click on a bar or point filters the counts
   and the other graphs; the same click takes it back. See "KPI Dashboard figures" below.
@@ -37,9 +37,9 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 - **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 10 steps of the SME's OR flow (#7) and the steps after surgery, and the pre-op vs post-op comparison.
 - **Emergency** (`/er-board`, `/er-journey?visit=`, `/er-kpi`): the ER module, see below.
 
-### Period and doctor in the header
+### Period and doctor viewed
 
-The top bar holds the **From / To** period and the doctor being viewed. The period is one choice for Doctors, Dashboard and Patients, kept for the browser tab. It defaults to the last 7 days. The Journey screen does not use it.
+The top bar holds the doctor being viewed and, on Patients, the **From / To** period. Doctors and the Dashboard have the period on the page, with 7 days, 30 days, 3 months and 6 months at a click. It is one choice for all of them, ER Summary and the ER Doctor Board, kept for the browser tab. It defaults to the last 7 days. The Journey screen does not use it.
 
 ### SME OR flow (#7)
 
@@ -137,11 +137,12 @@ journey) or home. Nothing in the OR pages changes.
 - **ER Doctor Board** (`/er-board`): who is in the ER now, each with details and the journey graph (as on the OR dashboard, with times), and what they wait for, waits past target first. An admin sees the department. For an ER
   doctor it is their Dashboard, where they land after signing in: it shows their own patients (the visit's doctor or consultant, or one assigned or referred to them, as HIS's own rule has it) and a count of the patients no doctor
   has seen yet. It reads HIS again every `Er:RefreshSeconds` while it is on screen, once for everyone.
-  Below the live tiles, an ER doctor also has their patients who arrived in the header's period, finished visits too: Arrived, Seen, Admitted, On ward or in OR,
-  Discharged, Left unseen. A tile lists its patients, 25 a page. The period never hides who is in the ER now.
+  That is its view **Now**. The switch **By period** shows instead the patients who arrived in a period, finished visits too: Arrived, Seen, Admitted, Arrived on ward, OR ADT, Discharged, Left unseen.
+  A tile lists its patients, 25 a page. An ER doctor has their own, an admin the department's or those of the doctor picked. The dates never change the view Now.
+- **Period:** ER Summary and the board have 7 days, 30 days, 3 months, 6 months, or From and To (at most 184 days), on the page as on the ER Dashboard. The two share it with the OR pages' header period; the ER Dashboard keeps its own.
 - **ER journey** (`/er-journey?visit=`): one visit's steps with their times. A step HIS has no time for says so.
-- **ER Summary** (`/er-doctors`, admins only): each ER doctor's visits of the header's period in figures, searchable and sortable. A visit counts once, for the visit's doctor; "Patients now" opens the board on that doctor.
-- **ER Dashboard** (`/er-kpi`, admins only): totals by day of arrival, by triage level, clinic, insurer, hour and weekday. Medians, so a few very long waits do not move them.
+- **ER Summary** (`/er-doctors`, admins only): each ER doctor's visits of the period in figures, searchable and sortable. A visit counts once, for the visit's doctor; "Patients" opens the board on that doctor's patients of the period.
+- **ER Dashboard** (`/er-kpi`, admins only): totals by day of arrival, by triage level, clinic, insurer, hour and weekday. Medians, so a few very long waits do not move them. Each tile leads to its KPI's graph over time.
 
 | Step | HIS |
 |---|---|
@@ -152,11 +153,16 @@ journey) or home. Nothing in the OR pages changes.
 | Consult | `ER_ReferralDoctorDetail` |
 | Decision to admit | the admission request of the visit's appointment, else an ER or emergency request made during the visit |
 | Insurance approval, bed | `HIS_ApprovalMain`, `INP_Admission`, as on the OR pages |
-| Arrived on ward / OR ADT | `HIS_NursingTransfer` received time / `INP_OTReservation.ArrivedOn`, whichever is first; else the visit's closing time, and the page says so |
+| Arrived on ward / OR ADT | `HIS_NursingTransfer` received time / the OR arrival (see OR ADT below), whichever is first; else the visit's closing time, and the page says so |
 
 Settings, under `Er` in `appsettings.json` (all have defaults): `DoctorMinutes` (arrival to doctor by triage level: 5, 15, 30, 60, 120), `TriageMinutes` (10), `ResultsMinutes` (120),
 `ConsultMinutes` (60), `BoardingMinutes` (240, decision to admit to leaving), `AmberPercent` (75), `RefreshSeconds` (60), `BoardMaxHours` (72), `ActiveStatus` (2), `CancelledStatuses` (4, 5),
-`RequestLinkHours` (4), `ReturnHours` (72), `MinimumCases` (5) and `Targets` (by KPI id).
+`RequestLinkHours` (4), `OrAfterHours` (24), `OrHandoverMinutes` (60), `ReturnHours` (72), `MinimumCases` (5) and `Targets` (by KPI id).
+
+**OR ADT:** a surgery is tied to an ER visit when its OR reservation has one of the visit's admission requests or its admission, was booked during the visit for that day or the two after, or the patient arrived in the OR out of
+the visit (up to `RequestLinkHours` after it closed). The patient went to the OR at `INP_OTReservation.ArrivedOn`, else the anaesthesia form's room-in time or the surgery's actual start. A nurse's handover received up to
+`OrHandoverMinutes` before that was the one to the OR; earlier, the patient was on a ward first, and the board shows the surgery beside it. When a period is read, the log's `ER to OR` lines say how many visits are tied and by what,
+and list surgeries of ER patients that nothing in HIS ties to their visit.
 
 ER doctors are the HIS users with a role in `Vida:ErDoctorRoles`; with one in `Vida:DoctorRoles` too, they have both menus. A settings user (`Auth:Users`) takes `"Module": "er"` or `"both"`.
 
@@ -166,7 +172,7 @@ SELECT on `INP_ERAssessment`, `INP_ERDoctorAssign`, `ER_ReferralDoctorDetail`, `
 
 ## API
 
-- `GET /api/er/board` (`doctorId=` for one doctor's patients), `GET /api/er/patients?doctorId=&from=&to=&step=&level=&page=` (one doctor's arrivals of a period, default the last 7 days), `GET /api/er/journey?assessmentNo=`, and for admins `GET /api/er/doctors?from=&to=` (default the last 7 days) and `GET /api/er/kpi?from=&to=&level=&clinic=` (default the last 30 days, at most 184; totals only); every view is logged
+- `GET /api/er/board` (`doctorId=` for one doctor's patients), `GET /api/er/patients?doctorId=&from=&to=&step=&level=&page=` (one doctor's arrivals of a period, default the last 7 days; for an admin without `doctorId` the department's, kept 10 minutes, and `visitDoctorId=` narrows it), `GET /api/er/journey?assessmentNo=`, and for admins `GET /api/er/doctors?from=&to=` (default the last 7 days) and `GET /api/er/kpi?from=&to=&level=&clinic=` (default the last 30 days, at most 184; totals only); every view is logged
 - `GET /api/management?from=&to=` (admins; default the last 30 days, at most 366 days; totals only; each view is logged); `theatre=`, `specialty=`,
   `priority=` (planned, emergency), `reason=`, `weekday=` (0 Sunday to 6 Saturday), `payer=`, `procedure=`, `surgeon=`, `anaesthesia=`, `asa=`, `insurer=`, `hour=`, `age=`, `gender=` and `step=` (the first day of a step of the graphs) filter it
 - `GET /api/doctors?from=&to=`
@@ -192,6 +198,7 @@ When something breaks on a hospital's server, take the day's file (the app pool 
 - **`HIS query … failed`**: the query's name, SQL error number, likely cause in words, the failing SQL line, the time it ran and its parameters (ids and dates), then the full error.
 - **`HIS query … was slow`**: 2 seconds or more.
 - **`ER visit … could not be worked out`**: the visit's `AssessmentNo` in HIS.
+- **`ER to OR`**: how many ER visits are tied to an OR reservation, and visits with one that could not be tied (ER visit/OR reservation numbers).
 - **`Browser error on …`**: an error in the page itself, with its stack.
 - **`Reading … again failed`**: a renewal behind a page that still shows its last answer.
 
