@@ -55,10 +55,10 @@ public static class ErEndpoints
             return await kpis.DoctorsAsync(f, t, ct);
         });
 
-        // Default: arrivals of the last 30 days, today included.
+        // Default: arrivals of the last 7 days, today included.
         er.MapGet("/kpi", async (string? from, string? to, int? level, int? clinic, ClaimsPrincipal user, ErKpiService kpis, ILoggerFactory logs, CancellationToken ct) =>
         {
-            var (f, t) = Range(from, to, 30);
+            var (f, t) = Range(from, to, 7);
             if (level is < 1 or > 5) throw AppError.Invalid("The triage level is 1 to 5.");
             logs.CreateLogger("OrTracker.Audit").LogInformation("AUDIT ER KPIs viewed: user {User}, period {From} to {To}", user.Identity?.Name, f, t);
             return await kpis.BuildAsync(f, t, new(level, clinic), ct);

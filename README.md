@@ -139,7 +139,7 @@ journey) or home. Nothing in the OR pages changes.
   has seen yet. It reads HIS again every `Er:RefreshSeconds` while it is on screen, once for everyone.
   That is its view **Now**. The switch **By period** shows instead the patients who arrived in a period, finished visits too: Arrived, Seen, Admitted, Arrived on ward, OR ADT, Discharged, Left unseen.
   A tile lists its patients, 25 a page. An ER doctor has their own, an admin the department's or those of the doctor picked. The dates never change the view Now.
-- **Period:** ER Summary and the board have 7 days, 30 days, 3 months, 6 months, or From and To (at most 184 days), on the page as on the ER Dashboard. The two share it with the OR pages' header period; the ER Dashboard keeps its own.
+- **Period:** ER Summary and the board have 7 days, 30 days, 3 months, 6 months, or From and To (at most 184 days), on the page as on the ER Dashboard. The two share it with the OR pages' header period; the ER Dashboard keeps its own. All open with the last 7 days.
 - **ER journey** (`/er-journey?visit=`): one visit's steps with their times. A step HIS has no time for says so.
 - **ER Summary** (`/er-doctors`, admins only): each ER doctor's visits of the period in figures, searchable and sortable. A visit counts once, for the visit's doctor; "Patients" opens the board on that doctor's patients of the period.
 - **ER Dashboard** (`/er-kpi`, admins only): totals by day of arrival, by triage level, clinic, insurer, hour and weekday. Medians, so a few very long waits do not move them. Each tile leads to its KPI's graph over time.
@@ -172,7 +172,7 @@ SELECT on `INP_ERAssessment`, `INP_ERDoctorAssign`, `ER_ReferralDoctorDetail`, `
 
 ## API
 
-- `GET /api/er/board` (`doctorId=` for one doctor's patients), `GET /api/er/patients?doctorId=&from=&to=&step=&level=&page=` (one doctor's arrivals of a period, default the last 7 days; for an admin without `doctorId` the department's, kept 10 minutes, and `visitDoctorId=` narrows it), `GET /api/er/journey?assessmentNo=`, and for admins `GET /api/er/doctors?from=&to=` (default the last 7 days) and `GET /api/er/kpi?from=&to=&level=&clinic=` (default the last 30 days, at most 184; totals only); every view is logged
+- `GET /api/er/board` (`doctorId=` for one doctor's patients), `GET /api/er/patients?doctorId=&from=&to=&step=&level=&page=` (one doctor's arrivals of a period, default the last 7 days; for an admin without `doctorId` the department's, kept 10 minutes, and `visitDoctorId=` narrows it), `GET /api/er/journey?assessmentNo=`, and for admins `GET /api/er/doctors?from=&to=` (default the last 7 days) and `GET /api/er/kpi?from=&to=&level=&clinic=` (default the last 7 days, at most 184; totals only); every view is logged
 - `GET /api/management?from=&to=` (admins; default the last 30 days, at most 366 days; totals only; each view is logged); `theatre=`, `specialty=`,
   `priority=` (planned, emergency), `reason=`, `weekday=` (0 Sunday to 6 Saturday), `payer=`, `procedure=`, `surgeon=`, `anaesthesia=`, `asa=`, `insurer=`, `hour=`, `age=`, `gender=` and `step=` (the first day of a step of the graphs) filter it
 - `GET /api/doctors?from=&to=`
