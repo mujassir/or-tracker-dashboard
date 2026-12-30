@@ -47,7 +47,7 @@ const STATUS: Record<ErStep['status'], string> = { done: 'Done', now: 'Waiting',
               }
               <span class="dot" aria-hidden="true"></span>
               <div class="body">
-                <h3>@if (s.id === 'left') { @if (went(); as w) { <span class="went" [title]="w.title"><v-icon [name]="w.icon" [size]="18" /></span> } }{{ s.label }}</h3>
+                <h3>@if (s.id === 'left') { @if (went(); as w) { <span class="went" [class.coming]="w.coming" [title]="w.title"><v-icon [name]="w.icon" [size]="18" /></span> } }{{ s.label }}</h3>
                 @if (s.detail) { <p>{{ s.detail }}</p> }
                 @if (s.who) { <p class="muted">{{ s.who }}</p> }
                 @if (s.id === 'left' && p.orJourney) { <button type="button" class="btn" (click)="openOr(p)">OR journey</button> }
@@ -97,7 +97,7 @@ const STATUS: Record<ErStep['status'], string> = { done: 'Done', now: 'Waiting',
     }
     .at.none-yet { font-size: 13px; font-weight: 500; color: var(--text-3); } .now > .at.none-yet { font-weight: 650; color: var(--text); }
     h3 { font-size: 15px; margin: 0; } .body p { margin: 1px 0 0; font-size: 13.5px; } .body .btn { margin-top: 8px; }
-    .went { display: inline-block; vertical-align: -3px; margin-right: 6px; color: var(--accent); }
+    .went { display: inline-block; vertical-align: -3px; margin-right: 6px; color: var(--accent); } .went.coming { color: var(--text-3); }
     .pending h3, .none h3 { color: var(--text-3); }
   `,
 })
@@ -114,14 +114,18 @@ export class ErJourneyPage {
   busy = signal(false);
   error = signal<string | null>(null);
 
-  /** The picture beside the last step: where the patient went. Home only when HIS's disposition says so: a transfer, or a patient who left unseen, gets the door. None while in the ER. */
+  /** The picture beside the last step: where the patient went. Home only when HIS's disposition says so: a transfer, or a patient who left unseen, gets the door. Grey while still in the ER: where they are to go, the door until that is decided. */
   went = computed(() => {
     const p = this.data()?.patient;
-    if (!p || p.outcome === 'in-er') return null;
-    if (p.outcome === 'or') return { icon: 'hospital', title: 'Moved to the OR' };
-    if (p.outcome === 'ward') return { icon: 'bed', title: 'Arrived on the ward' };
+    if (!p) return null;
+    if (p.outcome === 'in-er') {
+      if (!p.admitted) return { icon: 'logout', title: 'Still in the ER, no decision yet', coming: true };
+      return p.steps.some(s => s.id === 'left' && s.label === 'OR ADT') ? { icon: 'hospital', title: 'Still in the ER, to go to the OR', coming: true } : { icon: 'bed', title: 'Still in the ER, to go to a ward', coming: true };
+    }
+    if (p.outcome === 'or') return { icon: 'hospital', title: 'Moved to the OR', coming: false };
+    if (p.outcome === 'ward') return { icon: 'bed', title: 'Arrived on the ward', coming: false };
     const to = p.outcome === 'discharged' ? p.steps.find(s => s.id === 'decision')?.detail ?? '' : '';
-    return /\bhome\b/i.test(to) && !/nursing home/i.test(to) ? { icon: 'home', title: to } : { icon: 'logout', title: to || OUTCOME[p.outcome] };
+    return /\bhome\b/i.test(to) && !/nursing home/i.test(to) ? { icon: 'home', title: to, coming: false } : { icon: 'logout', title: to || OUTCOME[p.outcome], coming: false };
   });
 
   /** The date beside a step: on the first step with a time, and again only where the date changes. */
