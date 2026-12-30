@@ -56,6 +56,7 @@ public sealed class VidaTokenAuth(IOptionsMonitor<AuthenticationSchemeOptions> o
             new(UserProfiles.SourceClaim, "vida"),
             new("issued", (t.IssuedAt ?? DateTime.UtcNow).ToString("O", CultureInfo.InvariantCulture)),
         };
+        claims.AddRange((verdict.Modules ?? []).Select(m => new Claim(AppRoles.ModuleClaim, m)));
         if (t.Expires is { } exp) claims.Add(new("expires", exp.ToString("O", CultureInfo.InvariantCulture)));
         if (int.TryParse(t.UserId, out _)) claims.Add(new(UserProfiles.MemberClaim, t.UserId!));
         // A doctor sees their own data only: the HIS doctor linked to their member (HIS_Doctor.MemberID), else the token's DoctorId.

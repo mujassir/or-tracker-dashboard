@@ -21,6 +21,8 @@ public static class HisObjects
     public static readonly string[] Tables =
     [
         "EMR_ConsentFormLog",
+        "ER_ReferralDoctorDetail", // the ER module: this, and the tables marked ER
+        "HIS_AdaptedMachesterSupport", // ER
         "HIS_AnestheticTechnique",
         "HIS_AnesthesiaPreInduction",
         "HIS_ApprovalMain",
@@ -30,11 +32,15 @@ public static class HisObjects
         "HIS_DoctorClinic",
         "HIS_DoctorSpeciality",
         "HIS_ICD10_AM_DISEASE",
+        "HIS_NursingTransfer", // ER
         "HIS_OperationalReport",
         "HIS_Patient",
         "HIS_PreOperativeCheckList",
         "HIS_PreOperativeCheckListSupport",
         "HIS_Procedure",
+        "HIS_ProgNoteApptEpisodeMapping", // ER
+        "HIS_ProgNoteTriageScore", // ER
+        "HIS_ProgNoteVitalSign", // ER
         "HIS_RadReport",
         "HIS_ProcedureCategory",
         "His_POSTOPAnestethologistNotes",
@@ -47,6 +53,8 @@ public static class HisObjects
         "INP_DischargeMedicine",
         "INP_DischargePlanning",
         "INP_DischargeSummary",
+        "INP_ERAssessment", // ER
+        "INP_ERDoctorAssign", // ER
         "INP_ImplantDetail",
         "INP_IntraOpAnesthesia",
         "INP_NursesDischarge",

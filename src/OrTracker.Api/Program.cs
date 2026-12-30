@@ -6,6 +6,7 @@ using OrTracker.Api;
 using OrTracker.Api.Api;
 using OrTracker.Api.Auth;
 using OrTracker.Api.Dashboard;
+using OrTracker.Api.Er;
 using OrTracker.Api.His;
 using OrTracker.Api.Journey;
 using OrTracker.Api.Logging;
@@ -67,6 +68,10 @@ builder.Services.AddScoped<IOrBookQueries, OrBookQueries>();
 builder.Services.AddScoped<OrTracker.Api.OrBook.OrBookService>();
 builder.Services.AddScoped<IManagementQueries, ManagementQueries>();
 builder.Services.AddScoped<OrTracker.Api.Management.ManagementService>();
+builder.Services.Configure<OrTracker.Api.Er.ErOptions>(builder.Configuration.GetSection("Er"));
+builder.Services.AddScoped<IErQueries, ErQueries>();
+builder.Services.AddScoped<OrTracker.Api.Er.ErService>();
+builder.Services.AddScoped<OrTracker.Api.Er.ErKpiService>();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase);
 
 // Sign-in: a cookie that ends after 60 idle minutes or 8 hours after sign-in. The API answers 401/403, never a redirect.
@@ -112,6 +117,8 @@ startLog.LogInformation("OR Tracker {Version} starting ({Environment}); logs in 
     else
         startLog.LogInformation("VIDA tokens are checked by {Mode}", vidaToken.Mode);
 }
+app.LogHisCheckOnStart(startLog);
+OrTracker.Api.Caching.SharedBuild.Log = startLog;
 AppDomain.CurrentDomain.UnhandledException += (_, e) => startLog.LogCritical(e.ExceptionObject as Exception, "Unhandled exception; the app is stopping");
 TaskScheduler.UnobservedTaskException += (_, e) => { startLog.LogError(e.Exception, "Unobserved task exception"); e.SetObserved(); };
 
@@ -132,6 +139,8 @@ app.UseErrorHandling(); // after sign-in, so every log line of a request carries
 app.UseDoctorScope();   // a doctor's requests: their own doctor only
 app.UseAuthorization();
 app.MapApi();
+app.MapEr();
+app.MapClientErrors();
 app.MapFallback("/api/{**rest}", () => Results.NotFound(new { error = new { code = "NOT_FOUND", message = "No such API route." } }));
 app.MapFallbackToFile("index.html", pageFiles);
 

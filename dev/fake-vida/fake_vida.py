@@ -2,6 +2,7 @@
 # POST /api/accounts/authenticate {"userId", "password", "facilityGroupId", "facilityId"}, as the real VIDA. Called by the app's API, not the browser: no CORS.
 # Any user ID with password "ok" signs in; the app then reads that user's roles from the dev HIS (SENTRY):
 #   7001 admin (ADMINISTRATORS) · 6001 admin (MEDICAL ADMINISTRATOR, global) · 5101 doctor (Dr. Maya Aziz) · 5102 doctor (Dr. Faisal Qureshi)
+#   5201, 5202, 5203 ER doctors (EMERGENCY PHYSICIANS)
 #   6002, 6003, 6004 no listed role (OR NURSE): the "can't use OR Tracker yet" panel · any unknown ID: no roles at all
 # User 5005 gets the one-time code step first: code 123456.
 # Tokens are HS256 with a key only this fake knows (like the real VIDA, whose key the app does not have).

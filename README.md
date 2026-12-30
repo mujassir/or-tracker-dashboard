@@ -35,6 +35,7 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
   stopped, and by contact with the patient. A doctor's numbers are those of their own Missed opportunities page (a request counts for
   each doctor with a part in it). A stage tile keeps the doctors with requests stopped there; a doctor opens their page on the same period.
 - **Journey** (`/journey?reservation=`, #4): one patient, with the journey graph at the top, the 10 steps of the SME's OR flow (#7) and the steps after surgery, and the pre-op vs post-op comparison.
+- **Emergency** (`/er-board`, `/er-journey?visit=`, `/er-kpi`): the ER module, see below.
 
 ### Period and doctor in the header
 
@@ -128,8 +129,44 @@ Settings, under `Dashboard:Management`: `CacheMinutes` (10; a period is read fro
 `MinimumCases` (10; with fewer, a tile shows the numbers instead of a percentage) and `Targets` (none; by KPI id, for example
 `"Targets": { "cancelled": 5, "wait": 14 }`, drawn on that KPI's graph).
 
+### Emergency (ER)
+
+From the ER door to the bed. The journey ends when the patient leaves the ER: **Arrived on ward**, **OR ADT** (moved to the OR, with the surgery's details and a link to the OR
+journey) or home. Nothing in the OR pages changes.
+
+- **ER Doctor Board** (`/er-board`): who is in the ER now, each with details and the journey graph (as on the OR dashboard, with times), and what they wait for, waits past target first. An admin sees the department. For an ER
+  doctor it is their Dashboard, where they land after signing in: it shows their own patients (the visit's doctor or consultant, or one assigned or referred to them, as HIS's own rule has it) and a count of the patients no doctor
+  has seen yet. It reads HIS again every `Er:RefreshSeconds` while it is on screen, once for everyone.
+  Below the live tiles, an ER doctor also has their patients who arrived in the header's period, finished visits too: Arrived, Seen, Admitted, On ward or in OR,
+  Discharged, Left unseen. A tile lists its patients, 25 a page. The period never hides who is in the ER now.
+- **ER journey** (`/er-journey?visit=`): one visit's steps with their times. A step HIS has no time for says so.
+- **ER Summary** (`/er-doctors`, admins only): each ER doctor's visits of the header's period in figures, searchable and sortable. A visit counts once, for the visit's doctor; "Patients now" opens the board on that doctor.
+- **ER Dashboard** (`/er-kpi`, admins only): totals by day of arrival, by triage level, clinic, insurer, hour and weekday. Medians, so a few very long waits do not move them.
+
+| Step | HIS |
+|---|---|
+| Arrival | `INP_ERAssessment.ArrivalTime`, else when the visit was entered |
+| Triage | first `HIS_ProgNoteTriageScore` of the visit, else the vital signs with a triage category; the level is the latest scoring's |
+| Doctor | first episode (`HIS_ProgNoteApptEpisodeMapping`) or the doctor's sign-in (`SignInTime`), whichever is first |
+| Investigations | lab orders and radiology of the patient while in the ER (HIS does not link them to the visit) |
+| Consult | `ER_ReferralDoctorDetail` |
+| Decision to admit | the admission request of the visit's appointment, else an ER or emergency request made during the visit |
+| Insurance approval, bed | `HIS_ApprovalMain`, `INP_Admission`, as on the OR pages |
+| Arrived on ward / OR ADT | `HIS_NursingTransfer` received time / `INP_OTReservation.ArrivedOn`, whichever is first; else the visit's closing time, and the page says so |
+
+Settings, under `Er` in `appsettings.json` (all have defaults): `DoctorMinutes` (arrival to doctor by triage level: 5, 15, 30, 60, 120), `TriageMinutes` (10), `ResultsMinutes` (120),
+`ConsultMinutes` (60), `BoardingMinutes` (240, decision to admit to leaving), `AmberPercent` (75), `RefreshSeconds` (60), `BoardMaxHours` (72), `ActiveStatus` (2), `CancelledStatuses` (4, 5),
+`RequestLinkHours` (4), `ReturnHours` (72), `MinimumCases` (5) and `Targets` (by KPI id).
+
+ER doctors are the HIS users with a role in `Vida:ErDoctorRoles`; with one in `Vida:DoctorRoles` too, they have both menus. A settings user (`Auth:Users`) takes `"Module": "er"` or `"both"`.
+
+**Before using real HIS:** confirm with the HIS team the visit status codes, the triage scale's level ids and which of the times above staff fill in; set `Vida:ErDoctorRoles`; and give the HIS login
+SELECT on `INP_ERAssessment`, `INP_ERDoctorAssign`, `ER_ReferralDoctorDetail`, `HIS_ProgNoteTriageScore`, `HIS_AdaptedMachesterSupport`, `HIS_ProgNoteVitalSign`,
+`HIS_ProgNoteApptEpisodeMapping` and `HIS_NursingTransfer` (`/api/health` lists what is missing).
+
 ## API
 
+- `GET /api/er/board` (`doctorId=` for one doctor's patients), `GET /api/er/patients?doctorId=&from=&to=&step=&level=&page=` (one doctor's arrivals of a period, default the last 7 days), `GET /api/er/journey?assessmentNo=`, and for admins `GET /api/er/doctors?from=&to=` (default the last 7 days) and `GET /api/er/kpi?from=&to=&level=&clinic=` (default the last 30 days, at most 184; totals only); every view is logged
 - `GET /api/management?from=&to=` (admins; default the last 30 days, at most 366 days; totals only; each view is logged); `theatre=`, `specialty=`,
   `priority=` (planned, emergency), `reason=`, `weekday=` (0 Sunday to 6 Saturday), `payer=`, `procedure=`, `surgeon=`, `anaesthesia=`, `asa=`, `insurer=`, `hour=`, `age=`, `gender=` and `step=` (the first day of a step of the graphs) filter it
 - `GET /api/doctors?from=&to=`
@@ -148,6 +185,18 @@ Journey seed details: [docs/seed-journey.md](docs/seed-journey.md).
 The app writes one log file a day, `logs/ortracker-yyyy-MM-dd.log`, and keeps 30 days. Each line has the time, level, request reference, method, path and user.
 Every server error the user sees carries a reference; search the log for it. In Docker the files are in `data/logs` on the machine (`LogFolder` in `docker-compose.yml`). On IIS they are in `logs` in the site folder.
 
+When something breaks on a hospital's server, take the day's file (the app pool needs write access to the folder, or there is none) and look for:
+
+- **The reference the user saw** (`Ref=1A2B3C4D`): every line of that request, with the user, page, role and how long it took.
+- **`HIS check`**, once after every start: the server, database and login the app reached, and each table or function the login cannot read.
+- **`HIS query … failed`**: the query's name, SQL error number, likely cause in words, the failing SQL line, the time it ran and its parameters (ids and dates), then the full error.
+- **`HIS query … was slow`**: 2 seconds or more.
+- **`ER visit … could not be worked out`**: the visit's `AssessmentNo` in HIS.
+- **`Browser error on …`**: an error in the page itself, with its stack.
+- **`Reading … again failed`**: a renewal behind a page that still shows its last answer.
+
+The app writes no patient names or passwords in these lines. They do hold patient and visit numbers, and a HIS error can quote a value, so treat the files as confidential.
+
 ## Run everything in Docker (with a dev copy of HIS)
 
 ```bash
@@ -164,6 +213,8 @@ Open http://localhost:5250 and sign in as `admin` / `123`.
 - `or-tracker`: the app.
 
 Start the data again from scratch: `docker compose down -v && docker compose up -d`.
+The ER module has its own tables and data (`dev/his-db/er_seed.py`), written around the current time: `docker compose up his-db-init` writes them again when the ER Doctor Board looks old, and adds them to a dev
+HIS made before the module (first `python3 dev/his-db/build.py --er /path/to/HISGENX_script.sql`). It touches only its own rows. Sign in as an ER doctor with 5201 / `ok`.
 After changing `dev/his-db/seed.py`, run `python3 dev/his-db/build.py --seed-only`, then `docker compose down -v && docker compose up -d` (or `./scripts/rebuild-dev-his.sh --seed-only`).
 `dev/his-db/generated/` holds the HIS vendor's schema and code: it is never committed.
 

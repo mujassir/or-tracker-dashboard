@@ -55,6 +55,8 @@ services:
       His__ProjectId: ${HIS_PROJECT_ID:-15}
       # Where the app (not the browser) signs HIS users in: the fake VIDA below by default (dev data users, password "ok"; see dev/fake-vida).
       Vida__ServerUrl: ${VIDA_SERVER_URL:-http://fake-vida:8061/api}
+      # The dev data's ER doctors (role EMERGENCY PHYSICIANS, made up). Against a real HIS, set its role ids.
+      Vida__ErDoctorRoles__0: "25"
       # Admin sign-in password: set ADMIN_PASSWORD in .env (not in git). Without it, the dev default from appsettings.json applies.
       Auth__Password: ${ADMIN_PASSWORD:-123}
       # Daily log files (ortracker-yyyy-MM-dd.log) in ./data/logs on this machine.

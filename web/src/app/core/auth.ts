@@ -12,10 +12,17 @@ import { Viewing } from './viewing';
  * doctor sees it by default and can pick any other doctor.
  */
 /** profile: the Profile page is open to them (an admin, with Auth:ProfilePage on). */
-export interface Me { userName: string; displayName: string; role: string; source: 'vida' | 'settings'; doctorId?: number | null; profile?: boolean; }
+export interface Me { userName: string; displayName: string; role: string; source: 'vida' | 'settings'; doctorId?: number | null; profile?: boolean; modules?: Module[]; }
+/** The pages a user has: surgeries ('or'), the emergency department ('er'). */
+export type Module = 'or' | 'er';
 
 /** A doctor (not an admin): sees the Doctor pages with their own data only. */
 export const isDoctor = (u: Me | null | undefined): boolean => u?.role === 'doctor';
+export const hasModule = (u: Me | null | undefined, m: Module): boolean => !!u && (u.modules ?? ['or']).includes(m);
+/** Where a doctor starts: their OR dashboard, or the ER board of a doctor with the ER pages only. */
+export const doctorHome = (u: Me | null | undefined): string => (hasModule(u, 'or') ? '/dashboard' : '/er-board');
+/** What /er-board is called: an ER doctor's own dashboard, and the department's board for an admin. A doctor with both modules has two dashboards. */
+export const erBoardName = (u: Me | null | undefined): string => (!isDoctor(u) ? 'ER Doctor Board' : hasModule(u, 'or') ? 'ER Dashboard' : 'Dashboard');
 /** tokenError: why this browser's VIDA token was refused (expired, session too old, another hospital). */
 export interface AuthStatus { user: Me | null; tokenError?: string | null; }
 /** VIDA wants a one-time code before it signs the user in. carry: what VIDA's first answer gave to send back with the code. */
@@ -172,12 +179,20 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
   );
 };
 
-/** Admin/Director pages: a doctor goes to their dashboard instead. */
+/** Pages of one module: a doctor without it goes to their own first page. */
+export const moduleGuard = (m: Module): CanActivateFn => async () => {
+  const auth = inject(Auth);
+  const router = inject(Router);
+  const s = await auth.status().catch(() => null);
+  return !s?.user || hasModule(s.user, m) ? true : router.createUrlTree([doctorHome(s.user)]);
+};
+
+/** Admin/Director pages: a doctor goes to their own first page instead. */
 export const adminGuard: CanActivateFn = async () => {
   const auth = inject(Auth);
   const router = inject(Router);
   const s = await auth.status().catch(() => null);
-  return isDoctor(s?.user) ? router.createUrlTree(['/dashboard']) : true;
+  return isDoctor(s?.user) ? router.createUrlTree([doctorHome(s?.user)]) : true;
 };
 
 /** The Profile page: admins only, and only when the server's Auth:ProfilePage is on. */

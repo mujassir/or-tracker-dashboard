@@ -40,10 +40,10 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
         int? timeoutSeconds = null, [CallerMemberName] string query = "")
     {
         EnsureConfigured();
+        var watch = System.Diagnostics.Stopwatch.StartNew(); // the connection's time too
         try
         {
             await using var cn = new SqlConnection(ConnectionString);
-            var watch = System.Diagnostics.Stopwatch.StartNew();
             var rows = (await cn.QueryAsync<T>(new CommandDefinition(sql, param, commandType: type, commandTimeout: timeoutSeconds ?? _o.CommandTimeoutSeconds, cancellationToken: ct))).AsList();
             // Timing of every HIS query, so the log shows which one is slow on a given hospital's database.
             var ms = watch.ElapsedMilliseconds;
@@ -56,8 +56,8 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
         catch (SqlException e) when (!ct.IsCancellationRequested)
         {
             // Which server and database the connection string names: error 208 (invalid object name) usually means the wrong one.
-            log.LogError(e, "HIS query {Query} failed: SQL error {SqlNumber} on {HisServer}/{HisDatabase}, {Parameters}",
-                query, e.Number, Target.Server, Target.Database, Describe(param));
+            log.LogError(e, "HIS query {Query} failed after {Elapsed} ms: SQL error {SqlNumber} on {HisServer}/{HisDatabase}; {SqlDetail}; {Parameters}",
+                query, watch.ElapsedMilliseconds, e.Number, Target.Server, Target.Database, SqlErrors.Describe(e, sql), Describe(param));
             // -2: the query ran past the command timeout. Not a reachability or access problem, so say so.
             if (e.Number == -2)
                 throw AppError.HisUnavailable("HIS took too long to answer. Try a shorter period, or try again in a moment.");
@@ -66,6 +66,12 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
         catch (Exception e) when (e is DataException or InvalidCastException or FormatException)
         {
             throw new InvalidOperationException($"HIS query {query} returned data the app could not read ({Describe(param)}).", e);
+        }
+        catch (Exception e) when (e is not SqlException and not OperationCanceledException)
+        {
+            // Such as no free connection in the pool, or a connection string that cannot be read: without this the log would not name the query.
+            log.LogError(e, "HIS query {Query} failed after {Elapsed} ms on {HisServer}/{HisDatabase}; {Parameters}", query, watch.ElapsedMilliseconds, Target.Server, Target.Database, Describe(param));
+            throw;
         }
     }
 
@@ -113,7 +119,7 @@ public sealed class HisDb(IConfiguration config, IOptions<HisOptions> options, I
         }
         catch (Exception e) when (e is SqlException or InvalidOperationException or ArgumentException)
         {
-            log.LogWarning(e, "HIS check failed on {HisServer}/{HisDatabase}", Target.Server, Target.Database);
+            log.LogWarning(e, "HIS check failed on {HisServer}/{HisDatabase}: {SqlHint}", Target.Server, Target.Database, e is SqlException q ? $"SQL error {q.Number}, {SqlErrors.Hint(q.Number)}" : "the connection could not be set up");
             return new HisConnectionCheck { Error = $"HIS is not reachable ({Target.Server}/{Target.Database})." };
         }
     }

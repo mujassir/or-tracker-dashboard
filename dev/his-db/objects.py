@@ -72,3 +72,10 @@ TABLES = [
     "INP_DischargeSummary", "INP_DischargeDiagnosis", "INP_DischargeMedicine", "INP_DischargePlanning", "INP_NursesDischarge",
     "HIS_ICD10_AM_DISEASE",
 ]
+
+# The ER module's tables, apart from the rest: they go in their own scripts (50-er-schema.sql, 60-er-seed.sql), which are also added to
+# a dev database made before the ER module.
+ER_TABLES = [
+    "INP_ERAssessment", "INP_ERDoctorAssign", "ER_ReferralDoctorDetail", "HIS_ProgNoteTriageScore", "HIS_AdaptedMachesterSupport",
+    "HIS_ProgNoteApptEpisodeMapping", "HIS_NursingTransfer",
+]

@@ -2,7 +2,7 @@ import { afterNextRender, Component, computed, DestroyRef, effect, ElementRef, i
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
-import { Auth, isDoctor } from '../core/auth';
+import { Auth, doctorHome, erBoardName, hasModule, isDoctor, Module } from '../core/auth';
 import { Period } from '../core/period';
 import { Preload } from '../core/preload';
 import { Theme } from '../core/theme';
@@ -10,12 +10,14 @@ import { Viewing } from '../core/viewing';
 import { Icon } from '../shared/icon';
 
 interface NavItem { path: string; label: string; icon: string; }
-interface NavGroup { label: string; items: NavItem[]; }
+interface NavGroup { label: string; module: Module; items: NavItem[]; }
+
+const ER_BOARD: NavItem = { path: '/er-board', label: 'ER Doctor Board', icon: 'er-dashboard' };
 
 /** Admin/Director: every doctor (their surgeries, their missed opportunities). Doctor: the pages of the doctor being viewed. */
 const NAV: NavGroup[] = [
   {
-    label: 'Admin/Director', items: [
+    label: 'Admin/Director', module: 'or', items: [
       { path: '/management', label: 'KPI Dashboard', icon: 'profitability' },
       { path: '/doctors', label: 'Surgeries', icon: 'doctors' },
       { path: '/or-book', label: 'OR Book', icon: 'calendar' },
@@ -23,13 +25,14 @@ const NAV: NavGroup[] = [
     ],
   },
   {
-    label: 'Doctor', items: [
+    label: 'Doctor', module: 'or', items: [
       { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
       { path: '/doctor-or-book', label: 'OR Book', icon: 'calendar' },
       { path: '/missed', label: 'Missed opportunities', icon: 'eye-off' },
       { path: '/patients', label: 'Patients', icon: 'list' },
     ],
   },
+  { label: 'Emergency', module: 'er', items: [{ path: '/er-kpi', label: 'ER Dashboard', icon: 'profitability' }, { path: '/er-doctors', label: 'ER Summary', icon: 'doctors' }, ER_BOARD] },
 ];
 
 /** The app frame: menu on the left, and a "viewing as" banner when the admin has picked a doctor. */
@@ -42,7 +45,7 @@ const NAV: NavGroup[] = [
     <div class="layout" [class.open]="menuOpen()" [class.rail]="rail()">
       <nav class="side" aria-label="Menu">
         <div class="brand-row">
-          <a class="brand" [routerLink]="doctor() ? '/dashboard' : '/doctors'" [attr.title]="rail() ? 'OR Tracker' : null">
+          <a class="brand" [routerLink]="doctor() ? home() : '/doctors'" [attr.title]="rail() ? 'OR Tracker' : null">
             <span class="mark" aria-hidden="true"><v-icon name="or-dashboard" [size]="18" [stroke]="2" /></span>
             <span class="word">OR Tracker<small>Patient journey</small></span>
           </a>
@@ -225,7 +228,10 @@ export class Shell {
   self = computed(() => !!this.auth.user()?.doctorId && this.viewing.doctor()?.doctorId === this.auth.user()?.doctorId);
   /** A doctor's menu: the Doctor pages only. */
   doctor = computed(() => isDoctor(this.auth.user()));
-  nav = computed(() => this.doctor() ? NAV.filter(g => g !== NAV[0]) : NAV);
+  home = computed(() => doctorHome(this.auth.user()));
+  nav = computed(() => this.doctor() ? [NAV[1], this.erDoctor()].filter(g => hasModule(this.auth.user(), g.module)) : NAV);
+  /** An ER doctor's menu: their dashboard, as the OR doctors' (beside it for a doctor with both). */
+  private erDoctor = (): NavGroup => ({ label: hasModule(this.auth.user(), 'or') ? 'Emergency' : 'Doctor', module: 'er', items: [{ path: '/er-board', label: erBoardName(this.auth.user()), icon: 'dashboard' }] });
   private ctx = viewChild<ElementRef<HTMLElement>>('ctx');
 
   constructor() {
@@ -245,16 +251,16 @@ export class Shell {
   private destroyRef = inject(DestroyRef);
   initials = computed(() => (this.auth.user()?.displayName ?? '?').split(' ').map(p => p[0]).slice(0, 2).join('').toUpperCase());
 
-  /** The period applies to the Doctors, Dashboard and Patients screens; a journey is one patient's whole story. */
+  /** The period applies to the Doctors, Dashboard, Patients and ER Summary screens; a journey is one patient's whole story. */
   private url = toSignal(this.router.events.pipe(filter(e => e instanceof NavigationEnd), map(() => this.router.url)), { initialValue: this.router.url });
-  showPeriod = computed(() => /^\/(doctors|dashboard|patients)(\/|\?|$)/.test(this.url()));
+  showPeriod = computed(() => (this.doctor() && /^\/er-board(\/|\?|$)/.test(this.url())) || /^\/(doctors|dashboard|patients|er-doctors)(\/|\?|$)/.test(this.url()));
   /** An Admin/Director page (every doctor, not the one viewed): the menu's first group. */
   adminPage = computed(() => {
     const path = this.url().split(/[?#]/)[0];
     return NAV[0].items.some(i => path === i.path || path.startsWith(i.path + '/'));
   });
-  /** Pages without the doctor bar (viewing as, switch, stop): the Admin/Director pages and Profile. */
-  noDoctorBar = computed(() => this.adminPage() || /^\/profile(\/|\?|#|$)/.test(this.url()));
+  /** Pages without the doctor bar (viewing as, switch, stop): the Admin/Director pages, the ER's and Profile. */
+  noDoctorBar = computed(() => this.adminPage() || /^\/(profile|er-board|er-doctors|er-journey|er-kpi)(\/|\?|#|$)/.test(this.url()));
   periodError = signal<string | null>(null);
   private clearError = effect(() => { this.url(); untracked(() => this.periodError.set(null)); });
 

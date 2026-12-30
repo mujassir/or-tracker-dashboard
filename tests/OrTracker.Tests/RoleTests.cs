@@ -27,9 +27,11 @@ public sealed class RoleTests(RoleTests.App app) : IClassFixture<RoleTests.App>
             [6002] = [new("hospital", 15, 4, "OR NURSE")],
             [5004] = [new("hospital", 15, 23, "DOCTORS")],
             [5005] = [new("hospital", 15, 23, "DOCTORS")],
+            [5201] = [new("hospital", 15, 25, "EMERGENCY PHYSICIANS")],
+            [5202] = [new("hospital", 15, 25, "EMERGENCY PHYSICIANS"), new("hospital", 15, 23, "DOCTORS")],
         };
         /// <summary>HIS_Doctor.MemberID links: member 5001 is doctor 1101, 5002 is 1102; 5004 is a doctor role with no link.</summary>
-        public Dictionary<int, int> Doctors { get; } = new() { [5001] = 1101, [5002] = 1102 };
+        public Dictionary<int, int> Doctors { get; } = new() { [5001] = 1101, [5002] = 1102, [5201] = 1201, [5202] = 1202 };
         public int Reads;
 
         public Task<HisRoleRead> ReadAsync(int memberId, CancellationToken ct)
@@ -55,6 +57,7 @@ public sealed class RoleTests(RoleTests.App app) : IClassFixture<RoleTests.App>
             .UseSetting("Vida:EnforceRoles", "true")
             .UseSetting("Vida:AdminRoles:0", "99999").UseSetting("Vida:AdminRoles:1", "100076")
             .UseSetting("Vida:DoctorRoles:0", "23").UseSetting("Vida:DoctorRoles:1", "24")
+            .UseSetting("Vida:ErDoctorRoles:0", "25")
             .UseSetting("Auth:Users:0:UserName", "test.admin").UseSetting("Auth:Users:0:Password", "a-pass").UseSetting("Auth:Users:0:Role", "admin").UseSetting("Auth:Users:0:DoctorId", "1102")
             .UseSetting("Auth:Users:1:UserName", "test.doctor").UseSetting("Auth:Users:1:Password", "d-pass").UseSetting("Auth:Users:1:Role", "doctor")
             .UseSetting("Auth:Users:1:DisplayName", "Test Doctor").UseSetting("Auth:Users:1:DoctorId", "1101")
@@ -72,6 +75,31 @@ public sealed class RoleTests(RoleTests.App app) : IClassFixture<RoleTests.App>
 
     private async Task<HttpResponseMessage> Session(int member) =>
         await VidaAuthTests.WithToken(app, VidaAuthTests.Token(id: member.ToString(), group: "010266", facility: "15")).PostAsync("/api/auth/session", null);
+
+    /// <summary>What a request got past the role check with: HIS is not reachable here, so 503 means it was let in.</summary>
+    [Theory]
+    [InlineData(5201, "er", true, false)]     // an ER doctor
+    [InlineData(5001, "or", false, true)]     // an OR doctor
+    [InlineData(5202, "or,er", true, true)]   // both
+    [InlineData(7001, "or,er", true, true)]   // an admin
+    public async Task Doctors_have_the_pages_of_their_module_only(int member, string modules, bool er, bool or)
+    {
+        var me = await (await Session(member)).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(modules, string.Join(",", me.GetProperty("modules").EnumerateArray().Select(m => m.GetString())));
+        async Task<bool> In(string path)
+        {
+            var res = await VidaAuthTests.WithToken(app, VidaAuthTests.Token(id: member.ToString(), group: "010266", facility: "15")).GetAsync(path);
+            Assert.True(res.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable, $"{path}: {res.StatusCode}");
+            return res.StatusCode != HttpStatusCode.Forbidden;
+        }
+        Assert.Equal(er, await In("/api/er/board" + (member == 7001 ? "?doctorId=1201" : "")));
+        Assert.Equal(er, await In("/api/er/patients" + (member == 7001 ? "?doctorId=1201" : "")));
+        if (member != 7001) Assert.False(await In("/api/er/patients?doctorId=1203"));
+        Assert.Equal(or, await In("/api/dashboard" + (member == 7001 ? "?doctorId=1101" : "")));
+        Assert.Equal(member == 7001, await In("/api/er/kpi"));
+        Assert.Equal(member == 7001, await In("/api/er/doctors"));
+        if (member != 7001) Assert.False(await In("/api/er/board?doctorId=1203")); // another doctor's
+    }
 
     [Theory]
     [InlineData(7001, "admin")]   // ADMINISTRATORS in this hospital
