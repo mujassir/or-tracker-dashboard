@@ -6,63 +6,67 @@ import { ErKpi, ErKpiGroup, ErKpiId, ErKpiView } from '../core/er-models';
 import { PageCache } from '../core/page-cache';
 import { DateRange, Period } from '../core/period';
 import { BarItem, BarList } from '../shared/bar-list';
+import { ER_MAX_DAYS, presetOf, PRESETS, rangeError } from '../shared/period-picker';
 import { fmtDate, fmtMinutes, fmtTime, iso } from '../shared/format';
+import { FewCases } from '../shared/few-cases';
+import { LoadingBox } from '../shared/loading-box';
 import { TimeChart, TimePoint } from '../shared/time-chart';
 
 interface Picks { level: number | null; clinic: number | null; }
 interface Kept { range: DateRange; picks: Picks; }
-const DAY = 86_400_000, MAX_DAYS = 184;
+const DAY = 86_400_000;
 
 /** ER Dashboard (/er-kpi): the emergency department in totals, for admins. A bar of a triage level or a clinic filters everything else, and again takes it back. */
 @Component({
   selector: 'v-er-kpi',
-  imports: [TimeChart, BarList],
+  imports: [TimeChart, BarList, LoadingBox, FewCases],
   template: `
-    <div class="head">
-      <div><h1>ER Dashboard</h1><p class="muted">From the ER door to the bed, by day of arrival. Select a triage level or a clinic to filter the figures.</p></div>
-      <div class="tabs" role="group" aria-label="Period">
-        @for (p of presets; track p.days) { <button type="button" [class.active]="preset() === p.days" [attr.aria-pressed]="preset() === p.days" (click)="setRange(last(p.days))">{{ p.label }}</button> }
+    @if (busy()) { <v-loading-box /> }
+    <h1>ER Dashboard</h1>
+    <p class="muted sub">From the ER door to the bed, by day of arrival. Select a figure to see its graph, or a triage level or clinic to filter.</p>
+    <div class="top-row">
+      <div class="set" role="group" aria-label="Filters">
+        <label>Triage
+          <select (change)="update({ level: num($any($event.target).value) })">
+            <option value="" [selected]="picks().level === null">All levels</option>
+            @for (l of [1, 2, 3, 4, 5]; track l) { <option [value]="l" [selected]="picks().level === l">Level {{ l }}</option> }
+          </select></label>
+        <label>Admitted to
+          <select class="wide" (change)="update({ clinic: num($any($event.target).value) })">
+            <option value="" [selected]="picks().clinic === null">Any clinic</option>
+            @for (o of data()?.clinicOptions ?? []; track o.id) { <option [value]="o.id" [selected]="picks().clinic === o.id">{{ o.name }}</option> }
+          </select></label>
       </div>
-    </div>
-    <div class="filters" role="group" aria-label="Filters">
-      <label class="field">Triage level
-        <select (change)="update({ level: num($any($event.target).value) })">
-          <option value="" [selected]="picks().level === null">All levels</option>
-          @for (l of [1, 2, 3, 4, 5]; track l) { <option [value]="l" [selected]="picks().level === l">Level {{ l }}</option> }
-        </select></label>
-      <label class="field">Admitted to
-        <select (change)="update({ clinic: num($any($event.target).value) })">
-          <option value="" [selected]="picks().clinic === null">Any clinic, or not admitted</option>
-          @for (o of data()?.clinicOptions ?? []; track o.id) { <option [value]="o.id" [selected]="picks().clinic === o.id">{{ o.name }}</option> }
-        </select></label>
-      <div class="dates" role="group" aria-label="Dates of the period">
-        <label class="field">From <input #f type="date" [value]="range().from" (change)="typed(f.value, t.value)" /></label>
-        <label class="field">To <input #t type="date" [value]="range().to" (change)="typed(f.value, t.value)" /></label>
+      <div class="set right">
+        <div class="tabs" role="group" aria-label="Period">
+          @for (p of presets; track p.days) { <button type="button" [class.active]="preset() === p.days" [attr.aria-pressed]="preset() === p.days" (click)="setRange(last(p.days))">{{ p.label }}</button> }
+        </div>
+        <div class="set" role="group" aria-label="Dates of the period">
+          <label>From <input #f type="date" [value]="range().from" (change)="typed(f.value, t.value)" /></label>
+          <label>To <input #t type="date" [value]="range().to" (change)="typed(f.value, t.value)" /></label>
+        </div>
       </div>
     </div>
     @if (rangeError()) { <p class="notice bad" role="alert">{{ rangeError() }}</p> }
     @if (error()) { <p class="notice bad" role="alert">{{ error() }} <button type="button" class="btn" (click)="load()">Try again</button></p> }
-    @if (busy() && !data()) { <p class="card muted" role="status"><span class="v-spin" aria-hidden="true"></span> Loading from HIS…</p> }
 
     @if (data(); as d) {
-      <p class="faint small" role="status">{{ span(d.from, d.to) }} · read from HIS at {{ time(d.generatedAt) }}{{ busy() ? ' · loading…' : '' }}</p>
+      <p class="info faint small" role="status"><span>{{ span(d.from, d.to) }}</span><span>Read from HIS at {{ time(d.generatedAt) }}</span></p>
       <div [class.stale]="busy()" [attr.aria-busy]="busy()">
         <div class="tiles">
           @for (t of tiles(); track t.id) {
-            <section class="tile" [title]="t.hint"><h2>{{ t.label }}</h2><p class="v">{{ t.value }}</p><p class="d">{{ t.detail }}</p>
+            <section class="tile" [title]="t.hint"><h2><button type="button" (click)="goTo(t.id)">{{ t.label }}</button></h2><p class="v">{{ t.value }}@if (t.few) { <v-few-cases [cases]="t.cases" [min]="d.settings.minimumCases" [percent]="t.percent" /> }</p><p class="d">{{ t.detail }}</p>
               @if (t.change) { <p class="d" [class.good]="t.good === true" [class.bad]="t.good === false">{{ t.change }}</p> }
               @if (t.target) { <p class="d">{{ t.target }}</p> }
               @if (t.note) { <p class="d faint">{{ t.note }}</p> }</section>
           }
         </div>
         <div class="charts">
-          <section class="card"><h2>Arrivals</h2><v-time-chart kind="columns" label="Arrivals over time" [points]="series('arrivals')" [atLeast]="4" /></section>
-          <section class="card"><h2>Seen within target <span class="faint">of the triage level</span></h2>
-            <v-time-chart label="Seen within target" unit="%" [points]="series('seen-in-target')" [atLeast]="100" [max]="100" [target]="d.settings.targets['seen-in-target'] ?? null" /></section>
-          <section class="card"><h2>Decision to leaving the ER <span class="faint">admitted patients, median minutes</span></h2>
-            <v-time-chart label="Decision to leaving the ER" [points]="series('boarding')" [atLeast]="60" [target]="d.settings.targets['boarding'] ?? null" /></section>
-          <section class="card"><h2>Arrival to doctor <span class="faint">median minutes</span></h2>
-            <v-time-chart label="Arrival to doctor" [points]="series('doctor-time')" [atLeast]="30" [target]="d.settings.targets['doctor-time'] ?? null" /></section>
+          <!-- One graph for each tile, in the tiles' order: a tile leads to its own. -->
+          @for (g of graphs(); track g.id) {
+            <section class="card" [id]="'er-kpi-' + g.id" tabindex="-1"><h2>{{ g.title }} @if (g.sub) { <span class="faint">{{ g.sub }}</span> }</h2>
+              <v-time-chart [kind]="g.kind" [label]="g.title" [unit]="g.unit" [points]="g.points" [atLeast]="g.atLeast" [max]="g.max" [target]="g.target" /></section>
+          }
           <section class="card"><h2>Arrivals by hour</h2><v-time-chart kind="columns" label="Arrivals by hour" [points]="hours()" [atLeast]="4" /></section>
           <section class="card"><h2>Arrival to doctor by hour <span class="faint">median minutes</span></h2><v-time-chart label="Arrival to doctor by hour of arrival" [points]="hours('doctor-time')" [atLeast]="30" /></section>
           <section class="card"><h2>Arrivals by triage level</h2><v-bar-list label="Arrivals by triage level" [items]="bars(d.levels, 'arrivals')" [selected]="str(picks().level)" (pick)="pickLevel($event)" /></section>
@@ -86,14 +90,22 @@ const DAY = 86_400_000, MAX_DAYS = 184;
     }
   `,
   styles: `
-    :host { display: block; } .small { font-size: 12.5px; } .foot { margin-top: 10px; }
-    .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: flex-end; margin-bottom: 12px; }
-    .head > div:first-child { flex: 1 1 260px; } .head .tabs { margin: 0 0 0 auto; flex: none; }
-    .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin-bottom: 10px; } .filters select { max-width: 230px; }
-    .dates { display: flex; gap: 10px 14px; margin-left: auto; }
+    :host { display: block; min-height: 75vh; } .small { font-size: 12.5px; } .foot { margin-top: 10px; }
+    .sub { margin: 4px 0 16px; }
+    .top-row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .set { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; } .set .tabs { margin: 0; flex: none; }
+    .set label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 550; color: var(--text-2); white-space: nowrap; } .set select { width: 122px; } .set select.wide { width: 136px; }
+    .set.right { margin-left: auto; justify-content: flex-end; }
+    @media (max-width: 640px) { .set:first-child, .set:first-child label { width: 100%; } .set:first-child label { justify-content: space-between; } .set select, .set select.wide { width: 65%; } .set.right { margin-left: 0; justify-content: flex-start; } }
+    .info { display: flex; flex-wrap: wrap; gap: 2px 16px; justify-content: space-between; margin: 0 0 8px; }
     .stale { opacity: .6; }
     .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .tile { padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); }
+    /* The whole tile is its title's button. */
+    .tile { position: relative; transition: border-color var(--fast); } .tile:hover { border-color: var(--accent); }
+    .tile h2 button { all: unset; cursor: pointer; } .tile h2 button::after { content: ''; position: absolute; inset: 0; border-radius: var(--radius); }
+    .tile h2 button:focus-visible::after { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .charts .card:focus { outline: none; }
     .tile h2 { font-size: 13px; margin: 0; color: var(--text-2); font-weight: 600; } .tile .v { font-size: 26px; line-height: 1.3; font-weight: 700; letter-spacing: -.02em; margin: 2px 0; }
     .tile .d { font-size: 12.5px; margin: 0; color: var(--text-2); } .tile .d.good { color: var(--good); } .tile .d.bad { color: var(--bad); } .tile .d.faint { color: var(--text-3); }
     .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
@@ -105,7 +117,7 @@ export class ErKpiPage {
   private cache = inject(PageCache);
   private seq = 0;
 
-  readonly presets = [{ days: 7, label: '7 days' }, { days: 30, label: '30 days' }, { days: 90, label: '3 months' }, { days: 182, label: '6 months' }];
+  readonly presets = PRESETS;
   readonly last = (n: number) => Period.lastDays(n);
   readonly num = (v: string) => (v === '' ? null : Number(v));
   readonly str = (n: number | null) => (n === null ? null : String(n));
@@ -125,10 +137,10 @@ export class ErKpiPage {
     void this.load();
   }
 
-  preset = computed(() => this.presets.find(p => { const r = Period.lastDays(p.days), c = this.range(); return r.from === c.from && r.to === c.to; })?.days ?? null);
+  preset = computed(() => presetOf(this.range()));
   setRange(r: DateRange): void { this.rangeError.set(null); this.range.set(r); this.update({}); }
   typed(from: string, to: string): void {
-    const e = !from || !to ? 'Pick both a start and an end date.' : from > to ? 'The start date is after the end date.' : this.days({ from, to }) > MAX_DAYS ? `Pick a period of ${MAX_DAYS} days at most.` : null;
+    const e = rangeError(from, to, ER_MAX_DAYS);
     if (e) this.rangeError.set(e); else this.setRange({ from, to });
   }
   update(p: Partial<Picks>): void {
@@ -190,6 +202,7 @@ export class ErKpiPage {
       const compare = !few && k.value !== null && !!b && b.value !== null && (k.unit === 'count' || b.cases >= min) && !(k.id === 'returns' && k.pending);
       const diff = compare ? Math.round((k.value! - b!.value!) * 10) / 10 : 0;
       return {
+        few: few && k.cases > 0, cases: k.cases, percent: k.unit === 'percent',
         id: k.id, label: t.label, hint: t.hint, value: k.unit === 'count' || !few ? this.show(k) : k.cases === 0 ? '—' : k.unit === 'percent' ? `${k.count} of ${k.cases}` : 'Few cases',
         detail: k.unit === 'count' ? t.of : k.cases === 0 ? 'Not recorded in HIS' : few ? `fewer than ${min} cases` : k.unit === 'percent' ? `${k.count} of ${k.cases} ${t.of}` : `median of ${k.cases} ${t.of}`,
         change: !compare ? '' : diff === 0 ? 'Same as previous period' : `${diff > 0 ? '▲' : '▼'} ${k.unit === 'minutes' ? fmtMinutes(diff) : k.unit === 'percent' ? `${Math.abs(diff)} points` : Math.abs(diff)} on previous period`,
@@ -199,6 +212,35 @@ export class ErKpiPage {
       };
     });
   });
+
+  /** Each KPI over time. The scale's top is at least atLeast, so small numbers do not look large. */
+  graphs = computed(() => {
+    const d = this.data();
+    if (!d) return [];
+    const shape: Record<ErKpiId, { sub: string; atLeast: number }> = {
+      arrivals: { sub: '', atLeast: 4 }, admitted: { sub: 'of finished visits', atLeast: 40 }, 'triage-time': { sub: 'median minutes', atLeast: 15 }, 'doctor-time': { sub: 'median minutes', atLeast: 30 },
+      'seen-in-target': { sub: 'of the triage level', atLeast: 100 }, boarding: { sub: 'admitted patients, median minutes', atLeast: 60 }, 'stay-admitted': { sub: 'median minutes', atLeast: 60 },
+      'stay-home': { sub: 'median minutes', atLeast: 60 }, unseen: { sub: 'of finished visits', atLeast: 10 }, returns: { sub: 'patients not admitted', atLeast: 20 },
+      'consult-time': { sub: 'median minutes', atLeast: 30 }, 'approval-time': { sub: 'median minutes', atLeast: 30 },
+    };
+    return this.tiles().map(t => {
+      const unit = d.kpis.find(k => k.id === t.id)!.unit;
+      return { id: t.id, title: t.label, ...shape[t.id], kind: unit === 'count' ? 'columns' as const : 'line' as const, unit: unit === 'percent' ? '%' : '', max: unit === 'percent' ? 100 : null,
+        target: d.settings.targets[t.id] ?? null, points: this.series(t.id) };
+    });
+  });
+
+  /** A tile was picked: its graph comes into view and lights up. */
+  goTo(id: ErKpiId): void {
+    const card = document.getElementById(`er-kpi-${id}`);
+    if (!card) return;
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    card.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'center' });
+    card.focus({ preventScroll: true });
+    const css = getComputedStyle(card), on = { boxShadow: `0 0 0 3px ${css.getPropertyValue('--accent')}`, backgroundColor: css.getPropertyValue('--accent-soft') };
+    // Long enough to still be seen when the scroll has come from the top of the page.
+    card.animate([on, { ...on, offset: .6 }, { boxShadow: css.boxShadow, backgroundColor: css.backgroundColor }], { duration: 2600, easing: 'ease-out' });
+  }
 
   private kpi(g: { kpis: ErKpi[] }, id: ErKpiId): ErKpi | undefined { return g.kpis.find(k => k.id === id); }
   private show(k: ErKpi): string { return k.value === null ? '—' : k.unit === 'percent' ? `${k.value}%` : k.unit === 'minutes' ? fmtMinutes(k.value) : String(k.value); }

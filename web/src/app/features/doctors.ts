@@ -8,6 +8,7 @@ import { DoctorList, DoctorRow } from '../core/models';
 import { PageCache } from '../core/page-cache';
 import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
+import { PeriodPicker } from '../shared/period-picker';
 
 type SortKey = 'doctorName' | 'specialty' | 'clinic' | 'admissionRequests' | 'requested' | 'admitted' | 'cancelled' | 'emergency' | 'upcomingOperations';
 /** What the page showed, to come back to it. */
@@ -16,26 +17,22 @@ interface DoctorsView { query: string; applied: string; sort: { key: SortKey; de
 /** Issue #2: every doctor with surgical patients in the period, counted as the Patients list counts them. Pick one to view the app as that doctor. */
 @Component({
   selector: 'v-doctors',
-  imports: [FormsModule],
+  imports: [FormsModule, PeriodPicker],
   template: `
-    <div class="head">
-      <div>
-        <h1>Doctors</h1>
-        <p class="muted">Doctors with surgeries in the period, counted as their Patients list counts them: by surgery date, for any part in the case (surgeon, OR team, requesting or admitting doctor). Medical admissions are not counted. Pick a doctor to see the OR Tracker as they would.</p>
-      </div>
+    <h1>Doctors</h1>
+    <p class="muted sub">Doctors with surgeries in the period, counted as their Patients list counts them: by surgery date, for any part in the case (surgeon, OR team, requesting or admitting doctor). Medical admissions are not counted. Pick a doctor to see the OR Tracker as they would.</p>
+    <div class="top-row">
+      <input type="search" name="q" aria-label="Search doctor, specialty or clinic" [value]="query()" (input)="search($any($event.target).value)" placeholder="Doctor, specialty or clinic" />
+      <v-period-picker />
     </div>
-
-    <form class="card filters" (submit)="$event.preventDefault()">
-      <label class="field grow">Search <input type="search" name="q" [ngModel]="query()" (ngModelChange)="search($event)" placeholder="Doctor, specialty or clinic" /></label>
-      @if (busy()) { <span class="faint" role="status">Loading…</span> }
-    </form>
 
     @if (error()) { <p class="notice bad" role="alert">{{ error() }}</p> }
 
+    @if (busy() && !data()) { <p class="card muted" role="status"><span class="v-spin" aria-hidden="true"></span> Loading from HIS…</p> }
     @if (data(); as d) {
-      <p class="faint">
+      <p class="faint" role="status">
         @if (d.total) { {{ first() }}–{{ last() }} of {{ d.total }} doctors } @else { No doctors }
-        @if (applied()) { matching “{{ applied() }}” } · {{ d.from }} to {{ d.to }}
+        @if (applied()) { matching “{{ applied() }}” } · {{ d.from }} to {{ d.to }}{{ busy() ? ' · loading…' : '' }}
       </p>
       <div class="table-wrap">
         <table class="data">
@@ -94,10 +91,9 @@ interface DoctorsView { query: string; applied: string; sort: { key: SortKey; de
     }
   `,
   styles: `
-    .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
-    h1 { margin: 0 0 4px; }
-    .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 16px; }
-    .filters .grow { flex: 1; min-width: 200px; }
+    h1 { margin: 0; } .sub { margin: 4px 0 16px; }
+    .top-row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; margin-bottom: 12px; } .top-row > input { width: 240px; max-width: 100%; }
+    @media (max-width: 640px) { .top-row > input { width: 100%; } }
     tr.selected td { background: var(--accent-soft); }
     td.doc { white-space: nowrap; }
     /* Ten columns fit the content area: the count headings wrap onto two short lines instead of widening the table. */

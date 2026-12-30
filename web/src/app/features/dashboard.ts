@@ -10,6 +10,7 @@ import { DashboardHeader, JourneyMilestone, JourneyPhase, MissedOpportunities, P
 import { Period } from '../core/period';
 import { Viewing } from '../core/viewing';
 import { fmtDate, fmtTime } from '../shared/format';
+import { PeriodPicker } from '../shared/period-picker';
 import { StageStrip } from '../shared/stage-strip';
 
 /** One part of the dashboard, read from HIS on its own request so a slow query holds up only its own section. */
@@ -53,12 +54,13 @@ type SectionKey = 'patients';
  */
 @Component({
   selector: 'v-dashboard',
-  imports: [RouterLink, NgTemplateOutlet, StageStrip],
+  imports: [RouterLink, NgTemplateOutlet, StageStrip, PeriodPicker],
   template: `
     <div class="head">
       <div>
         <h1>Dashboard</h1>
       </div>
+      @if (viewing.doctor()) { <v-period-picker /> }
     </div>
 
     @if (!viewing.doctor()) {
@@ -223,7 +225,7 @@ type SectionKey = 'patients';
     .mc-bad { color: var(--bad); font-weight: 600; }
     .mc-go { font-weight: 600; color: var(--accent-strong); white-space: nowrap; }
     h1 { margin: 0 0 4px; }
-    .head { margin-bottom: 16px; }
+    .head { display: flex; flex-wrap: wrap; gap: 10px 16px; justify-content: space-between; align-items: center; margin-bottom: 16px; }
     .small { font-size: 12.5px; }
     .counts { margin-bottom: 16px; }
     button.tile { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; min-width: 0;
@@ -400,7 +402,7 @@ export class DashboardPage {
       const view = { filter: this.filter(), part: this.part(), page: this.page() };
       untracked(() => { if (this.viewing.doctor()) this.cache.view = { scope: this.scope(), ...view }; });
     });
-    // When the period in the header changes, the header and the tiles load again (the first run is the load above).
+    // When the period changes, the header and the tiles load again (the first run is the load above).
     let first = true;
     effect(() => {
       this.period.range();

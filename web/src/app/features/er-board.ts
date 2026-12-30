@@ -6,12 +6,14 @@ import { Auth, erBoardName, isDoctor, toApiError } from '../core/auth';
 import { ErBoard, ErPatient, ErPeriodPatients, ErPeriodStep, ErStep, ErWaitId } from '../core/er-models';
 import { PageCache } from '../core/page-cache';
 import { Period } from '../core/period';
+import { LoadingBox } from '../shared/loading-box';
+import { ER_MAX_DAYS, PeriodPicker } from '../shared/period-picker';
 import { fmtDate, fmtDateTime, fmtMinutes, fmtTime } from '../shared/format';
 import { injectOpenOrJourney } from '../shared/or-journey';
 import { StageStrip, StripStage } from '../shared/stage-strip';
 
-type Group = 'unseen' | 'tests' | 'consult' | 'decision' | 'boarding';
-/** step: an ER doctor's tile of the period, instead of the patients in the ER now. */
+type Group = 'or' | 'unseen' | 'tests' | 'consult' | 'decision' | 'boarding';
+/** step: the view By period, on this tile; without it, the view Now. */
 interface Kept { group: Group | null; doctor: number | null; level: number | null; step?: ErPeriodStep | null; page?: number; }
 interface Tile { id: Group; label: string; count: number; detail: string; late: string; }
 
@@ -21,6 +23,7 @@ const GROUPS: { id: Group; label: string; waits: ErWaitId[] }[] = [
   { id: 'consult', label: 'Waiting for a consult', waits: ['consult'] },
   { id: 'decision', label: 'Waiting for a decision', waits: ['decision'] },
   { id: 'boarding', label: 'Admitted, still in the ER', waits: ['boarding'] },
+  { id: 'or', label: 'OR ADT', waits: [] }, // a surgery is booked, whatever they wait for
 ];
 const STATUS: Record<ErStep['status'], string> = { done: 'Done', now: 'Waiting', pending: 'To come', missing: 'Not recorded in HIS', none: 'Not needed' };
 /** Names that fit under a dot; the others use the step's label. */
@@ -28,28 +31,38 @@ const SHORT: Partial<Record<ErStep['id'], string>> = { tests: 'Tests', decision:
 
 /**
  * ER Doctor Board (/er-board), the start page and Dashboard of an ER doctor: who is in the ER now and what each patient waits for, past-target waits first. An ER doctor sees their own
- * patients, the count of those not seen yet, and their patients of the header's period, finished visits too; an admin sees the department. It reads HIS again by itself while it is on screen.
+ * patients and the count of those not seen yet; an admin sees the department. The switch By period shows those who arrived in a period instead, finished visits too. It reads HIS again by itself while it is on screen.
  */
 @Component({
   selector: 'v-er-board',
-  imports: [RouterLink, StageStrip],
+  imports: [RouterLink, StageStrip, PeriodPicker, LoadingBox],
   host: { '(document:visibilitychange)': 'shown()' },
   template: `
+    <!-- Not for the board asking again by itself every minute: that says "updating" beside the time. -->
+    @if (step() ? pastBusy() || (busy() && !data()) : busy() && !data()) { <v-loading-box /> }
     <div class="head">
       <div>
         <h1>{{ name() }}</h1>
-        <p class="muted">{{ mine() ? 'Your patients in the emergency department now and what each is waiting for, and those who arrived in the period.' : 'Everyone in the emergency department now, and what each patient is waiting for.' }}</p>
+        <p class="muted">{{ step() ? (mine() ? 'Your patients who arrived in the period, wherever they are now.' : 'Everyone who arrived in the period, wherever they are now.')
+          : mine() ? 'Your patients in the emergency department now, and what each is waiting for.' : 'Everyone in the emergency department now, and what each patient is waiting for.' }}</p>
       </div>
-      @if (data(); as d) { <span class="faint small" role="status">Read from HIS at {{ time(d.readAt) }}{{ busy() ? ' · updating…' : '' }}</span> }
+      @if (step()) { @if (past(); as h) { <span class="faint small" role="status">Read from HIS at {{ time(h.readAt) }}{{ pastBusy() ? ' · updating…' : '' }}</span> } }
+      @else if (data(); as d) { <span class="faint small" role="status">Read from HIS at {{ time(d.readAt) }}{{ busy() ? ' · updating…' : '' }}</span> }
+    </div>
+    <div class="views">
+      <div class="tabs" role="group" aria-label="Which patients">
+        <button type="button" [class.active]="!step()" [attr.aria-pressed]="!step()" (click)="pick({ group: null })">Now</button>
+        <button type="button" [class.active]="!!step()" [attr.aria-pressed]="!!step()" (click)="pick({ step: step() ?? 'arrived' })">By period</button>
+      </div>
+      @if (step()) { <v-period-picker [maxDays]="maxDays" /> }
     </div>
 
     @if (error()) {
       <p class="notice bad" role="alert">{{ error() }}{{ data() ? ' The list below is from ' + time(data()!.readAt) + '.' : '' }} <button type="button" class="btn" (click)="load()">Try again</button></p>
     }
-    @if (!data() && busy()) { <p class="card muted" role="status"><span class="v-spin" aria-hidden="true"></span> Loading from HIS…</p> }
 
     @if (data(); as d) {
-      @if (mine()) {
+      @if (mine() && !step()) {
         <p class="notice" [class.warn]="d.unseen.overTarget > 0">
           @if (d.unseen.count) {
             <strong>{{ d.unseen.count }}</strong> {{ d.unseen.count === 1 ? 'patient has' : 'patients have' }} not been seen by a doctor in the department, the longest waiting {{ mins(d.unseen.longestMinutes) }}{{ d.unseen.overTarget ? '; ' + d.unseen.overTarget + ' past target' : '' }}.
@@ -57,35 +70,32 @@ const SHORT: Partial<Record<ErStep['id'], string>> = { tests: 'Tests', decision:
         </p>
       }
 
-      @if (mine()) { <h2 class="row-title">In the ER now</h2> }
-      <div class="tiles" [class.six]="mine()" role="group" aria-label="Show patients by what they wait for">
-        @if (mine()) {
-          <button type="button" class="tile" [class.on]="!group() && !step()" [attr.aria-pressed]="!group() && !step()" (click)="pick({ group: null })">
-            <span class="l">My patients now</span><span class="v">{{ all().count }}</span><span class="d">{{ all().count ? 'longest stay ' + mins(all().longest) : 'nobody' }}</span>
+      @if (!step()) {
+        <div class="tiles seven" role="group" aria-label="Show patients by what they wait for">
+          <button type="button" class="tile" [class.on]="!group()" [attr.aria-pressed]="!group()" (click)="pick({ group: null })">
+            <span class="l">{{ mine() ? 'My patients now' : 'All patients now' }}</span><span class="v">{{ all().count }}</span><span class="d">{{ all().count ? 'longest stay ' + mins(all().longest) : 'nobody' }}</span>
             @if (all().late) { <span class="d bad">{{ all().late }} past target</span> }
           </button>
-        }
-        @for (t of tiles(); track t.id) {
-          <button type="button" class="tile" [class.on]="group() === t.id" [attr.aria-pressed]="group() === t.id" (click)="pick({ group: group() === t.id ? null : t.id })">
-            <span class="l">{{ t.label }}</span><span class="v">{{ t.count }}</span><span class="d">{{ t.detail }}</span>
-            @if (t.late) { <span class="d bad">{{ t.late }}</span> }
-          </button>
-        }
-      </div>
-
-      @if (mine()) {
-        <!-- The period of the header: how far the patients who arrived in it came. A tile lists its patients. -->
-        <h2 class="row-title">Arrived {{ day(period.range().from) }} to {{ day(period.range().to) }} @if (past(); as h) { <span class="faint small">read from HIS at {{ time(h.readAt) }}</span> }</h2>
+          @for (t of tiles(); track t.id) {
+            <button type="button" class="tile" [class.on]="group() === t.id" [attr.aria-pressed]="group() === t.id" (click)="pick({ group: group() === t.id ? null : t.id })">
+              <span class="l">{{ t.label }}</span><span class="v">{{ t.count }}</span><span class="d">{{ t.detail }}</span>
+              @if (t.late) { <span class="d bad">{{ t.late }}</span> }
+            </button>
+          }
+        </div>
+      } @else {
+        <!-- The period: how far the patients who arrived in it came. A tile lists its patients. -->
+        <h2 class="row-title">Arrived {{ day(period.range().from) }} to {{ day(period.range().to) }}</h2>
         @if (pastError()) { <p class="notice bad" role="alert">{{ pastError() }} <button type="button" class="btn" (click)="loadPast()">Try again</button></p> }
         @if (pastTiles(); as ts) {
-          <div class="tiles six" [class.stale]="pastBusy()" role="group" aria-label="Show patients who arrived in the period">
+          <div class="tiles seven" [class.stale]="pastBusy()" role="group" aria-label="Show patients who arrived in the period">
             @for (t of ts; track t.id) {
-              <button type="button" class="tile" [class.on]="step() === t.id" [attr.aria-pressed]="step() === t.id" (click)="pick({ step: step() === t.id ? null : t.id })">
+              <button type="button" class="tile" [class.on]="step() === t.id" [attr.aria-pressed]="step() === t.id" (click)="pick({ step: step() === t.id ? 'arrived' : t.id })">
                 <span class="l">{{ t.label }}</span><span class="v">{{ t.count }}@if (t.of !== null) { <span class="of">of {{ t.of }}</span> }</span><span class="d">{{ t.detail }}</span>
               </button>
             }
           </div>
-        } @else if (pastBusy()) { <p class="faint small" role="status"><span class="v-spin" aria-hidden="true"></span> Loading the period from HIS…</p> }
+        }
       }
 
       <div class="filters">
@@ -101,8 +111,8 @@ const SHORT: Partial<Record<ErStep['id'], string>> = { tests: 'Tests', decision:
             <option value="" [selected]="level() === null">All levels</option>
             @for (l of [1, 2, 3, 4, 5]; track l) { <option [value]="l" [selected]="level() === l">Level {{ l }}</option> }
           </select></label>
-        <span class="muted count" role="status">@if (step()) { {{ listed() }} } @else { {{ rows().length }} of {{ d.patients.length }} patients{{ mine() ? ' in the ER now' : '' }} }</span>
-        @if (group() || step() || doctor() !== null || level() !== null) { <button type="button" class="btn ghost" (click)="pick({ group: null, step: null, doctor: null, level: null })">Show all</button> }
+        <span class="muted count" role="status">@if (step()) { {{ listed() }} } @else { {{ rows().length }} of {{ d.patients.length }} patients in the ER now }</span>
+        @if (group() || (step() && step() !== 'arrived') || doctor() !== null || level() !== null) { <button type="button" class="btn ghost" (click)="pick({ ...(step() ? { step: 'arrived' } : { group: null }), doctor: null, level: null })">Show all</button> }
       </div>
 
       <!-- Each patient as a row with the journey graph, as on the OR dashboard; a row opens the full journey. -->
@@ -129,7 +139,7 @@ const SHORT: Partial<Record<ErStep['id'], string>> = { tests: 'Tests', decision:
               </div>
             </div>
           </li>
-        } @empty { <li class="muted">{{ step() ? (past() ? 'No patients to show for this period.' : 'Loading…') : d.patients.length ? 'No patients match these filters.' : mine() ? 'None of your patients is in the ER now.' : 'Nobody is in the ER now.' }}</li> }
+        } @empty { <li class="muted">{{ step() ? (past() ? 'No patients to show for this period.' : pastBusy() ? 'Reading the period from HIS.' : 'Nothing was read.') : d.patients.length ? 'No patients match these filters.' : mine() ? 'None of your patients is in the ER now.' : 'Nobody is in the ER now.' }}</li> }
       </ul>
       @if (step() && past(); as h) {
         @if (h.total > h.pageSize) {
@@ -143,17 +153,18 @@ const SHORT: Partial<Record<ErStep['id'], string>> = { tests: 'Tests', decision:
     }
   `,
   styles: `
-    :host { display: block; }
+    :host { display: block; min-height: 75vh; }
     .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: flex-end; margin-bottom: 12px; }
     .small { font-size: 12.5px; }
     .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 12px; margin-bottom: 14px; }
-    @media (min-width: 1100px) { .tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); } .tiles.six { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+    @media (min-width: 1100px) { .tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); } .tiles.seven { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; } .tiles.seven .tile { padding: 12px; } }
     .tile { font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; padding: 12px 16px; color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
             background: var(--surface); box-shadow: var(--shadow-sm); transition: border-color var(--fast); }
     .tile:hover, .tile.on { border-color: var(--accent); } .tile.on { background: var(--accent-soft); }
     .tile .l { font-size: 13px; font-weight: 600; color: var(--text-2); } .tile .v { font-size: 26px; line-height: 1.35; font-weight: 700; }
     .tile .d { font-size: 12.5px; color: var(--text-2); } .tile .d.bad { color: var(--bad); font-weight: 600; }
     .row-title { font-size: 14px; margin: 0 0 8px; } .row-title .small { font-weight: 400; margin-left: 6px; } .tile .of { margin-left: 4px; font-size: 13px; font-weight: 500; color: var(--text-3); }
+    .views { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 14px; } .views > .tabs { margin: 0; flex: none; }
     .stale { opacity: .55; } .pager { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; } .pager .btn:disabled { opacity: .45; cursor: default; }
     .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin-bottom: 12px; } .count { padding-bottom: 8px; }
     ul.jr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -180,7 +191,7 @@ export class ErBoardPage {
 
   mine = computed(() => isDoctor(this.auth.user()));
   name = computed(() => erBoardName(this.auth.user()));
-  /** An ER doctor's first tile: all of their patients, whatever the tile picked. */
+  /** The first tile: all the patients, whatever the tile picked. */
   all = computed(() => { const list = this.byDoctorAndLevel(); return { count: list.length, late: list.filter(p => p.wait?.tone === 'red').length, longest: Math.max(0, ...list.map(p => p.stayMinutes)) }; });
   data = signal<ErBoard | null>(null);
   busy = signal(false);
@@ -198,6 +209,7 @@ export class ErBoardPage {
   private pastSeq = 0;
 
   readonly time = fmtTime;
+  readonly maxDays = ER_MAX_DAYS;
   readonly dateTime = fmtDateTime;
   readonly day = (d: string) => fmtDate(d);
   readonly mins = fmtMinutes;
@@ -205,26 +217,25 @@ export class ErBoardPage {
 
   constructor() {
     const kept = this.cache.view<Kept>('er-board');
-    if (kept) { this.group.set(kept.group); this.doctor.set(kept.doctor); this.level.set(kept.level); this.step.set(this.mine() ? kept.step ?? null : null); this.page.set(kept.page ?? 1); }
+    if (kept) { this.group.set(kept.group); this.doctor.set(kept.doctor); this.level.set(kept.level); this.step.set(kept.step ?? null); this.page.set(kept.page ?? 1); }
     this.data.set(this.cache.get<ErBoard>('er-board', 0)?.data ?? null);
     inject(DestroyRef).onDestroy(() => { this.gone = true; if (this.timer) clearTimeout(this.timer); });
     void this.load(false);
-    if (!this.mine()) return;
     let last = this.period.range();
     effect(() => {
       const range = this.period.range();
-      this.step(); this.level(); this.page();
+      this.step(); this.level(); this.doctor(); this.page();
       untracked(() => {
         if (range !== last) { last = range; this.past.set(null); if (this.page() !== 1) { this.page.set(1); return; } } // the page's change runs this again
         this.keep();
-        void this.loadPast();
+        if (this.step()) void this.loadPast(); // the view Now does not read a period
       });
     });
   }
 
-  /** The doctor's patients of the period; quiet: asked again by itself, behind what is shown. */
+  /** The patients of the period: the doctor's, or for an admin the department's, narrowed like the live list to the doctor on the visit; quiet: asked again by itself, behind what is shown. */
   async loadPast(quiet = false): Promise<void> {
-    const seq = ++this.pastSeq, q = { ...this.period.range(), step: this.step() ?? 'arrived', level: this.level(), page: this.page() }, key = `er-patients|${JSON.stringify(q)}`;
+    const seq = ++this.pastSeq, q = { ...this.period.range(), step: this.step() ?? 'arrived', level: this.level(), visitDoctorId: this.mine() ? null : this.doctor(), page: this.page() }, key = `er-patients|${JSON.stringify(q)}`;
     const kept = this.cache.get<ErPeriodPatients>(key, 60_000);
     if (kept) this.past.set(kept.data);
     this.pastBusy.set(!quiet && !kept);
@@ -253,7 +264,7 @@ export class ErBoardPage {
     try {
       this.data.set(await this.cache.fetchOnce('er-board', () => firstValueFrom(this.api.get<ErBoard>('er/board', { refresh: refresh || null }))));
       this.error.set(null);
-      if (refresh && this.mine() && !this.pastBusy()) void this.loadPast(true);
+      if (refresh && this.step() && !this.pastBusy()) void this.loadPast(true);
     } catch (e) { this.error.set(toApiError(e).message); } finally {
       this.busy.set(false);
       // A page out of sight does not ask; it does so at once when it is shown again.
@@ -263,7 +274,7 @@ export class ErBoardPage {
   shown(): void { if (document.visibilityState === 'visible' && !this.timer) void this.load(); }
 
   private byDoctorAndLevel = computed(() => (this.data()?.patients ?? []).filter(p => (this.doctor() === null || p.doctorId === this.doctor()) && (this.level() === null || p.level === this.level())));
-  private inGroup = (p: ErPatient, g: Group) => !!p.wait && GROUPS.find(x => x.id === g)!.waits.includes(p.wait.id);
+  private inGroup = (p: ErPatient, g: Group) => !!p.wait && (g === 'or' ? !!p.surgery : GROUPS.find(x => x.id === g)!.waits.includes(p.wait.id));
   rows = computed(() => { const g = this.group(); return g ? this.byDoctorAndLevel().filter(p => this.inGroup(p, g)) : this.byDoctorAndLevel(); });
 
   cards = computed(() => (this.step() ? this.past()?.patients ?? [] : this.rows()).map(p => ({ p, stages: p.steps.map(s => this.stage(p, s)) })));
@@ -272,26 +283,33 @@ export class ErBoardPage {
     const list = this.byDoctorAndLevel().filter(p => this.inGroup(p, g.id)), late = list.filter(p => p.wait!.tone === 'red').length;
     return { id: g.id, label: g.label, count: list.length, detail: list.length ? `longest ${fmtMinutes(Math.max(...list.map(p => p.wait!.minutes)))}` : 'nobody', late: late ? `${late} past target` : '' };
   }));
-  doctors = computed(() => [...new Map((this.data()?.patients ?? []).map(p => [p.doctorId, p.doctor ?? `Doctor ${p.doctorId}`])).entries()]
-    .map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)));
+  /** Those with a patient in the ER now or in the period, and always the one picked. */
+  doctors = computed(() => {
+    const names = new Map((this.past()?.doctors ?? []).map(d => [d.doctorId, d.name]));
+    for (const p of this.data()?.patients ?? []) names.set(p.doctorId, p.doctor);
+    const picked = this.doctor();
+    if (picked !== null && !names.has(picked)) names.set(picked, null);
+    return [...names].map(([id, name]) => ({ id, name: name ?? (id ? `Doctor ${id}` : 'No doctor in HIS') })).sort((a, b) => a.name.localeCompare(b.name));
+  });
   targets = computed(() => Object.entries(this.data()?.targets.doctorMinutes ?? {}).map(([l, m]) => `level ${l} ${m} min`).join(', '));
 
   /** The period's funnel. "of" is the patients the step can count; the last three share out those who left. */
   pastTiles = computed(() => {
     const c = this.past()?.counts;
     if (!c) return null;
-    const gone = c.ward + c.or, n = (x: number, one: string) => (x ? `${x} ${one}` : '');
+    const n = (x: number, one: string) => (x ? `${x} ${one}` : '');
     const tile = (id: ErPeriodStep, label: string, count: number, of: number | null, detail: string) => ({ id, label, count, of, detail });
     return [
       tile('arrived', 'Arrived', c.arrived, null, n(c.inEr, 'still in the ER') || 'none still in the ER'),
       tile('seen', 'Seen by a doctor', c.seen, c.arrived, 'first contact in HIS'),
       tile('admitted', 'Admitted', c.admitted, c.arrived, 'decision to admit made'),
-      tile('moved', 'On ward or in OR', gone, c.admitted, [n(c.ward, 'ward'), n(c.or, 'OR')].filter(Boolean).join(', ') || 'of those admitted'),
+      tile('ward', 'Arrived on ward', c.ward, c.admitted, 'of those admitted'),
+      tile('or', 'OR ADT', c.surgery, null, [n(c.or, 'from the ER to the OR'), n(c.surgery - c.or, 'later, or not in the OR yet')].filter(Boolean).join(', ') || 'no surgery tied to a visit'),
       tile('home', 'Discharged', c.home, c.arrived, 'seen, not admitted'),
       tile('unseen', 'Left unseen', c.unseen, c.arrived, 'no doctor contact in HIS'),
     ];
   });
-  listed = computed(() => { const h = this.past(); return !h ? 'Loading…' : h.total ? `${(h.page - 1) * h.pageSize + 1}–${Math.min(h.page * h.pageSize, h.total)} of ${h.total} patients of the period` : 'No patients'; });
+  listed = computed(() => { const h = this.past(); return !h ? '' : h.total ? `${(h.page - 1) * h.pageSize + 1}–${Math.min(h.page * h.pageSize, h.total)} of ${h.total} patients of the period` : 'No patients'; });
 
   /** Where a finished patient went, and when. */
   ended(p: ErPatient): string { return { 'in-er': '', ward: 'Arrived on ward', or: 'OR ADT', admitted: 'Admitted, left the ER', discharged: 'Discharged', unseen: 'Left without being seen' }[p.outcome]; }
@@ -309,10 +327,9 @@ export class ErBoardPage {
     };
   }
 
-  /** The surgery of a patient who went, or is on the way, to the OR: procedure, theatre, planned time and surgeon. */
+  /** The surgery tied to the visit, also of a patient who went to a ward first: procedure, theatre, planned time and surgeon. */
   orAdt(p: ErPatient): string {
-    const s = p.steps.find(x => x.id === 'left' && x.label === 'OR ADT');
-    return s ? [s.detail, s.who].filter(Boolean).map(x => ` · ${x}`).join('') : '';
+    return p.surgery ? [p.surgery.what, p.surgery.surgeon].filter(Boolean).map(x => ` · ${x}`).join('') : '';
   }
 
   open(p: ErPatient): void { void this.router.navigate(['/er-journey'], { queryParams: { visit: p.assessmentNo } }); }

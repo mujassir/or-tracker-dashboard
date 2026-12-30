@@ -52,6 +52,8 @@ const PATHS: Record<string, string> = {
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
   periods: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
   hospital: '<path d="M3 21h18"/><path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16"/><path d="M12 7v6M9 10h6"/>',
+  home: '<path d="M3 11.5L12 4l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-6h4v6"/>',
+  bed: '<path d="M3 6v13"/><path d="M3 16h18"/><path d="M21 19v-6a3 3 0 0 0-3-3h-7v6"/><circle cx="7" cy="12" r="2"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
   chevron: '<path d="M6 9l6 6 6-6"/>',
   compare: '<path d="M7 20V9M12 20V4M17 20v-7"/>',

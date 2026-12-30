@@ -120,7 +120,7 @@ in again. A refused token answers 401 with the reason in the `X-Auth-Error` head
   (after `SetupID, ProjectID`): `INP_AdmissionRequest (AdmissionRequestDate)`, `INP_OTBookingRequest (AdmissionRequestNo)`,
   `INP_OTReservation (AdmissionRequestNo)` and `(AdmissionNo)`, `INP_Admission (AdmissionRequestNo)`, `HIS_ApprovalMain (AdmissionRequestNo)`
   and `(AdmissionNo)`. The app only reads HIS and never adds them.
-- **KPI Dashboard** (`/management`)**.** Admins only. It needs no settings and no new grants. To change its defaults or set targets, add
+- **KPI Dashboard** (`/or-kpi-dashboard`)**.** Admins only. It needs no settings and no new grants. To change its defaults or set targets, add
   `Dashboard:Management` to the server's `appsettings.Production.json` (README, "KPI Dashboard figures"). On first use, check the log for slow
   `ReservationsAsync` reads with a one-year period, outside busy hours.
 - **Emergency (ER) pages.** Admins see them without any setting. For ER doctors, add their role ids as `Vida:ErDoctorRoles` in the server's

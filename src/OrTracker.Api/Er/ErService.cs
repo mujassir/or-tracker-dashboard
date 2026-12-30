@@ -11,7 +11,10 @@ public sealed record OrJourneyLink(int ReservationId, int DoctorId, string? Doct
 
 public sealed record ErPatient(int AssessmentNo, string Mrn, string? Name, int? AgeYears, string? Sex, string? Complaint, string? ErBed, int? Level,
     int DoctorId, string? Doctor, DateTime ArrivedOn, int StayMinutes, string Outcome, bool Admitted, string? Clinic, string? AdmittingDoctor, string? Company,
-    ErWait? Wait, IReadOnlyList<ErStep> Steps, OrJourneyLink? OrJourney);
+    ErWait? Wait, IReadOnlyList<ErStep> Steps, OrJourneyLink? OrJourney, ErSurgery? Surgery = null);
+
+/// <summary>The surgery tied to the visit: what, where and when it is planned.</summary>
+public sealed record ErSurgery(string? What, string? Surgeon);
 
 /// <summary>The patients no doctor has seen yet: the whole department's, as a count, on every ER doctor's board.</summary>
 public sealed record ErUnseen(int Count, int OverTarget, int? LongestMinutes);
@@ -23,12 +26,12 @@ public sealed record ErBoard(DateTime ReadAt, int RefreshSeconds, int MaxHours, 
 public sealed record ErConsult(string? Doctor, string? Clinic, DateTime AskedOn, DateTime? AnsweredOn, bool Pending, int? Minutes);
 public sealed record ErJourney(DateTime ReadAt, ErPatient Patient, IReadOnlyList<ErConsult> Consults);
 
-/// <summary>One doctor's visits that arrived in a period, finished ones too. The counts are of all of them (of the level picked); Patients is one page of the step picked, latest arrival first.</summary>
-public sealed record ErPeriodCounts(int Arrived, int InEr, int Seen, int Admitted, int Ward, int Or, int Home, int Unseen);
-public sealed record ErPeriodPatients(string From, string To, DateTime ReadAt, ErPeriodCounts Counts, int Page, int PageSize, int Total, IReadOnlyList<ErPatient> Patients);
+/// <summary>The visits that arrived in a period, one doctor's or the department's (then with the doctors on them), finished ones too. The counts are of all of them (of the level picked); Patients is one page of the step picked, latest arrival first.</summary>
+public sealed record ErPeriodCounts(int Arrived, int InEr, int Seen, int Admitted, int Ward, int Or, int Home, int Unseen, int Surgery = 0);
+public sealed record ErPeriodPatients(string From, string To, DateTime ReadAt, ErPeriodCounts Counts, int Page, int PageSize, int Total, IReadOnlyList<ErPatient> Patients, IReadOnlyList<ErDoctorNameRow>? Doctors = null);
 
 /// <summary>The ER board (who is in the ER now) and the journey of one visit. As of now; HIS is only read.</summary>
-public sealed class ErService(IErQueries his, IOptions<ErOptions> options, IOptions<PlanningOptions> planning, IMemoryCache cache)
+public sealed class ErService(IErQueries his, IOptions<ErOptions> options, IOptions<PlanningOptions> planning, IMemoryCache cache, ILogger<ErService>? log = null)
 {
     private readonly ErOptions _o = options.Value;
 
@@ -61,32 +64,73 @@ public sealed class ErService(IErQueries his, IOptions<ErOptions> options, IOpti
     /// <summary>A doctor's period is read again at most this often: the live board says what happens now.</summary>
     private static readonly TimeSpan PeriodKeptFor = TimeSpan.FromMinutes(2);
 
-    /// <summary>The steps a doctor's period can be narrowed to.</summary>
+    /// <summary>The department's period is many more visits: kept longer.</summary>
+    private static readonly TimeSpan DepartmentKeptFor = TimeSpan.FromMinutes(10);
+
+    /// <summary>The steps a period can be narrowed to.</summary>
     private static readonly Dictionary<string, Func<ErFlow, bool>> PeriodSteps = new()
     {
-        ["arrived"] = _ => true, ["seen"] = v => v.SeenOn is not null, ["admitted"] = v => v.Admitted, ["moved"] = v => v.Outcome is "ward" or "or",
+        ["arrived"] = _ => true, ["seen"] = v => v.SeenOn is not null, ["admitted"] = v => v.Admitted, ["ward"] = v => v.Outcome == "ward", ["or"] = v => v.Row.ReservationId is not null,
         ["home"] = v => v.Outcome == "discharged", ["unseen"] = v => v.Outcome == "unseen",
     };
 
     /// <summary>The doctor's own patients (as on the board) who arrived in the period, wherever they are now.</summary>
     public async Task<ErPeriodPatients> PatientsAsync(int doctorId, DateOnly from, DateOnly to, string step, int? level, int page, bool orPages, CancellationToken ct)
     {
-        if (!PeriodSteps.TryGetValue(step, out var picked)) throw AppError.Invalid($"'step' is one of {string.Join(", ", PeriodSteps.Keys)}.");
-        // Entered up to 12 hours after the arrival: read a day more, and keep those who arrived in the period.
-        var scope = new ErScope(From: from.ToDateTime(TimeOnly.MinValue), ToExclusive: to.AddDays(2).ToDateTime(TimeOnly.MinValue), DoctorId: doctorId);
+        var picked = Step(step);
+        var scope = Arrivals(from, to) with { DoctorId = doctorId };
         var d = await cache.KeptAsync($"er-patients|{doctorId}|{from:yyyyMMdd}|{to:yyyyMMdd}", PeriodKeptFor, () => ReadAsync(scope, CancellationToken.None), ct);
         var blocked = (await his.BlockedPatientsAsync(doctorId, ct)).ToHashSet();
-        var all = d.Visits.Where(v => DateOnly.FromDateTime(v.ArrivedOn) is var day && day >= from && day <= to && (level is null || v.Level == level)
+        var all = d.Visits.Where(v => ArrivedIn(v, from, to) && (level is null || v.Level == level)
             && v.IsOf(doctorId, d.Assigned[v.Row.AssessmentNo]) && !blocked.Contains(v.Row.PatientId)).ToList();
-        int Count(Func<ErFlow, bool> f) => all.Count(f);
+        var (list, at) = PageOf(all, picked, page);
+        return Period(from, to, d.ReadAt, all, at, list.Count, OnPage(list, at).Select(v => Patient(v, d.ReadAt, doctorId, orPages)).ToList());
+    }
+
+    /// <summary>
+    /// Everyone who arrived in the period, for admins; with a doctor, the visits they are the doctor on, as ER Summary counts them. Months of a whole
+    /// department are read without names and tests (HIS looks each name up on its own), and in full for the patients of the page shown only.
+    /// </summary>
+    public async Task<ErPeriodPatients> DepartmentPatientsAsync(DateOnly from, DateOnly to, string step, int? level, int? visitDoctorId, int page, bool orPages, CancellationToken ct)
+    {
+        var picked = Step(step);
+        var key = $"{from:yyyyMMdd}|{to:yyyyMMdd}";
+        var d = await cache.KeptAsync($"er-department|{key}", DepartmentKeptFor, () => ReadBareAsync(Arrivals(from, to)), ct);
+        var arrived = d.Visits.Where(v => ArrivedIn(v, from, to)).ToList();
+        var doctors = await cache.KeptAsync($"er-department-doctors|{key}", DepartmentKeptFor,
+            () => his.DoctorNamesAsync(arrived.Select(v => v.Row.DoctorId).Distinct().ToList(), CancellationToken.None), ct);
+        var all = arrived.Where(v => (level is null || v.Level == level) && (visitDoctorId is null || v.Row.DoctorId == visitDoctorId)).ToList();
+        var (list, at) = PageOf(all, picked, page);
+        var ids = OnPage(list, at).Select(v => v.Row.AssessmentNo).ToList();
+        var full = ids.Count == 0 ? null
+            : await cache.KeptAsync($"er-visits|{string.Join(',', ids)}", PeriodKeptFor, () => ReadAsync(new ErScope(AssessmentNos: ids), CancellationToken.None), ct);
+        var byNo = full?.Visits.ToDictionary(v => v.Row.AssessmentNo) ?? [];
+        return Period(from, to, d.ReadAt, all, at, list.Count, ids.Where(byNo.ContainsKey).Select(id => Patient(byNo[id], full!.ReadAt, null, orPages)).ToList()) with { Doctors = doctors };
+    }
+
+    private static Func<ErFlow, bool> Step(string step) =>
+        PeriodSteps.TryGetValue(step, out var f) ? f : throw AppError.Invalid($"'step' is one of {string.Join(", ", PeriodSteps.Keys)}.");
+
+    /// <summary>Entered up to 12 hours after the arrival: read a day more, and keep those who arrived in the period (ArrivedIn).</summary>
+    private static ErScope Arrivals(DateOnly from, DateOnly to) => new(From: from.ToDateTime(TimeOnly.MinValue), ToExclusive: to.AddDays(2).ToDateTime(TimeOnly.MinValue));
+    private static bool ArrivedIn(ErFlow v, DateOnly from, DateOnly to) => DateOnly.FromDateTime(v.ArrivedOn) is var day && day >= from && day <= to;
+
+    private static (IReadOnlyList<ErFlow> List, int Page) PageOf(IEnumerable<ErFlow> all, Func<ErFlow, bool> picked, int page)
+    {
         var list = all.Where(picked).OrderByDescending(v => v.ArrivedOn).ThenByDescending(v => v.Row.AssessmentNo).ToList();
-        page = Math.Clamp(page, 1, Math.Max(1, (list.Count + PageSize - 1) / PageSize));
+        return (list, Math.Clamp(page, 1, Math.Max(1, (list.Count + PageSize - 1) / PageSize)));
+    }
+    private static IEnumerable<ErFlow> OnPage(IReadOnlyList<ErFlow> list, int page) => list.Skip((page - 1) * PageSize).Take(PageSize);
+
+    private ErPeriodPatients Period(DateOnly from, DateOnly to, DateTime readAt, IReadOnlyList<ErFlow> all, int page, int total, IReadOnlyList<ErPatient> patients)
+    {
+        int Count(Func<ErFlow, bool> f) => all.Count(f);
         var ci = System.Globalization.CultureInfo.InvariantCulture;
-        return new(from.ToString("yyyy-MM-dd", ci), to.ToString("yyyy-MM-dd", ci), d.ReadAt,
+        return new(from.ToString("yyyy-MM-dd", ci), to.ToString("yyyy-MM-dd", ci), readAt,
             // A visit HIS never closed is not on the board, so it is not counted as in the ER either.
-            new(all.Count, Count(v => v.Open && v.Row.CreatedOn >= d.ReadAt.AddHours(-_o.BoardMaxHours)), Count(PeriodSteps["seen"]), Count(v => v.Admitted),
-                Count(v => v.Outcome == "ward"), Count(v => v.Outcome == "or"), Count(PeriodSteps["home"]), Count(PeriodSteps["unseen"])),
-            page, PageSize, list.Count, list.Skip((page - 1) * PageSize).Take(PageSize).Select(v => Patient(v, d.ReadAt, doctorId, orPages)).ToList());
+            new(all.Count, Count(v => v.Open && v.Row.CreatedOn >= readAt.AddHours(-_o.BoardMaxHours)), Count(PeriodSteps["seen"]), Count(v => v.Admitted),
+                Count(v => v.Outcome == "ward"), Count(v => v.Outcome == "or"), Count(PeriodSteps["home"]), Count(PeriodSteps["unseen"]), Count(PeriodSteps["or"])),
+            page, PageSize, total, patients);
     }
 
     public async Task<ErJourney> JourneyAsync(int assessmentNo, int? doctorId, bool orPages, CancellationToken ct)
@@ -97,6 +141,16 @@ public sealed class ErService(IErQueries his, IOptions<ErOptions> options, IOpti
             throw AppError.Forbidden("This patient is not one of yours in HIS.");
         return new(d.ReadAt, Patient(v, d.ReadAt, doctorId, orPages),
             v.Consults.Select(c => new ErConsult(c.Doctor, c.Clinic, c.AskedOn, c.AnsweredOn, c.Status == 1 && c.AnsweredOn is null, ErFlow.Minutes(c.AskedOn, c.AnsweredOn))).ToList());
+    }
+
+    /// <summary>The visits' times and outcomes alone: no names, tests, consults or assigned doctors. Shared by everyone who asks.</summary>
+    private async Task<Department> ReadBareAsync(ErScope scope)
+    {
+        var rows = await his.VisitsAsync(scope, names: false, CancellationToken.None);
+        var now = ErFlow.Clock();
+        var visits = rows.Select(v => ErFlow.Read(v, [], null, _o, planning.Value, now)).ToList();
+        ErLinks.Log(log, $"entered {scope.From:yyyy-MM-dd} to {scope.ToExclusive?.AddDays(-1):yyyy-MM-dd}", visits);
+        return new(now, visits, Array.Empty<int>().ToLookup(x => x));
     }
 
     private async Task<Department> ReadAsync(ErScope scope, CancellationToken ct)
@@ -120,7 +174,8 @@ public sealed class ErService(IErQueries his, IOptions<ErOptions> options, IOpti
         var link = orPages && r.ReservationId is { } res && r.SurgeonId is { } surgeon && (doctorId is null || doctorId == surgeon) ? new OrJourneyLink(res, surgeon, r.Surgeon) : null;
         return new(r.AssessmentNo, r.PatientId.ToString(System.Globalization.CultureInfo.InvariantCulture), r.PatientName, Age(r.DateOfBirth, now), r.Gender switch { 1 => "M", 2 => "F", _ => null },
             r.Complaint, r.ErBed, v.Level, r.DoctorId, r.Doctor, v.ArrivedOn, ErFlow.Minutes(v.ArrivedOn, v.LeftOn ?? now), v.Outcome, v.Admitted, v.Admitted ? r.Clinic : null,
-            v.Admitted ? r.AdmittingDoctor : null, r.Company, v.Wait(), ErFlow.Named(r.AssessmentNo, v.Steps), link);
+            v.Admitted ? r.AdmittingDoctor : null, r.Company, v.Wait(), ErFlow.Named(r.AssessmentNo, v.Steps), link,
+            v.Surgery() is { } what ? new ErSurgery(what, r.Surgeon) : null);
     }
 
     internal static int? Age(DateTime? born, DateTime now)

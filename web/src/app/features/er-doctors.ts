@@ -6,7 +6,9 @@ import { toApiError } from '../core/auth';
 import { ErDoctorList, ErDoctorRow, ErKpi, ErKpiId } from '../core/er-models';
 import { PageCache } from '../core/page-cache';
 import { Period } from '../core/period';
-import { fmtMinutes, fmtTime } from '../shared/format';
+import { LoadingBox } from '../shared/loading-box';
+import { ER_MAX_DAYS, PeriodPicker } from '../shared/period-picker';
+import { fmtDate, fmtMinutes, fmtTime } from '../shared/format';
 
 type SortKey = 'doctor' | 'inEr' | ErKpiId;
 interface Kept { query: string; sort: { key: SortKey; desc: boolean }; }
@@ -14,19 +16,19 @@ interface Kept { query: string; sort: { key: SortKey; desc: boolean }; }
 /** ER Summary (/er-doctors): each ER doctor's visits of the period in figures, for admins; the ER's counterpart of the Doctors page. */
 @Component({
   selector: 'v-er-doctors',
+  imports: [PeriodPicker, LoadingBox],
   template: `
-    <div class="head">
-      <h1>ER Summary</h1>
-      <p class="muted">Doctors with ER patients who arrived in the period. Each visit counts once, for the ER doctor on it in HIS.</p>
-    </div>
-    <div class="card filters">
-      <label class="field grow">Search <input type="search" [value]="query()" (input)="query.set($any($event.target).value)" placeholder="Doctor" /></label>
-      @if (busy()) { <span class="faint" role="status">Loading…</span> }
+    @if (busy()) { <v-loading-box /> }
+    <h1>ER Summary</h1>
+    <p class="muted sub">Doctors with ER patients who arrived in the period. Each visit counts once, for the ER doctor on it in HIS.</p>
+    <div class="top-row">
+      <input type="search" aria-label="Search doctor" placeholder="Search doctor" [value]="query()" (input)="query.set($any($event.target).value)" />
+      <v-period-picker [maxDays]="maxDays" />
     </div>
     @if (error()) { <p class="notice bad" role="alert">{{ error() }} <button type="button" class="btn" (click)="load()">Try again</button></p> }
 
     @if (data(); as d) {
-      <p class="faint">{{ rows().length }} of {{ d.doctors.length }} doctors · {{ d.from }} to {{ d.to }} · read from HIS at {{ time(d.readAt) }}</p>
+      <p class="faint small info" role="status"><span>{{ rows().length }} of {{ d.doctors.length }} doctors · {{ day(d.from) }} to {{ day(d.to) }}</span><span>Read from HIS at {{ time(d.readAt) }}</span></p>
       <div class="table-wrap"><table class="data">
         <thead><tr>
           <th [attr.aria-sort]="aria('doctor')"><button type="button" (click)="sortBy('doctor')">Doctor{{ arrow('doctor') }}</button></th>
@@ -38,9 +40,9 @@ interface Kept { query: string; sort: { key: SortKey; desc: boolean }; }
         <tbody>
           @for (r of rows(); track r.doctorId) {
             <tr>
-              <td class="doc"><strong>{{ r.doctor ?? 'Doctor ' + r.doctorId }}</strong></td>
+              <td class="doc"><strong>{{ name(r) }}</strong></td>
               @for (c of columns; track c.id) { <td class="num" [title]="note(r, c.id)">{{ cell(r, c.id) }}</td> }
-              <td class="act">@if (r.inEr) { <button type="button" class="btn" (click)="board(r)" [attr.aria-label]="'Patients of ' + (r.doctor ?? r.doctorId) + ' in the ER now'">Patients now</button> }</td>
+              <td class="act"><button type="button" class="btn" (click)="board(r)" [attr.aria-label]="'Patients of ' + name(r) + ' who arrived in the period'">Patients</button></td>
             </tr>
           } @empty { <tr><td [attr.colspan]="columns.length + 2" class="muted">{{ d.doctors.length ? 'No doctor matches this search.' : 'No ER patients arrived in this period.' }}</td></tr> }
           @if (rows().length && !query().trim()) {
@@ -52,10 +54,15 @@ interface Kept { query: string; sort: { key: SortKey; desc: boolean }; }
     }
   `,
   styles: `
-    :host { display: block; }
-    .head { margin-bottom: 16px; } .small { font-size: 12.5px; } .foot { margin-top: 10px; }
-    .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; } .filters .grow { flex: 1; min-width: 200px; }
-    td.doc { white-space: nowrap; } td.act { width: 1%; white-space: nowrap; }
+    :host { display: block; min-height: 75vh; }
+    .small { font-size: 12.5px; } .foot { margin-top: 10px; }
+    .sub { margin: 4px 0 16px; }
+    /* The search on the left edge of the table, the period on its right edge, on one line. */
+    .top-row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; margin-bottom: 12px; } .top-row > input { width: 240px; max-width: 100%; }
+    .info { display: flex; flex-wrap: wrap; gap: 2px 16px; justify-content: space-between; margin: 0 0 8px; }
+    @media (max-width: 640px) { .top-row > input { width: 100%; } }
+    td.doc { white-space: nowrap; } /* The button stays in sight when the table is wider than the screen. */
+    td.act { width: 1%; white-space: nowrap; position: sticky; right: 0; background: var(--surface-solid); }
     table.data th { vertical-align: bottom; }
     table.data th.num { white-space: normal; min-width: 64px; max-width: 110px; line-height: 1.35; font-size: 11.5px; letter-spacing: .03em; }
     table.data th.num, table.data td.num { padding-left: 8px; padding-right: 8px; } table.data th.num, table.data td.num, table.data th.num button { text-align: center; }
@@ -69,6 +76,8 @@ export class ErDoctorsPage {
   private seq = 0;
 
   readonly time = fmtTime;
+  readonly maxDays = ER_MAX_DAYS;
+  readonly day = (d: string) => fmtDate(d);
   readonly columns: { id: Exclude<SortKey, 'doctor'>; label: string; hint: string }[] = [
     { id: 'arrivals', label: 'ER patients', hint: 'ER visits that began in the period' },
     { id: 'inEr', label: 'In the ER now', hint: 'Of those, still in the ER' },
@@ -105,11 +114,13 @@ export class ErDoctorsPage {
     } catch (e) { if (seq === this.seq) this.error.set(toApiError(e).message); } finally { if (seq === this.seq) this.busy.set(false); }
   }
 
+  /** A visit can have no doctor in HIS (0). */
+  name(r: ErDoctorRow): string { return r.doctor ?? (r.doctorId ? `Doctor ${r.doctorId}` : 'No doctor in HIS'); }
+
   rows = computed(() => {
     const q = this.query().trim().toLowerCase(), { key, desc } = this.sort();
-    const name = (r: ErDoctorRow) => r.doctor ?? `Doctor ${r.doctorId}`;
-    return (this.data()?.doctors ?? []).filter(r => name(r).toLowerCase().includes(q)).sort((a, b) => {
-      const byName = name(a).localeCompare(name(b));
+    return (this.data()?.doctors ?? []).filter(r => this.name(r).toLowerCase().includes(q)).sort((a, b) => {
+      const byName = this.name(a).localeCompare(this.name(b));
       if (key === 'doctor') return desc ? -byName : byName;
       const x = this.value(a, key), y = this.value(b, key);
       // Nothing measured goes last, whichever way the list is sorted.
@@ -136,9 +147,9 @@ export class ErDoctorsPage {
     return k.unit === 'count' ? '' : !k.cases ? 'Nothing to measure in HIS' : k.unit === 'percent' ? `${k.count} of ${k.cases}` : `${k.cases} cases`;
   }
 
-  /** The ER Doctor Board, narrowed to this doctor. */
+  /** The ER Doctor Board on this doctor's patients of the period, those of the first column; who is in the ER now is above them. */
   board(r: ErDoctorRow): void {
-    this.cache.keepView('er-board', { group: null, doctor: r.doctorId, level: null });
+    this.cache.keepView('er-board', { group: null, doctor: r.doctorId, level: null, step: 'arrived', page: 1 });
     void this.router.navigate(['/er-board']);
   }
 }

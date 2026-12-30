@@ -75,9 +75,9 @@ public sealed class ErTests
             Theatre = "OR 2", OperationDate = Now.Date, OperationTime = "14:30", Procedures = "0301 - Appendectomy\n0302 - Wash-out" }).Steps()[^1];
         Assert.Equal(("OR ADT", "now", "Dr. S", "Appendectomy, Wash-out · OR 2 · planned 10 Dec 14:30"), (booked.Label, booked.Status, booked.Who, booked.Detail));
         Assert.Equal("Left ER", Last(Row(status: 6, ended: Now, seen: admitted)));
-        // Surgery after the ward: the ER journey ended on the ward.
-        var ward = Flow(Row(request: admitted, admission: 5, admitted: admitted, wardDate: Now.Date, wardTime: "11:30", or: Now.AddMinutes(-10)));
-        Assert.Equal(("ward", new DateTime(2026, 12, 10, 11, 30, 0)), (ward.Outcome, ward.LeftOn));
+        // Surgery well after the ward (more than OrHandoverMinutes): the ER journey ended on the ward.
+        var ward = Flow(Row(request: admitted, admission: 5, admitted: admitted, wardDate: Now.Date, wardTime: "10:30", or: Now.AddMinutes(-10)));
+        Assert.Equal(("ward", new DateTime(2026, 12, 10, 10, 30, 0)), (ward.Outcome, ward.LeftOn));
         Assert.False(ward.Open); // HIS may still have the visit open: the patient has left all the same
         // Closed with neither time: the closing time, and said so.
         var closed = Flow(Row(status: 6, ended: Now.AddMinutes(-5), request: admitted, admission: 5));
@@ -129,7 +129,7 @@ public sealed class ErTests
         public List<ErReturnRow> Later { get; } = [];
         public List<int> Blocked { get; } = [];
         public Task<IReadOnlyList<ErVisitRow>> VisitsAsync(ErScope s, bool names, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<ErVisitRow>>(Visits.Where(v => s.AssessmentNo is null || v.AssessmentNo == s.AssessmentNo).ToList());
+            Task.FromResult<IReadOnlyList<ErVisitRow>>(Visits.Where(v => (s.AssessmentNo is null || v.AssessmentNo == s.AssessmentNo) && (s.AssessmentNos is null || s.AssessmentNos.Contains(v.AssessmentNo))).ToList());
         public Task<IReadOnlyList<ErConsultRow>> ConsultsAsync(ErScope s, CancellationToken ct) => Task.FromResult<IReadOnlyList<ErConsultRow>>(Consults);
         public Task<IReadOnlyList<ErTestsRow>> TestsAsync(ErScope s, CancellationToken ct) => Task.FromResult<IReadOnlyList<ErTestsRow>>([]);
         public Task<IReadOnlyList<ErAssignRow>> AssignedAsync(ErScope s, CancellationToken ct) => Task.FromResult<IReadOnlyList<ErAssignRow>>([]);
@@ -173,12 +173,54 @@ public sealed class ErTests
         Task<ErPeriodPatients> Ask(string step, int? level = null, int page = 1) => Service(f).PatientsAsync(1, today.AddDays(-6), today, step, level, page, false, default);
         var all = await Ask("arrived", page: 99); // past the last page: the last page
         Assert.Equal([4, 3, 2, 1], all.Patients.Select(p => p.AssessmentNo));
-        Assert.Equal(new ErPeriodCounts(4, 1, 2, 1, 0, 1, 1, 1), all.Counts);
+        Assert.Equal(new ErPeriodCounts(4, 1, 2, 1, 0, 1, 1, 1, 1), all.Counts);
         Assert.Equal((1, 4), (all.Page, all.Total));
-        Assert.Equal([3], (await Ask("moved")).Patients.Select(p => p.AssessmentNo));
+        Assert.Equal([3], (await Ask("or")).Patients.Select(p => p.AssessmentNo));
         Assert.Equal([2], (await Ask("unseen")).Patients.Select(p => p.AssessmentNo));
         Assert.Equal(1, (await Ask("arrived", level: 3)).Counts.Arrived);
         Assert.Equal(400, (await Assert.ThrowsAsync<AppError>(() => Ask("x"))).Status);
+    }
+
+    [Fact]
+    public async Task The_departments_period_has_every_doctors_patients()
+    {
+        var day = DateTime.Today.AddDays(-3).AddHours(9);
+        var f = new Fake();
+        for (var i = 1; i <= 30; i++) f.Visits.Add(Row(i, day.AddMinutes(i), status: 6, ended: day.AddHours(3), seen: day.AddHours(1), disposition: "Home", patient: i, doctor: i <= 28 ? 1 : 2));
+        f.Visits.Add(Row(31, day.AddDays(-9), patient: 31)); // before the period
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var service = Service(f);
+        Task<ErPeriodPatients> Ask(int? doctor = null, int page = 1, string step = "arrived") => service.DepartmentPatientsAsync(today.AddDays(-6), today, step, null, doctor, page, true, default);
+        var first = await Ask();
+        Assert.Equal((30, 30, 25), (first.Counts.Arrived, first.Total, first.Patients.Count));
+        Assert.Equal(Enumerable.Range(6, 25).Reverse(), first.Patients.Select(p => p.AssessmentNo)); // latest arrival first
+        Assert.Equal([5, 4, 3, 2, 1], (await Ask(page: 2)).Patients.Select(p => p.AssessmentNo));
+        var one = await Ask(doctor: 2);
+        Assert.Equal([30, 29], one.Patients.Select(p => p.AssessmentNo));
+        Assert.Equal([1, 2], one.Doctors!.Select(x => x.DoctorId).Order()); // the others can still be picked
+        Assert.Empty((await Ask(step: "admitted")).Patients);
+        Assert.Equal(400, (await Assert.ThrowsAsync<AppError>(() => Ask(step: "x"))).Status);
+    }
+
+    [Fact]
+    public void The_OR_arrival_is_found_however_HIS_records_it()
+    {
+        ErVisitRow Tied(DateTime? arrived = null, DateTime? roomIn = null, string? start = null, DateTime? ward = null, DateTime? ended = null) => new()
+        {
+            AssessmentNo = 1, PatientType = 1, PatientId = 5, DoctorId = 1, Status = 6, CreatedOn = Now.AddHours(-6), EndedOn = ended ?? Now.AddHours(-2), RequestNo = 9, RequestOn = Now.AddHours(-4), AdmissionNo = 4,
+            ReservationId = 77, SurgeonId = 8, OperationDate = Now.Date, OrArrivedOn = arrived, OrRoomInOn = roomIn, OrStart = start, WardDate = ward?.Date, WardTime = ward?.ToString("HH:mm"),
+        };
+        var at = Now.AddHours(-2);
+        Assert.Equal(("or", at), (Flow(Tied(arrived: at)).Outcome, Flow(Tied(arrived: at)).LeftOn));
+        Assert.Equal(("or", at), (Flow(Tied(roomIn: at)).Outcome, Flow(Tied(roomIn: at)).LeftOn));
+        Assert.Equal("or", Flow(Tied(start: at.ToString("HH:mm"))).Outcome);
+        // A handover received on the way to the OR, and one on a ward hours before it.
+        Assert.Equal(("or", at.AddMinutes(-5)), (Flow(Tied(arrived: at, ward: at.AddMinutes(-5))).Outcome, Flow(Tied(arrived: at, ward: at.AddMinutes(-5))).LeftOn));
+        Assert.Equal("ward", Flow(Tied(arrived: at, ward: at.AddMinutes(-90))).Outcome);
+        Assert.Contains("OR ADT", Flow(Tied(arrived: at, ward: at.AddMinutes(-90))).Steps()[^1].Detail);
+        // Nobody entered an arrival, and a surgery long after the visit: not from the ER to the OR.
+        Assert.Equal("admitted", Flow(Tied()).Outcome);
+        Assert.Equal("admitted", Flow(Tied(arrived: at, ended: at.AddHours(-30)) ).Outcome);
     }
 
     [Fact]

@@ -7,11 +7,12 @@ import { PageCache } from '../core/page-cache';
 import { DateRange, Period } from '../core/period';
 import { BarItem, BarList } from '../shared/bar-list';
 import { fmtDate, fmtTime, iso } from '../shared/format';
+import { FewCases } from '../shared/few-cases';
 import { TimeChart, TimePoint } from '../shared/time-chart';
 
 interface Picks extends Record<MixId, string | null> { theatre: number | null; specialty: number | null; priority: '' | 'planned' | 'emergency'; reason: string | null; step: string | null; weekday: number | null; }
 interface Kept { range: DateRange; picks: Picks; }
-interface Tile { id: KpiId; label: string; hint: string; value: string; detail: string; missing: string; excluded: string; pending: string; change: string; good: boolean | null; target: string; }
+interface Tile { few: boolean; cases: number; percent: boolean; id: KpiId; label: string; hint: string; value: string; detail: string; missing: string; excluded: string; pending: string; change: string; good: boolean | null; target: string; }
 
 const NONE: Picks = { theatre: null, specialty: null, priority: '', reason: null, step: null, weekday: null, payer: null, procedure: null, surgeon: null, anaesthesia: null, asa: null, insurer: null, hour: null, age: null, gender: null };
 const MIXES: Record<MixId, { title: string; note: string; chip?: string }> = {
@@ -29,25 +30,32 @@ const DAY = 86_400_000;
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /**
- * KPI Dashboard (/management): the hospital's OR performance and safety in totals, for admins. A click on any graph filters the counts and the other graphs; the
+ * KPI Dashboard (/or-kpi-dashboard): the hospital's OR performance and safety in totals, for admins. A click on any graph filters the counts and the other graphs; the
  * same click again takes it back. HIS is read once per period: the server works the filters out on what it kept.
  */
 @Component({
   selector: 'v-management',
-  imports: [TimeChart, BarList],
+  imports: [TimeChart, BarList, FewCases],
   template: `
+    @if (busy()) {
+      <div class="loading" role="status"><span class="card"><span class="v-spin" aria-hidden="true"></span> Loading from HIS…</span></div>
+    }
     <div class="head">
-      <div>
-        <h1>KPI Dashboard</h1>
-        <p class="muted">OR performance and safety across the hospital. Select a count to go to its graph, or any bar or point to filter the counts and the other graphs.</p>
-      </div>
-      <div class="tabs" role="group" aria-label="Period">
-        @for (p of presets; track p.days) {
-          <button type="button" [class.active]="preset() === p.days" [attr.aria-pressed]="preset() === p.days" (click)="setRange(lastDays(p.days))">{{ p.label }}</button>
-        }
+      <h1>KPI Dashboard</h1>
+      <div class="when">
+        <div class="tabs" role="group" aria-label="Period">
+          @for (p of presets; track p.days) {
+            <button type="button" [class.active]="preset() === p.days" [attr.aria-pressed]="preset() === p.days" (click)="setRange(lastDays(p.days))">{{ p.label }}</button>
+          }
+        </div>
+        <div class="dates" role="group" aria-label="Dates of the period">
+          <label>From <input #f type="date" [value]="range().from" (change)="typed(f.value, t.value)" /></label>
+          <label>To <input #t type="date" [value]="range().to" (change)="typed(f.value, t.value)" /></label>
+        </div>
       </div>
     </div>
 
+    <p class="muted lead">OR performance and safety across the hospital. Select a count to go to its graph, or any bar or point to filter the counts and the other graphs.</p>
     <div class="filters" role="group" aria-label="Filters">
       <label class="field">Theatre
         <select (change)="pickTheatre($any($event.target).value, true)">
@@ -65,10 +73,6 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
           <option value="planned" [selected]="picks().priority === 'planned'">Planned</option>
           <option value="emergency" [selected]="picks().priority === 'emergency'">Emergency</option>
         </select></label>
-      <div class="dates" role="group" aria-label="Dates of the period">
-        <label class="field">From <input #f type="date" [value]="range().from" (change)="typed(f.value, t.value)" /></label>
-        <label class="field">To <input #t type="date" [value]="range().to" (change)="typed(f.value, t.value)" /></label>
-      </div>
     </div>
     @if (rangeError()) { <p class="notice bad" role="alert">{{ rangeError() }}</p> }
 
@@ -92,7 +96,7 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
           @for (t of tiles(); track t.id) {
             <section class="tile" [title]="t.hint">
               <h2><button type="button" (click)="goTo(t.id)">{{ t.label }}</button></h2>
-              <p class="v">{{ t.value }}</p>
+              <p class="v">{{ t.value }}@if (t.few) { <v-few-cases [cases]="t.cases" [min]="d.settings.minimumCases" [percent]="t.percent" /> }</p>
               <p class="d">{{ t.detail }}</p>
               @if (t.change) { <p class="d" [class.good]="t.good === true" [class.bad]="t.good === false">{{ t.change }}</p> }
               @if (t.target) { <p class="d">{{ t.target }}</p> }
@@ -107,7 +111,7 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
           <section class="card" id="kpi-completed" tabindex="-1"><h2>Completed surgeries</h2>
             <v-time-chart kind="columns" label="Completed surgeries over time" [points]="series('completed')" [atLeast]="4" [selected]="picks().step" (pick)="pickStep($event)" /></section>
           <section class="card" id="kpi-cancelled" tabindex="-1"><h2>Cancellation rate</h2>
-            <v-time-chart label="Cancellation rate" unit="%" [points]="series('cancelled')" [atLeast]="20" [max]="100" [target]="d.settings.targets['cancelled'] ?? null"
+            <v-time-chart label="Cancellation rate" unit="%" [dots]="false" [points]="series('cancelled')" [atLeast]="20" [max]="100" [target]="d.settings.targets['cancelled'] ?? null"
                           [selected]="picks().step" (pick)="pickStep($event)" /></section>
           <section class="card"><h2>Cancellations by reason</h2>
             <v-bar-list label="Cancellations by reason" emptyText="No cancellations in this selection" [items]="reasons()" [selected]="picks().reason" (pick)="pickReason($event)" /></section>
@@ -178,15 +182,23 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
           </table></div>
         </details>
       </div>
-    } @else if (busy()) { <p class="muted" role="status">Loading the period from HIS…</p> }
+    }
   `,
   styles: `
-    .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: flex-end; margin-bottom: 12px; }
+    /* The loader stays in the middle of the screen, over the figures of the last choice, wherever the page is scrolled to. */
+    :host { display: block; min-height: 75vh; }
+    .loading { position: sticky; top: calc(50vh + 28px); z-index: 20; height: 0; display: flex; justify-content: center; pointer-events: none; animation: loading-in .15s .15s both; }
+    .loading .card { flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; width: 180px; height: 116px; margin: -58px 0 0; padding: 0;
+                     font-size: 13.5px; color: var(--text-2); background: var(--surface-raised); box-shadow: var(--shadow); }
+    .loading .v-spin { width: 32px; height: 32px; border-width: 3px; }
+    @keyframes loading-in { from { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .loading .v-spin { animation-duration: 2.4s; } }
+    .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; } .head h1 { margin: 0; } .lead { margin: 6px 0 14px; }
     .small { font-size: 12.5px; }
     .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin-bottom: 10px; }
     /* The period is on the right at every width, also when it wraps to a line of its own. */
-    .head > div:first-child { flex: 1 1 260px; } .head .tabs { margin: 0 0 0 auto; flex: none; }
-    .dates { display: flex; gap: 10px 14px; margin-left: auto; } .read { margin-left: auto; }
+    .when { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: flex-end; margin-left: auto; } .when .tabs { margin: 0; flex: none; }
+    .dates { display: flex; flex-wrap: wrap; gap: 8px 12px; } .dates label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 550; color: var(--text-2); } .read { margin-left: auto; }
     .filters select { max-width: 210px; }
     .picked { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 36px; margin-bottom: 10px; }
     .pick { all: unset; cursor: pointer; padding: 4px 11px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--accent-soft); color: var(--accent-strong); }
@@ -372,6 +384,7 @@ export class ManagementPage {
       const target = d.settings.targets[k.id];
       return {
         id: k.id, label: t.label, hint: t.hint,
+        few: few && k.cases > 0, cases: k.cases, percent: k.unit === 'percent',
         value: k.cases === 0 && k.unit !== 'count' ? '—' : few ? (k.unit === 'percent' ? `${k.count} of ${k.cases}` : 'Few cases') : this.show(k),
         detail: k.cases === 0 && k.unit !== 'count' ? 'Not recorded in HIS' : few ? `Fewer than ${min} cases` : t.detail(k),
         missing: k.missing > 0 ? `${k.missing} ${t.missing}` : '',
