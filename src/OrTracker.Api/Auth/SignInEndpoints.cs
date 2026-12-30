@@ -18,8 +18,9 @@ namespace OrTracker.Api.Auth;
 public static class SignInEndpoints
 {
     public sealed record LoginBody(string? UserName, string? Password);
-    /// <summary>DoctorId: the user's own HIS doctor. Profile: the Profile page is open to them (an admin, and Auth:ProfilePage on).</summary>
-    public sealed record Me(string UserName, string DisplayName, string Role, string Source, int? DoctorId = null, bool Profile = false);
+    /// <summary>DoctorId: the user's own HIS doctor. Profile: the Profile page is open to them (an admin, and Auth:ProfilePage on).
+    /// Modules: "or" and/or "er", the pages their menu has.</summary>
+    public sealed record Me(string UserName, string DisplayName, string Role, string Source, int? DoctorId = null, bool Profile = false, IReadOnlyList<string>? Modules = null);
 
     /// <summary>Carry: the fields VIDA's first answer gave to send back with the code. Password: only used when Vida:Otp:Mode is "resubmit".</summary>
     public sealed record OtpBody(string? UserName, string? Password, string? Code, Dictionary<string, string>? Carry);
@@ -91,10 +92,11 @@ public static class SignInEndpoints
                 new("issued", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
             };
             if (account.DoctorId is { } doctorId) claims.Add(new(DoctorScope.DoctorClaim, doctorId.ToString(CultureInfo.InvariantCulture)));
+            claims.AddRange(account.Modules.Select(m => new Claim(AppRoles.ModuleClaim, m)));
             await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
                 new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
             return new Me(account.UserName, account.DisplayName, account.Role, "settings", account.DoctorId,
-                account.Role == AppRoles.Admin && settings.Value.ProfilePage);
+                account.Role == AppRoles.Admin && settings.Value.ProfilePage, account.Modules);
         });
 
         // After VIDA signed the user in: the browser calls this with the new token. The token is checked like on every request; a
@@ -208,5 +210,5 @@ public static class SignInEndpoints
 
     private static Me MeOf(ClaimsPrincipal u, IOptions<AuthOptions> settings) =>
         new(u.Identity!.Name!, u.FindFirstValue("display") ?? "", u.FindFirstValue(ClaimTypes.Role) ?? "", u.FindFirstValue(UserProfiles.SourceClaim) ?? "settings",
-            DoctorScope.DoctorOf(u), u.IsInRole(AppRoles.Admin) && settings.Value.ProfilePage);
+            DoctorScope.DoctorOf(u), u.IsInRole(AppRoles.Admin) && settings.Value.ProfilePage, AppRoles.ModulesOf(u));
 }

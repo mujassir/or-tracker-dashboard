@@ -1,7 +1,7 @@
 import { effect, inject, Injectable, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { Api } from './api';
-import { Auth, isDoctor } from './auth';
+import { Auth, hasModule, isDoctor } from './auth';
 import { DashboardCache } from './dashboard-cache';
 import { MissedStore } from './missed-store';
 import { JourneyMilestone, MissedByDoctor, PatientList } from './models';
@@ -32,7 +32,7 @@ export class Preload {
 
   constructor() {
     effect(() => {
-      const signedIn = !!this.auth.user();
+      const signedIn = hasModule(this.auth.user(), 'or'); // an ER doctor has none of these pages
       const doctor = this.viewing.doctor();
       this.period.range();
       untracked(() => this.schedule(signedIn && doctor ? Preload.DELAY_MS : null));
@@ -56,7 +56,7 @@ export class Preload {
   private async run(): Promise<void> {
     this.timer = null;
     const doctor = this.viewing.doctor();
-    if (!this.auth.user() || !doctor) return;
+    if (!hasModule(this.auth.user(), 'or') || !doctor) return;
     if (document.visibilityState === 'visible') {
       const range = this.period.range();
       const scope = DashboardCache.scope(doctor.doctorId, range);

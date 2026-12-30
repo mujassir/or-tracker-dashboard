@@ -123,6 +123,10 @@ in again. A refused token answers 401 with the reason in the `X-Auth-Error` head
 - **KPI Dashboard** (`/management`)**.** Admins only. It needs no settings and no new grants. To change its defaults or set targets, add
   `Dashboard:Management` to the server's `appsettings.Production.json` (README, "KPI Dashboard figures"). On first use, check the log for slow
   `ReservationsAsync` reads with a one-year period, outside busy hours.
+- **Emergency (ER) pages.** Admins see them without any setting. For ER doctors, add their role ids as `Vida:ErDoctorRoles` in the server's
+  `appsettings.Production.json`: it is empty by default, and until it is set no one signs in as an ER doctor. The targets have defaults
+  and can be changed in an `Er` section (README, "Emergency (ER)"). The login needs SELECT on the ER tables too: after the first start,
+  the log's `HIS check` line names any it lacks. Before relying on the figures, confirm with the HIS team the points listed in the README.
 - **What a doctor sees.** The Doctor pages (Dashboard, OR Book, Missed opportunities, Patients, journeys) with their own data only:
   what an admin sees after picking that doctor on the Doctors page. Their doctor is the HIS doctor linked to their member
   (`HIS_Doctor.MemberID`), else the VIDA token's `DoctorId`; a doctor with neither is refused. The API holds them to it: another
@@ -151,6 +155,9 @@ System.InvalidOperationException: ...
 
 - **Every error the user sees for a server fault carries a reference** ("... reference 3FA2C91B"). Search the log for it: `findstr 3FA2C91B logs\ortracker-*.log`.
 - HIS errors name the query that failed, the SQL error number and the ids it was called with (no patient names).
+- After every start, the `HIS check` line says which server, database and login the app reached, and what the login cannot read.
+- What else to search for (`HIS query … failed`, `ER visit …`, `Browser error on …`) is in the README, "Logs". The files hold patient and
+  visit numbers, and a HIS error can quote a value: treat them as confidential.
 - **To collect the logs**, zip the `logs` folder (or the days in question) and send it. The files can be copied while the site runs.
 - To keep them elsewhere, set `LogFolder` (in `web.config` or `appsettings.Production.json`); the pool identity needs Modify rights on it. `Logging:File:RetainDays` changes how long files are kept, `Logging:LogLevel` how much is written.
 - If the logs folder is not writable the app still runs, but writes no log: check the folder rights first when the folder stays empty.

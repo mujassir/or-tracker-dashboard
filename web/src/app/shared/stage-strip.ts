@@ -12,6 +12,10 @@ export interface StripStage {
   detail: string | null;
   /** Shown in red: something that stops the patient going ahead as planned. */
   warning?: string | null;
+  /** The ER's steps only: a short name, its own words for the status, and a step this patient does not need. */
+  short?: string;
+  statusText?: string;
+  off?: boolean;
 }
 
 /** Short names under the dots, by step id (the API's OrFlow.Steps). */
@@ -48,7 +52,7 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
             @if (times()) { <span class="when">@if (whenText()[$index]; as w) { @if (w.day) { {{ w.day }}<br /> }{{ w.time }} } @else { — }</span> }
           </button>
         } @else {
-          <div class="mark" role="listitem" [class]="s.status" [class.alert]="isHeld(s)" [attr.aria-label]="s.label + ': ' + statusText(s)"
+          <div class="mark" role="listitem" [class]="s.status" [class.alert]="isHeld(s)" [class.off]="s.off" [attr.aria-label]="s.label + ': ' + statusText(s)"
                (mouseenter)="show($event, s)" (mouseleave)="hide()">
             <span class="dot" aria-hidden="true"></span>
             <span class="lbl">{{ short(s) }}</span>
@@ -80,6 +84,7 @@ const STATUS_TEXT: Record<StageStatus, string> = { done: 'Done', pending: 'Waiti
     .mark.done .dot { background: var(--good); border-color: var(--good); --ring: var(--good); }
     .mark.pending .dot { background: var(--warn); border-color: var(--warn); --ring: var(--warn); }
     .mark.missing .dot { background: var(--surface-2); border-style: dashed; }
+    .mark.off .dot { background: var(--surface-3); border-color: transparent; }
     .mark.alert .dot { background: var(--bad); border-color: var(--bad); --ring: var(--bad); }
     /* With times: the step's date and time under its name (the journey screen). */
     .when { font-size: 10.5px; color: var(--text-2); text-align: center; line-height: 1.2; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -125,7 +130,7 @@ export class StageStrip {
   private tipEl = viewChild.required<ElementRef<HTMLElement>>('tipEl');
   tipStage = signal<StripStage | null>(null);
 
-  short = (s: StripStage) => SHORT[s.id] ?? s.label;
+  short = (s: StripStage) => s.short ?? SHORT[s.id] ?? s.label;
   /**
    * With times: what shows under each step. The first step with a time shows its date and time; the next ones the time alone while
    * the date stays the same, and the date again (with the time) on the step where it changes. A date alone (HIS gave no time) shows the date.
@@ -153,7 +158,7 @@ export class StageStrip {
    * warning (a checklist item answered No, times out of order), which the tooltip and the step itself still show.
    */
   isHeld = (s: StripStage) => !!s.warning && s.status !== 'done';
-  statusText = (s: StripStage) => STATUS_TEXT[s.status] + (s.warning ? `: ${s.warning}` : '');
+  statusText = (s: StripStage) => (s.statusText ?? STATUS_TEXT[s.status]) + (s.warning ? `: ${s.warning}` : '');
   /** When, who and what, as one line under the status. */
   more = (s: StripStage) => [s.when ? fmtDateTime(s.when) : null, s.who, s.detail].filter(Boolean).join(' · ');
 

@@ -56,6 +56,9 @@ public sealed class VidaOptions
     /// <summary>A user with any of these roles is a doctor (and not an admin).</summary>
     public string[] DoctorRoles { get; set; } = [];
 
+    /// <summary>A user with any of these roles is an ER doctor: the ER pages, with their own patients. With a role of DoctorRoles too: both.</summary>
+    public string[] ErDoctorRoles { get; set; } = [];
+
     /// <summary>The field of VIDA's login answer that holds the user's token (a JWT), sent to this API on every request.</summary>
     public string TokenField { get; set; } = "access_token";
 

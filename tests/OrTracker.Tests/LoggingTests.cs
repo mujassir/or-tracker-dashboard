@@ -82,6 +82,44 @@ public sealed class LoggingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_server_error_says_how_long_it_took_who_asked_and_from_which_page()
+    {
+        var (app, c) = await Start();
+        await using var _ = app;
+        c.DefaultRequestHeaders.Referrer = new Uri("http://localhost/er-journey?visit=5");
+        await c.GetAsync("/boom");
+        await c.GetAsync("/his");
+        var lines = Log().Split('\n').Where(l => l.Contains("ERROR OrTracker.Errors")).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, l => Assert.Matches(@"after \d+ ms, not signed in, page /er-journey\?visit=5, app ", l));
+    }
+
+    [Theory]
+    [InlineData(208, "missing")]
+    [InlineData(229, "permission")]
+    [InlineData(-2, "CommandTimeoutSeconds")]
+    [InlineData(18456, "refused the login")]
+    [InlineData(99999, "see the SQL error")]
+    public void A_SQL_error_is_explained(int number, string says) => Assert.Contains(says, OrTracker.Api.His.SqlErrors.Hint(number));
+
+    [Fact]
+    public void The_failing_SQL_line_is_shown()
+    {
+        const string sql = "SELECT 1\n  FROM dbo.Missing x\n WHERE 1 = 1";
+        Assert.Equal("SQL line 2: FROM dbo.Missing x", OrTracker.Api.His.SqlErrors.Line(sql, 2, ""));
+        Assert.Contains("fn_X", OrTracker.Api.His.SqlErrors.Line(sql, 2, "fn_X"));
+        Assert.Equal("no SQL line given", OrTracker.Api.His.SqlErrors.Line(sql, 0, null));
+    }
+
+    [Fact]
+    public void Text_from_a_browser_stays_on_one_log_line()
+    {
+        Assert.DoesNotContain('\n', ClientErrors.Clean("a\r\n2026-01-01 ERROR made up", 100));
+        Assert.Equal("abc", ClientErrors.Clean("abcdef", 3));
+        Assert.Equal("-", ClientErrors.Clean(null, 3));
+    }
+
+    [Fact]
     public void Old_log_files_are_deleted()
     {
         Directory.CreateDirectory(_folder);

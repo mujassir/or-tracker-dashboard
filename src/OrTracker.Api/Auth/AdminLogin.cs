@@ -29,10 +29,12 @@ public sealed class SettingsUser
     /// default on the Doctor pages and can still pick any doctor.
     /// </summary>
     public int? DoctorId { get; set; }
+    /// <summary>A doctor's pages: "or" (surgeries, the default), "er" (emergency), or "both". An admin has both.</summary>
+    public string Module { get; set; } = AppRoles.Or;
 }
 
 /// <summary>A settings user who signed in.</summary>
-public sealed record SettingsAccount(string UserName, string DisplayName, string Role, int? DoctorId);
+public sealed record SettingsAccount(string UserName, string DisplayName, string Role, int? DoctorId, IReadOnlyList<string> Modules);
 
 public sealed class AdminLogin(Microsoft.Extensions.Options.IOptions<AuthOptions> options)
 {
@@ -63,7 +65,9 @@ public sealed class AdminLogin(Microsoft.Extensions.Options.IOptions<AuthOptions
             var role = u.Role.Trim().ToLowerInvariant();
             var doctorOk = role != AppRoles.Doctor || u.DoctorId > 0; // a doctor without a HIS doctor never signs in
             if (nameOk & passOk && u.Password.Length > 0 && AppRoles.All.Contains(role) && doctorOk && found is null)
-                found = new(u.UserName.Trim(), u.DisplayName.Length > 0 ? u.DisplayName : u.UserName.Trim(), role, u.DoctorId > 0 ? u.DoctorId : null);
+                found = new(u.UserName.Trim(), u.DisplayName.Length > 0 ? u.DisplayName : u.UserName.Trim(), role, u.DoctorId > 0 ? u.DoctorId : null,
+                    role == AppRoles.Admin || u.Module.Trim().Equals("both", StringComparison.OrdinalIgnoreCase) ? AppRoles.Modules
+                    : u.Module.Trim().Equals(AppRoles.Er, StringComparison.OrdinalIgnoreCase) ? [AppRoles.Er] : [AppRoles.Or]);
         }
         return found;
     }

@@ -7,6 +7,9 @@ public static class SharedBuild
 {
     private static readonly object Gate = new();
 
+    /// <summary>Where a renewal that failed behind a page is logged: nobody waits for it, so no request reports it. Set at start.</summary>
+    public static ILogger? Log { get; set; }
+
     private sealed record Last<T>(T Value, DateTime At);
 
     /// <summary>
@@ -28,7 +31,8 @@ public static class SharedBuild
             return store.KeptAsync(key, freshFor, BuildAndKeep, ct);
         if (DateTime.UtcNow - last.At >= freshFor)
             _ = store.KeptAsync(key, freshFor, BuildAndKeep, CancellationToken.None)
-                .ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted); // logged by HisDb; the next view tries again
+                .ContinueWith(t => Log?.LogError(t.Exception!.GetBaseException(), "Reading {CacheKey} again failed; the last answer is shown until it is too old", key),
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default); // the next view tries again
         return Task.FromResult(last.Value);
     }
 
