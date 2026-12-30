@@ -123,7 +123,7 @@ export class ErKpiPage {
   readonly str = (n: number | null) => (n === null ? null : String(n));
   readonly time = fmtTime;
 
-  range = signal<DateRange>(Period.lastDays(30));
+  range = signal<DateRange>(Period.lastDays(7));
   picks = signal<Picks>({ level: null, clinic: null });
   data = signal<ErKpiView | null>(null);
   before = signal<ErKpi[] | null>(null);
