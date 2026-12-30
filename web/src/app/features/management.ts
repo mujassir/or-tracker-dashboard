@@ -37,6 +37,9 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
   selector: 'v-management',
   imports: [TimeChart, BarList, FewCases],
   template: `
+    @if (busy()) {
+      <div class="loading" role="status"><span class="card"><span class="v-spin" aria-hidden="true"></span> Loading from HIS…</span></div>
+    }
     <div class="head">
       <h1>KPI Dashboard</h1>
       <div class="when">
@@ -108,7 +111,7 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
           <section class="card" id="kpi-completed" tabindex="-1"><h2>Completed surgeries</h2>
             <v-time-chart kind="columns" label="Completed surgeries over time" [points]="series('completed')" [atLeast]="4" [selected]="picks().step" (pick)="pickStep($event)" /></section>
           <section class="card" id="kpi-cancelled" tabindex="-1"><h2>Cancellation rate</h2>
-            <v-time-chart label="Cancellation rate" unit="%" [points]="series('cancelled')" [atLeast]="20" [max]="100" [target]="d.settings.targets['cancelled'] ?? null"
+            <v-time-chart label="Cancellation rate" unit="%" [dots]="false" [points]="series('cancelled')" [atLeast]="20" [max]="100" [target]="d.settings.targets['cancelled'] ?? null"
                           [selected]="picks().step" (pick)="pickStep($event)" /></section>
           <section class="card"><h2>Cancellations by reason</h2>
             <v-bar-list label="Cancellations by reason" emptyText="No cancellations in this selection" [items]="reasons()" [selected]="picks().reason" (pick)="pickReason($event)" /></section>
@@ -179,9 +182,17 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
           </table></div>
         </details>
       </div>
-    } @else if (busy()) { <p class="muted" role="status">Loading the period from HIS…</p> }
+    }
   `,
   styles: `
+    /* The loader stays in the middle of the screen, over the figures of the last choice, wherever the page is scrolled to. */
+    :host { display: block; min-height: 75vh; }
+    .loading { position: sticky; top: calc(50vh + 28px); z-index: 20; height: 0; display: flex; justify-content: center; pointer-events: none; animation: loading-in .15s .15s both; }
+    .loading .card { flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; width: 180px; height: 116px; margin: -58px 0 0; padding: 0;
+                     font-size: 13.5px; color: var(--text-2); background: var(--surface-raised); box-shadow: var(--shadow); }
+    .loading .v-spin { width: 32px; height: 32px; border-width: 3px; }
+    @keyframes loading-in { from { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .loading .v-spin { animation-duration: 2.4s; } }
     .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; } .head h1 { margin: 0; } .lead { margin: 6px 0 14px; }
     .small { font-size: 12.5px; }
     .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin-bottom: 10px; }

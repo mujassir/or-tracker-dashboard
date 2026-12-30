@@ -31,7 +31,7 @@ const H = 190;
         @if (kind() === 'line') {
           @for (l of geo().lines; track $index) { <polyline class="line" [attr.points]="l" /> }
           @for (b of geo().bands; track b.p.id) {
-            @if (b.y !== null) { <circle class="dot" [class.few]="b.p.few" [attr.cx]="b.cx" [attr.cy]="b.y" [attr.r]="b.i === hover() || b.p.id === selected() ? 5.5 : 4" /> }
+            @if (b.y !== null && (dots() || b.i === hover() || b.p.id === selected())) { <circle class="dot" [class.few]="b.p.few" [attr.cx]="b.cx" [attr.cy]="b.y" [attr.r]="b.i === hover() || b.p.id === selected() ? 5.5 : 4" /> }
           }
         }
         @if (geo().target; as t) {
@@ -73,6 +73,8 @@ export class TimeChart {
   kind = input<'columns' | 'line'>('line');
   points = input.required<TimePoint[]>();
   unit = input('');
+  /** Off: a line alone, with a dot only on the step pointed at or selected. */
+  dots = input(true);
   target = input<number | null>(null);
   /** The top of the scale is at least this (a percentage of small numbers must not look large). */
   atLeast = input(1);
@@ -122,10 +124,14 @@ export class TimeChart {
     // A step with nothing to measure breaks the line: no value is made up between.
     const lines: string[] = [];
     let run: string[] = [];
-    for (const b of bands) {
-      if (b.y === null) { if (run.length > 1) lines.push(run.join(' ')); run = []; } else run.push(`${b.cx},${b.y}`);
-    }
-    if (run.length > 1) lines.push(run.join(' '));
+    const end = () => {
+      if (run.length > 1) lines.push(run.join(' '));
+      // A step alone has no line: without dots it is a short dash, so it is still seen.
+      else if (run.length && !this.dots()) { const [x, at] = run[0].split(','); lines.push(`${+x - 4},${at} ${+x + 4},${at}`); }
+      run = [];
+    };
+    for (const b of bands) { if (b.y === null) end(); else run.push(`${b.cx},${b.y}`); }
+    end();
     const ticks = Array.from({ length: Math.round(top / step) + 1 }, (_, i) => i * step).map(v => ({ v, y: y(v), label: `${v}${this.unit()}` }));
     return { bands, lines, ticks, target: target === null ? null : y(target), empty: values.length === 0 || (this.kind() === 'columns' && values.every(v => v === 0)) };
   });
