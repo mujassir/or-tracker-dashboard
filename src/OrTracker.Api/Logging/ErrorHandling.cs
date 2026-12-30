@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
+using OrTracker.Api.Auth;
 
 namespace OrTracker.Api.Logging;
 
@@ -22,10 +23,12 @@ public static class ErrorHandling
             ["Path"] = ctx.Request.Path.Value + ctx.Request.QueryString.Value,
             ["User"] = ctx.User.FindFirstValue(ClaimTypes.Name) ?? "-",
         });
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         try { await next(); }
         catch (AppError e)
         {
-            log.Log(e.Status >= 500 ? LogLevel.Error : LogLevel.Information, "{Status} {Code}: {Message}", e.Status, e.Code, e.Message);
+            if (e.Status >= 500) log.LogError("{Status} {Code}: {Message} | {Context}", e.Status, e.Code, e.Message, Context(ctx, watch.ElapsedMilliseconds));
+            else log.LogInformation("{Status} {Code}: {Message}", e.Status, e.Code, e.Message);
             await Write(ctx, e.Status, e.Code, e.Message, reference);
         }
         catch (BadHttpRequestException e)
@@ -39,11 +42,21 @@ public static class ErrorHandling
         }
         catch (Exception e)
         {
-            log.LogError(e, "Unhandled error");
+            log.LogError(e, "Unhandled error: {ErrorType} | {Context}", e.GetType().Name, Context(ctx, watch.ElapsedMilliseconds));
             await Write(ctx, 500, "SERVER_ERROR",
                 $"Something went wrong on the server. Give the support team reference {reference}.", reference);
         }
     });
+
+    /// <summary>What else to know of a failed request: how long it took, who asked (no names) and from which page.</summary>
+    private static string Context(HttpContext ctx, long ms)
+    {
+        var u = ctx.User;
+        var who = u.Identity?.IsAuthenticated == true
+            ? $"role {(DoctorScope.IsDoctor(u) ? "doctor" : "admin")}, modules {string.Join("+", AppRoles.ModulesOf(u))}, HIS doctor {DoctorScope.DoctorOf(u)?.ToString() ?? "-"}" : "not signed in";
+        var page = Uri.TryCreate(ctx.Request.Headers.Referer.ToString(), UriKind.Absolute, out var r) ? r.PathAndQuery : null;
+        return $"after {ms} ms, {who}, page {ClientErrors.Clean(page, 300)}, app {typeof(ErrorHandling).Assembly.GetName().Version}";
+    }
 
     private static async Task Write(HttpContext ctx, int status, string code, string message, string reference)
     {

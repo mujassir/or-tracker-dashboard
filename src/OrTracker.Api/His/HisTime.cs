@@ -5,6 +5,7 @@ namespace OrTracker.Api.His;
 /// <summary>
 /// HIS keeps OR times as text (varchar(11): TimeStart, ActualSugeryStartTime, AnesthesiaStartTime...), apart from OperationDate.
 /// They are combined with the date and read defensively: a value that cannot be read is missing, never a guess.
+/// 00:00 is missing too: HIS leaves it in a time nobody entered (a surgery "ending" at 00:00 after starting at 14:20).
 /// </summary>
 public static class HisTime
 {
@@ -17,8 +18,18 @@ public static class HisTime
     {
         var s = text?.Trim();
         if (string.IsNullOrEmpty(s)) return null;
-        return DateTime.TryParseExact(s, Formats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var t) ? t.TimeOfDay : null;
+        return DateTime.TryParseExact(s, Formats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var t) && t.TimeOfDay != TimeSpan.Zero
+            ? t.TimeOfDay : null;
     }
+
+    /// <summary>
+    /// A HIS date-time that should carry a time of day (the pre-induction form's room / anaesthesia / surgery times): null at exactly
+    /// 00:00, which is the date alone, the time never entered.
+    /// </summary>
+    public static DateTime? Clock(DateTime? at) => at is { } d && d.TimeOfDay != TimeSpan.Zero ? d : null;
+
+    /// <summary>The time as HH:mm, or null when it is missing or unreadable ("16:30:00" reads 16:30).</summary>
+    public static string? Text(string? text) => Parse(text) is { } t ? $"{t.Hours:00}:{t.Minutes:00}" : null;
 
     /// <summary>The date with the text time on it, or null when the time is missing or unreadable.</summary>
     public static DateTime? At(DateTime date, string? time) => Parse(time) is { } t ? date.Date + t : null;

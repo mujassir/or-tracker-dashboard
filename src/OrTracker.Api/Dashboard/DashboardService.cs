@@ -12,77 +12,125 @@ public sealed class DashboardService(IDashboardQueries q, IOptions<DashboardOpti
 {
     private readonly DashboardOptions _o = options.Value;
 
-    public Task<DashboardDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, CancellationToken ct) =>
-        BuildAsync(doctor, from, to, DateTime.Now, ct);
+    /// <summary>The cards shown in "Recent surgeries": the latest of the period.</summary>
+    public const int CardsShown = 12;
 
+    public DashboardSettings Settings => new(_o.HewsThreshold, _o.LateStartMinutes, _o.SurgeryWindowHours, _o.RecoveryHours, _o.AttentionLookbackDays);
+
+    /// <summary>
+    /// The whole dashboard at once (the sections below, together). The page loads each section on its own request instead,
+    /// so a slow one does not hold up the rest.
+    /// </summary>
     public async Task<DashboardDto> BuildAsync(DoctorInfo doctor, DateOnly from, DateOnly to, DateTime now, CancellationToken ct)
     {
+        var attention = AttentionAsync(doctor, from, to, now, ct);
+        var recovery = RecoveryAsync(doctor, now, ct);
+        var cards = SurgeryCardsAsync(doctor, from, to, ct);
+        var disruptions = DisruptionsAsync(doctor, from, to, ct);
+        var orTime = OrTimeAsync(doctor, from, to, ct);
+        await Task.WhenAll(attention, recovery, cards, disruptions, orTime);
+        return new DashboardDto(
+            new DoctorRef(doctor.DoctorId, doctor.DoctorName), from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), now, Settings,
+            attention.Result, recovery.Result, cards.Result, disruptions.Result, orTime.Result);
+    }
+
+    private static (DateTime From, DateTime ToExclusive) Range(DateOnly from, DateOnly to) =>
+        (from.ToDateTime(TimeOnly.MinValue), to.AddDays(1).ToDateTime(TimeOnly.MinValue));
+
+    /// <summary>Patient names and procedures (HIS functions), only for the reservations a section shows.</summary>
+    private async Task<(Func<int, string?> Name, Func<int, string?> Procedures)> NamesAsync(IEnumerable<int> reservationIds, CancellationToken ct)
+    {
+        var ids = reservationIds.Distinct().ToList();
+        var info = (await q.ReservationInfoAsync(ids, ct)).ToDictionary(r => r.ReservationId);
+        return (id => info.TryGetValue(id, out var i) ? Tidy(i.PatientName) : null,
+                id => info.TryGetValue(id, out var i) ? Lines(i.Procedures) : null);
+    }
+
+    private sealed record Recovering(SurgeryRow Row, DateTime End, List<RecoveryPoint> Points);
+
+    /// <summary>Surgeries that ended within the last RecoveryHours, with their vitals (by admission and a time window).</summary>
+    private async Task<List<Recovering>> RecoveringAsync(int doctorId, DateTime now, CancellationToken ct)
+    {
         var today = now.Date;
-        var fromDt = from.ToDateTime(TimeOnly.MinValue);
-        var toX = to.AddDays(1).ToDateTime(TimeOnly.MinValue);
-        var id = doctor.DoctorId;
-
-        var surgeriesT = q.SurgeriesAsync(id, fromDt, toX, ct);
-        var recentT = q.SurgeriesAsync(id, today.AddDays(-1 - _o.RecoveryHours / 24 - 1), today.AddDays(1), ct);
-        var upcomingT = q.UpcomingAsync(id, today, today.AddDays(2 + _o.SurgeryWindowHours / 24), ct);
-        var bookingsT = q.UnconfirmedBookingsAsync(id, today.AddDays(-_o.AttentionLookbackDays), ct);
-        var labsT = q.UnreviewedLabsAsync(id, now.AddDays(-_o.AttentionLookbackDays), ct);
-        var disruptionsT = q.DisruptionsAsync(id, fromDt, toX, ct);
-        await Task.WhenAll(surgeriesT, recentT, upcomingT, bookingsT, labsT, disruptionsT);
-        var surgeries = surgeriesT.Result;
-
-        // Recovery: surgeries that ended within the last RecoveryHours, with their vitals (by admission and a time window).
-        var recovering = recentT.Result
+        var recent = await q.SurgeryTimesAsync(doctorId, today.AddDays(-1 - _o.RecoveryHours / 24 - 1), today.AddDays(1), ct);
+        var recovering = recent
             .Select(s => (Row: s, End: HisTime.Span(s.OperationDate, s.ActualStart, s.ActualEnd).End))
             .Where(x => x.End is { } e && e <= now && now - e <= TimeSpan.FromHours(_o.RecoveryHours))
             .Select(x => (x.Row, End: x.End!.Value))
             .ToList();
+        if (recovering.Count == 0) return [];
         var vitals = await q.VitalsAsync(
             recovering.Where(r => r.Row.AdmissionNo > 0).Select(r => r.Row.AdmissionNo).Distinct().ToList(),
-            recovering.Count == 0 ? today : recovering.Min(r => r.End).Date.AddDays(-1), now.AddDays(1).Date, ct);
+            recovering.Min(r => r.End).Date.AddDays(-1), now.AddDays(1).Date, ct);
+        return recovering.Select(r => new Recovering(r.Row, r.End, PointsFor(r.Row, r.End, vitals, now))).ToList();
+    }
 
-        var cards = surgeries.Take(12).ToList();
-        var recoveryPairs = recovering.Select(r => (r.Row, r.End, Points: PointsFor(r.Row, r.End, vitals, now))).ToList();
+    // ── 1. Needs my attention: lab results for the surgeries of the period (the patient list's); the rest as of now ──
+    public async Task<AttentionSection> AttentionAsync(DoctorInfo doctor, DateOnly from, DateOnly to, DateTime now, CancellationToken ct)
+    {
+        var (f, t) = Range(from, to);
+        var today = now.Date;
+        var id = doctor.DoctorId;
+        var upcomingT = q.UpcomingAsync(id, today, today.AddDays(2 + _o.SurgeryWindowHours / 24), ct);
+        var bookingsT = q.UnconfirmedBookingsAsync(id, today.AddDays(-_o.AttentionLookbackDays), ct);
+        var labsT = q.UnreviewedLabsAsync(id, f, t, ct);
+        var recoveringT = RecoveringAsync(id, now, ct);
+        await Task.WhenAll(upcomingT, bookingsT, labsT, recoveringT);
+
         var readiness = ReadinessItems(upcomingT.Result, now);
-        var hews = recoveryPairs.Select(r => HewsAlert(r.Row, r.End, r.Points)).Where(a => a is not null).Select(a => a!).ToList();
-
-        // Patient names and procedures come from HIS functions, only for what is shown.
-        var shownIds = labsT.Result.Select(l => l.ReservationId)
-            .Concat(readiness.Select(r => r.ReservationId))
-            .Concat(recovering.Select(r => r.Row.ReservationId))
-            .Concat(cards.Select(c => c.ReservationId))
-            .Distinct().ToList();
-        var infoT = q.ReservationInfoAsync(shownIds, ct);
-        var procsT = q.ProceduresAsync(surgeries.Select(s => s.ReservationId).ToList(), ct);
-        await Task.WhenAll(infoT, procsT);
-        var info = infoT.Result.ToDictionary(r => r.ReservationId);
-        var mainProcedure = procsT.Result.GroupBy(p => p.ReservationId)
-            .ToDictionary(g => g.Key, g => g.OrderBy(p => p.LineItemNo).First().ProcedureName ?? g.First().ProcedureId);
-
-        string? Name(int reservationId) => info.TryGetValue(reservationId, out var i) ? Tidy(i.PatientName) : null;
-        string? Procs(int reservationId) => info.TryGetValue(reservationId, out var i) ? Lines(i.Procedures) : null;
+        var hews = recoveringT.Result.Select(r => HewsAlert(r.Row, r.End, r.Points)).Where(a => a is not null).Select(a => a!).ToList();
+        var (name, _) = await NamesAsync(labsT.Result.Select(l => l.ReservationId)
+            .Concat(readiness.Select(r => r.ReservationId)).Concat(hews.Select(h => h.ReservationId!.Value)), ct);
 
         var items = new List<AttentionItem>();
-        items.AddRange(LabItems(labsT.Result, Name));
-        items.AddRange(readiness.Select(r => r.Item with { PatientName = Name(r.ReservationId) }));
+        items.AddRange(LabItems(labsT.Result, name));
+        items.AddRange(readiness.Select(r => r.Item with { PatientName = name(r.ReservationId) }));
         items.AddRange(BookingItems(bookingsT.Result, now));
-        items.AddRange(hews.Select(h => h with { PatientName = Name(h.ReservationId!.Value) }));
+        items.AddRange(hews.Select(h => h with { PatientName = name(h.ReservationId!.Value) }));
         var ordered = items
             .OrderBy(i => UrgencyRank(i.Urgency)).ThenBy(i => i.At ?? DateTime.MaxValue).ThenBy(i => i.PatientName)
             .ToList();
+        return new AttentionSection(ordered, ordered.Count(i => i.Urgency == "critical"), ordered.Count(i => i.Urgency == "high"), ordered.Count(i => i.Urgency == "normal"));
+    }
 
-        return new DashboardDto(
-            new DoctorRef(doctor.DoctorId, doctor.DoctorName),
-            from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"), now,
-            new DashboardSettings(_o.HewsThreshold, _o.LateStartMinutes, _o.SurgeryWindowHours, _o.RecoveryHours, _o.AttentionLookbackDays),
-            new AttentionSection(ordered, ordered.Count(i => i.Urgency == "critical"), ordered.Count(i => i.Urgency == "high"), ordered.Count(i => i.Urgency == "normal")),
-            recoveryPairs.Select(r => new RecoveryPatient(
-                r.Row.ReservationId, r.Row.AdmissionNo, r.Row.PatientId, Name(r.Row.ReservationId), Procs(r.Row.ReservationId), r.End,
-                Math.Round((now - r.End).TotalHours, 1), LatestHews(r.Points, r.End), HewsKind(r.Points, r.End),
-                r.Points)).OrderBy(p => AlertRank(p.Alert)).ThenBy(p => p.HoursSinceSurgery).ToList(),
-            cards.Select(c => Card(c, Name(c.ReservationId), Procs(c.ReservationId))).ToList(),
-            Disruptions(disruptionsT.Result),
-            OrTime(surgeries, mainProcedure));
+    // ── 2. Post-op recovery trend: as of now ──
+    public async Task<IReadOnlyList<RecoveryPatient>> RecoveryAsync(DoctorInfo doctor, DateTime now, CancellationToken ct)
+    {
+        var recovering = await RecoveringAsync(doctor.DoctorId, now, ct);
+        if (recovering.Count == 0) return [];
+        var (name, procs) = await NamesAsync(recovering.Select(r => r.Row.ReservationId), ct);
+        return recovering.Select(r => new RecoveryPatient(
+                r.Row.ReservationId, r.Row.AdmissionNo, r.Row.PatientId, name(r.Row.ReservationId), procs(r.Row.ReservationId), r.End,
+                Math.Round((now - r.End).TotalHours, 1), LatestHews(r.Points, r.End), HewsKind(r.Points, r.End), r.Points))
+            .OrderBy(p => AlertRank(p.Alert)).ThenBy(p => p.HoursSinceSurgery).ToList();
+    }
+
+    // ── 3. Recent surgeries (cards): the period ──
+    public async Task<IReadOnlyList<SurgeryCard>> SurgeryCardsAsync(DoctorInfo doctor, DateOnly from, DateOnly to, CancellationToken ct)
+    {
+        var (f, t) = Range(from, to);
+        var cards = await q.SurgeriesAsync(doctor.DoctorId, f, t, CardsShown, ct);
+        if (cards.Count == 0) return [];
+        var (name, procs) = await NamesAsync(cards.Select(c => c.ReservationId), ct);
+        return cards.Select(c => Card(c, name(c.ReservationId), procs(c.ReservationId))).ToList();
+    }
+
+    // ── 4. Cancellations and reschedules: the period ──
+    public async Task<DisruptionSection> DisruptionsAsync(DoctorInfo doctor, DateOnly from, DateOnly to, CancellationToken ct)
+    {
+        var (f, t) = Range(from, to);
+        return Disruptions(await q.DisruptionsAsync(doctor.DoctorId, f, t, ct));
+    }
+
+    // ── 5. Booked against actual OR time: the period ──
+    public async Task<OrTimeSection> OrTimeAsync(DoctorInfo doctor, DateOnly from, DateOnly to, CancellationToken ct)
+    {
+        var (f, t) = Range(from, to);
+        var surgeries = await q.SurgeryTimesAsync(doctor.DoctorId, f, t, ct);
+        var procs = await q.ProceduresAsync(surgeries.Select(s => s.ReservationId).ToList(), ct);
+        var mainProcedure = procs.GroupBy(p => p.ReservationId)
+            .ToDictionary(g => g.Key, g => g.OrderBy(p => p.LineItemNo).First().ProcedureName ?? g.First().ProcedureId);
+        return OrTime(surgeries, mainProcedure);
     }
 
     /// <summary>HIS names come with empty parts (a missing middle name leaves two spaces).</summary>
@@ -126,11 +174,14 @@ public sealed class DashboardService(IDashboardQueries q, IOptions<DashboardOpti
             if (!u.LabsResulted) missing.Add(u.LabsOrdered ? "Pre-op labs not resulted" : "No pre-op labs ordered");
             if (!u.HasPreAnaesthesia) missing.Add("No pre-anaesthesia assessment");
             if (!u.ChecklistSigned) missing.Add("Pre-op checklist not signed");
+            var unfit = Journey.OrFlow.IsUnfit(u.EvalResultCode, u.EvalResult);
+            if (unfit) missing.Insert(0, $"Anaesthesia evaluation: {u.EvalResult}");
             if (missing.Count == 0) continue;
             var hours = (start - now).TotalHours;
             var when = hours < 0 ? "planned start has passed" : hours < 1 ? "starts within the hour" : $"starts in {Math.Round(hours)} h";
             list.Add(new Ready(u.ReservationId, new AttentionItem(
-                "readiness", hours <= 6 ? "critical" : "high", $"Surgery {when}: not ready", string.Join("; ", missing),
+                "readiness", hours <= 6 || unfit ? "critical" : "high", unfit ? $"Surgery {when}: patient unfit for anaesthesia" : $"Surgery {when}: not ready",
+                string.Join("; ", missing),
                 u.PatientId, null, u.ReservationId, u.AdmissionNo > 0 ? u.AdmissionNo : null, null, start)));
         }
         return list;

@@ -4,7 +4,7 @@ import { iso } from '../shared/format';
 export interface DateRange { from: string; to: string; }
 
 /**
- * The period every screen reads (Doctors, Dashboard, Patients): chosen once in the top header, next to the doctor being viewed.
+ * The period every screen reads (Doctors, Dashboard, Patients): chosen in the top header, or on the page itself (PeriodPicker).
  * Kept for the browser tab, so a reload keeps it. With nothing kept it is the last 7 days, today included.
  */
 @Injectable({ providedIn: 'root' })
