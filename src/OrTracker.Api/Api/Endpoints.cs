@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using OrTracker.Api.Auth;
 using OrTracker.Api.Dashboard;
 using OrTracker.Api.His;
+using OrTracker.Api.Journey;
+using OrTracker.Api.Patients;
 
 namespace OrTracker.Api.Api;
 
@@ -82,6 +84,38 @@ public static class Endpoints
                 "AUDIT dashboard viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), period {From} to {To}",
                 user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, f, t);
             return await dashboard.BuildAsync(doctor, f, t, ct);
+        });
+
+        // Patient list with stage strip (issue #3). Admin names the doctor; every view is logged.
+        app_.MapGet("/patients", async (int? doctorId, string? from, string? to, string? tab, string? stage, string? theatre,
+            bool? emergency, string? q, ClaimsPrincipal user, IDashboardQueries doctors, PatientListService patients,
+            ILoggerFactory logs, CancellationToken ct) =>
+        {
+            if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var t = ParseDate(to, "to") ?? today;
+            var f = ParseDate(from, "from") ?? t.AddDays(-29);
+            if (f > t) throw AppError.Invalid("The start date must not be after the end date.");
+            if (t.DayNumber - f.DayNumber > 366) throw AppError.Invalid("Pick a period of one year at most.");
+            var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
+            var which = string.IsNullOrWhiteSpace(tab) ? "all" : tab.Trim();
+            logs.CreateLogger("OrTracker.Audit").LogInformation(
+                "AUDIT patients viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), tab {Tab}, period {From} to {To}",
+                user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, which, f, t);
+            return await patients.BuildAsync(doctor, f, t, which, stage, theatre, emergency, q, ct);
+        });
+
+        // Detailed journey of one OR reservation (issue #4). The reservation must be one of the doctor's patients; every view is logged.
+        app_.MapGet("/journey", async (int? doctorId, int? reservationId, ClaimsPrincipal user, IDashboardQueries doctors,
+            JourneyService journey, ILoggerFactory logs, CancellationToken ct) =>
+        {
+            if (doctorId is null or <= 0) throw AppError.Invalid("Pick a doctor first.");
+            if (reservationId is null or <= 0) throw AppError.Invalid("Pick an OR reservation (OTReservationID).");
+            var doctor = await doctors.FindDoctorAsync(doctorId.Value, ct) ?? throw AppError.NotFound("No such doctor in HIS.");
+            logs.CreateLogger("OrTracker.Audit").LogInformation(
+                "AUDIT journey viewed: user {User} viewing as doctor {DoctorId} ({DoctorName}), reservation {ReservationId}",
+                user.Identity?.Name, doctor.DoctorId, doctor.DoctorName, reservationId);
+            return await journey.BuildAsync(doctorId.Value, reservationId.Value, ct);
         });
     }
 

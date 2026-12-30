@@ -125,3 +125,119 @@ export interface Dashboard {
   disruptions: DisruptionSection;
   orTime: OrTimeSection;
 }
+
+// ── Patient list (issue #3) ──
+
+export type StageStatus = 'done' | 'pending' | 'missing';
+
+export interface StageMarker {
+  id: string;
+  label: string;
+  status: StageStatus;
+  when: string | null;
+  who: string | null;
+  detail: string | null;
+}
+
+export interface PatientRow {
+  reservationId: number;
+  admissionRequestNo: number;
+  admissionNo: number;
+  patientId: number;
+  patientName: string | null;
+  mrn: string | null;
+  ageYears: number | null;
+  sex: string | null;
+  procedures: string | null;
+  theatre: string | null;
+  orDate: string | null;
+  orTime: string | null;
+  priority: string | null;
+  emergency: boolean;
+  stages: StageMarker[];
+  waitingStep: string | null;
+  waitText: string | null;
+  waitHours: number | null;
+  waitWarning: boolean;
+  currentStage: string | null;
+}
+
+export interface PatientList {
+  doctor: { doctorId: number; name: string };
+  from: string;
+  to: string;
+  tab: string;
+  generatedAt: string;
+  settings: { waitThresholdHours: Record<string, number> };
+  theatres: string[];
+  patients: PatientRow[];
+}
+
+// ── Detailed journey (issue #4) ──
+
+export interface JourneyHeader {
+  reservationId: number;
+  admissionRequestNo: number;
+  admissionNo: number;
+  patientId: number;
+  patientName: string | null;
+  mrn: string | null;
+  ageYears: number | null;
+  sex: string | null;
+  admissionNumber: string | null;
+  ward: string | null;
+  bed: string | null;
+  diagnosis: string | null;
+  procedures: string | null;
+  theatre: string | null;
+  orDate: string | null;
+  primarySurgeon: string | null;
+  anaesthetist: string | null;
+  asa: string | null;
+  priority: string | null;
+  allergies: string | null;
+  surgeryStart: string | null;
+  surgeryEnd: string | null;
+}
+
+export interface ComparisonRow {
+  kind: 'lab' | 'vital';
+  key: string;
+  label: string;
+  unit: string | null;
+  preValue: string | null;
+  preAt: string | null;
+  postValue: string | null;
+  postAt: string | null;
+  change: string | null;
+  direction: 'up' | 'down' | 'flat' | null;
+  highlight: boolean;
+  detail: string | null;
+}
+
+export interface JourneyField { label: string; value: string | null; }
+export interface JourneySection {
+  title: string;
+  fields: JourneyField[];
+  rows?: Record<string, string | null>[] | null;
+}
+
+export interface JourneyStep {
+  id: string;
+  number: number;
+  title: string;
+  status: 'recorded' | 'missing';
+  when: string | null;
+  who: string | null;
+  what: string | null;
+  missingMessage: string | null;
+  sections: JourneySection[];
+}
+
+export interface Journey {
+  header: JourneyHeader;
+  comparison: ComparisonRow[];
+  steps: JourneyStep[];
+  generatedAt: string;
+  settings: { comparisonLabCodes: string[] };
+}

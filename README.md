@@ -12,7 +12,12 @@ See the [issues](https://github.com/mujassir/or-tracker-dashboard/issues) for th
 `/dashboard` shows the five widgets for the doctor the admin is viewing (`GET /api/dashboard?doctorId=&from=&to=`, each view is logged):
 needs my attention, post-op recovery trend, recent surgeries, cancellations and reschedules, booked against actual OR time.
 Settings are under `Dashboard` in `appsettings.json` (HEWS threshold, late-start minutes, pre-op reason keywords, anaesthesia type labels).
-After changing `dev/his-db/seed.py`, run `python3 dev/his-db/build.py --seed-only`, then `docker compose down -v && docker compose up -d`.
+After changing `dev/his-db/seed.py`, run `python3 dev/his-db/build.py --seed-only`, then `docker compose down -v && docker compose up -d` (or `./scripts/rebuild-dev-his.sh --seed-only`). Journey seed details: [docs/seed-journey.md](docs/seed-journey.md).
+
+## Patients and journey (issues #3 and #4)
+
+- `/patients` — the doctor's surgical patients with an 8-stage strip and time since the last step (`GET /api/patients?doctorId=&tab=&from=&to=`).
+- `/journey?reservation=` — one patient's 11-step timeline and pre-op vs post-op comparison (`GET /api/journey?doctorId=&reservationId=`). Every view is logged.
 
 ## Run everything in Docker (with a dev copy of HIS)
 

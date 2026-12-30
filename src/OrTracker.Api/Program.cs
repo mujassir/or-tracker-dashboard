@@ -7,6 +7,8 @@ using OrTracker.Api.Api;
 using OrTracker.Api.Auth;
 using OrTracker.Api.Dashboard;
 using OrTracker.Api.His;
+using OrTracker.Api.Journey;
+using OrTracker.Api.Patients;
 
 var builder = WebApplication.CreateBuilder(args);
 // Machine-specific settings, such as the HIS connection string. Never committed (.gitignore).
@@ -23,9 +25,15 @@ builder.Services.Configure<HisOptions>(builder.Configuration.GetSection("His"));
 builder.Services.AddSingleton<AdminLogin>();
 builder.Services.AddSingleton<HisDb>();
 builder.Services.Configure<DashboardOptions>(builder.Configuration.GetSection("Dashboard"));
+builder.Services.Configure<JourneyOptions>(builder.Configuration.GetSection("Journey"));
+builder.Services.Configure<PatientListOptions>(builder.Configuration.GetSection("Patients"));
 builder.Services.AddScoped<DoctorQueries>();
 builder.Services.AddScoped<IDashboardQueries, DashboardQueries>();
 builder.Services.AddScoped<DashboardService>();
+builder.Services.AddScoped<IJourneyQueries, JourneyQueries>();
+builder.Services.AddScoped<JourneyService>();
+builder.Services.AddScoped<IPatientListQueries, PatientListQueries>();
+builder.Services.AddScoped<PatientListService>();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase);
 
 // Sign-in: a cookie that ends after 60 idle minutes or 8 hours after sign-in. The API answers 401/403, never a redirect.

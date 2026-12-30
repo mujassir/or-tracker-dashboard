@@ -2,7 +2,8 @@ import { Routes } from '@angular/router';
 import { authGuard } from './core/auth';
 import { DoctorsPage } from './features/doctors';
 import { DashboardPage } from './features/dashboard';
-import { JourneyPage, PatientsPage } from './features/placeholders';
+import { JourneyPage } from './features/journey';
+import { PatientsPage } from './features/patients';
 import { Login } from './layout/login';
 import { Shell } from './layout/shell';
 
